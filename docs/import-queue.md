@@ -92,10 +92,11 @@ organized staging copies. No original files are changed or automatically purged.
 
 ### Optional AI organization
 
-Before **Prepare files**, choose **AI organization**. Without a configured
-default, this opens **AI settings** with the import session retained in the
-return link. Already prepared sessions remain immutable; start another import
-to try a different organization.
+Before **Prepare files**, **Generate proposal** appears alongside the AI review
+actions. Without a usable configured default, **Configure AI** links directly to
+**AI settings**, retaining the import session in the return link. The page checks
+settings on load but never starts inference automatically. Already prepared
+sessions remain immutable; start another import to try a different organization.
 
 1. Add an OpenAI or GitHub Copilot SDK provider profile. Save its credential,
    refresh account models, select and save a model, then choose the site default.
@@ -108,20 +109,22 @@ to try a different organization.
    operator confirmation. Replacing credentials clears cached models/defaults.
 3. Optionally expand **Preview selected models** for STL/3MF geometry. This reads
    selected source files locally without sending them to a provider. With image
-   sharing enabled for the selected model, the camera button attaches the current
+   sharing enabled for the site default, the camera button attaches the current
    view as PNG. Review/remove attached thumbnails before sharing. At most three
    images, each up to 1024 pixels and approximately 1 MB, are accepted; browser
    captures are capped at 768 pixels. No image is sent automatically.
-4. Choose a **Proposal provider** (the site default is preselected). This choice
-   does not change the site default. Switching providers clears attached renders
-   and requires sharing consent again. Approve sharing, then generate a proposal.
-   Preparation and manual edits are locked while the request runs. Only selected project
-   roots, titles, categories, relative file names, sizes, current destinations,
+4. Choose **Generate proposal**, then confirm the popup approving inventory/render
+   sharing and acknowledging that usage charges may occur. Canceling sends no
+   inference request. Generation uses the site default without displaying its
+   provider/model details in the import; change the default in **AI settings**.
+   Preparation and manual edits are locked while the request runs. Only selected
+   project roots, titles, categories, relative file names, sizes, destinations,
    immutable IDs, and attached renders are sent. No model binaries, document
    contents, credentials, or broad library inventory are included.
 5. Review **AI alternative** beside each current file destination. Only changed
    destinations have an alternative; current destinations are selected initially.
-   Choose current or AI per file, or **Select all AI changes**. Changed project
+   Choose current or AI per file, or **Select all AI changes**, which is enabled
+   only when a ready proposal contains changes. Changed project
    titles/categories have a separate opt-in; bulk selection includes these too.
    **Keep all current** clears the choices. **Apply selected changes** validates
    the combined destinations atomically and updates only those choices. A mixed

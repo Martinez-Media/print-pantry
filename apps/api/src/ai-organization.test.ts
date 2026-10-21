@@ -22,6 +22,13 @@ it('validates a complete proposal without mutating the current plan', () => {
   expect(validateOrganization(JSON.stringify(proposal()), [project], false)[0].name).toBe('Desk holder');
   expect(project.name).toBe('Holder');
 });
+it('instructs the model to leave backups untouched without ignoring ordinary archives or variants', () => {
+  expect(organizationInstructions).toContain('Ignore clearly identified backup files');
+  expect(organizationInstructions).toContain("Return each backup's file ID and current destination path exactly unchanged");
+  expect(organizationInstructions).toContain('do not rename, move, inspect or use it to infer project naming/categories/grouping');
+  expect(organizationInstructions).toContain('This overrides filename sanitization and filing advice.');
+  expect(organizationInstructions).toContain('A ZIP extension, timestamp, version or variant alone does not identify a backup.');
+});
 it('rejects omitted files, invented identities, unsafe paths and collisions', () => {
   for (const path of ['../outside.stl', 'models/one.stl', 'models/new.exe', 'project.json']) {
     const value = proposal(); value.projects[0].paths[1].path = path;

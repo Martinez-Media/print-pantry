@@ -827,9 +827,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .ai-check { display: flex !important; align-items: center; gap: .6rem; margin: 1rem 0; }
 .ai-check input { flex: 0 0 auto; width: 1rem; height: 1rem; }
 .ai-organization { padding: 1rem 0; border-top: 1px solid var(--line); }
-.ai-consent, .ai-proposal { padding: 1rem 0; }
-.ai-consent h3, .ai-proposal h3 { font-size: 1rem; overflow-wrap: anywhere; }
-.ai-review-toolbar { padding: .75rem 0 1rem; border-top: 1px solid var(--line); }
 .legacy-file-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .8rem; }
 .legacy-file-table th, .legacy-file-table td { padding: .65rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .legacy-file-table th { color: var(--muted); font-weight: 600; }
