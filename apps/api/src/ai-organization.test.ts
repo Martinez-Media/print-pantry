@@ -12,7 +12,8 @@ it('instructs minimal filename cleanup within the canonical filing layout', () =
     'Prioritize filename sanitization. Keep valid names and destinations unchanged.',
     'use only models/', 'images/ (independent images)', 'docs/ (documentation and unclassified support files)', 'exports/ (printer/machine output)',
     'Root files are limited to recognized README', 'source.url or *.webloc', 'docs/source-project.json',
-    'Do not invent archive, links or format-only folders.',
+    'zip/backup/ (ZIP archives and explicitly identified backups)',
+    'Do not invent archive folders beyond zip/backup/, links or format-only folders.',
     'Leave uncertain files at their current destinations.',
     'For linked projects or preserve layout, retain every destination path exactly; this overrides all renaming/filing advice.',
     'Return every project key and file ID exactly once, including unchanged files.',
@@ -28,6 +29,7 @@ it('instructs the model to leave backups untouched without ignoring ordinary arc
   expect(organizationInstructions).toContain('do not rename, move, inspect or use it to infer project naming/categories/grouping');
   expect(organizationInstructions).toContain('This overrides filename sanitization and filing advice.');
   expect(organizationInstructions).toContain('A ZIP extension, timestamp, version or variant alone does not identify a backup.');
+  expect(organizationInstructions).toContain('Deterministic standardization places ZIPs and backups together in zip/backup/; retain those placements.');
 });
 it('rejects omitted files, invented identities, unsafe paths and collisions', () => {
   for (const path of ['../outside.stl', 'models/one.stl', 'models/new.exe', 'project.json']) {

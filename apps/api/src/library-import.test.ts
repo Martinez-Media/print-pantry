@@ -79,6 +79,36 @@ it('captures ancestor categories and sanitizes independent files without losing 
   ]);
 });
 
+it('standardizes ZIPs and explicit backups into the same bucket without changing source bytes', async () => {
+  const source = {
+    'Project/part.stl': 'mesh', 'Project/docs/misc/Download.ZIP': 'archive',
+    'Project/zip/backup/saved.zip': 'saved archive', 'Project/backups/old.stl': 'old mesh',
+    'Project/part_backup.OBJ': 'backup model', 'Project/guide backup.html': 'backup page',
+    'Project/files/part.bak': 'backup', 'Project/Small/package.zip': 'small',
+    'Project/Large/package.zip': 'large', 'Project/Backplate_V2.STL': 'not backup',
+  };
+  const root = await fixture(source);
+  const discovery = await discoverLegacyLibrary(root);
+  const [plan] = planLegacySelection(discovery, ['Project'], 'standardize');
+  expect(plan).toMatchObject({ linked: false, blockers: [] });
+  expect(plan.files.map((file) => file.path).sort()).toEqual([
+    'models/Backplate V2.stl', 'models/part.stl', 'zip/backup/Download.zip',
+    'zip/backup/Large/package.zip', 'zip/backup/Small/package.zip', 'zip/backup/guide backup.html',
+    'zip/backup/old.stl', 'zip/backup/part backup.obj', 'zip/backup/part.bak', 'zip/backup/saved.zip',
+  ]);
+  const [preserved] = planLegacySelection(discovery, ['Project'], 'preserve');
+  expect(preserved.files.every((file) => file.path === file.originalPath)).toBe(true);
+  for (const [path, contents] of Object.entries(source)) expect(await readFile(join(root, path), 'utf8')).toBe(contents);
+});
+
+it.each(['model.obj', 'guide.html'])('keeps archives and backups with genuine linked resources: %s', async (linked) => {
+  const root = await fixture({ [`Project/${linked}`]: 'linked', 'Project/files/part_backup.stl': 'backup', 'Project/docs/package.zip': 'archive' });
+  const [plan] = planLegacySelection(await discoverLegacyLibrary(root), ['Project'], 'standardize');
+  expect(plan).toMatchObject({ linked: true, blockers: [] });
+  const folder = linked.endsWith('.html') ? 'docs' : 'models';
+  expect(plan.files.every((file) => file.path === `${folder}/${file.originalPath}`)).toBe(true);
+});
+
 it('blocks overlapping roots, arbitrary paths, unsafe descendants and empty selections', async () => {
   const root = await fixture({ 'Project/files/part.stl': 'mesh' });
   const discovery = await discoverLegacyLibrary(root);

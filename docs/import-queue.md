@@ -145,9 +145,11 @@ destination paths. Project split/merge, tags, document enrichment, and exact
 reference-script parity remain outside this checkpoint.
 
 The AI prompt prioritizes filename sanitization and keeps valid destinations
-unchanged. Evidence-backed corrections must use the standard models/images/docs/
-exports buckets and recognized root sidecars, preserving meaningful variants.
-It discourages invented taxonomy and archive/link/format-only folders; uncertain
+unchanged. Evidence-backed corrections must use the standard `models/`, `images/`,
+`docs/`, `exports/`, and `zip/backup/` buckets and recognized root sidecars,
+preserving meaningful variants. ZIPs and explicitly identified backups share
+`zip/backup/`; the AI leaves backup destinations and names unchanged.
+It discourages invented taxonomy and additional archive/link/format-only folders; uncertain
 files stay put. Linked projects and keep-layout choices override all path edits.
 These filing instructions guide the model; existing validation enforces identity,
 extension, protected-layout and portable-path safety, not semantic classification.
@@ -241,6 +243,7 @@ projects/1042-universal_drill_bit_holder/
   images/
   docs/
   exports/
+   zip/backup/
 ```
 
 Only needed directories are created. Recognized text README/license/credits
@@ -251,6 +254,13 @@ intact. Meaningful variants, linked models/textures, and HTML resources retain
 their relative layout conservatively; filenames are not aggressively renamed
 or AI-translated. If linked models and HTML coexist, non-metadata files stay
 together under `models/` with a warning rather than splitting shared resources.
+For independent files, ZIP archives and explicit backups (backup/back-up names,
+backup/backups folders, `.bak`/`.backup`, or trailing `~`) go in `zip/backup/`.
+Redundant archive wrappers are removed, but meaningful variant subfolders remain.
+Timestamps and version numbers alone do not identify backups. Linked-resource and
+keep-layout protection take precedence. This applies to newly generated plans;
+saved plans are not rewritten automatically. Uploaded ZIPs still follow the
+existing extraction flow; this filing rule applies to files in the resulting plan.
 The project directory slug is deterministic snake_case.
 Categories and tags are metadata, not destination folders.
 

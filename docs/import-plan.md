@@ -439,6 +439,7 @@ managed-library/
       images/
       docs/
       exports/
+      zip/backup/
 ```
 
 ### Contents of a managed project
@@ -453,6 +454,7 @@ project:
 | `images/` | Independent previews, photographs, diagrams and reference images |
 | `docs/` | Supporting instructions, PDFs, HTML, and other standalone documentation |
 | `exports/` | G-code and other machine/printer-specific output; never treated as automatically safe to execute |
+| `zip/backup/` | ZIP archives and explicitly identified backup files, retaining meaningful subfolders |
 
 Classify root metadata by recognized role/name, not extension alone. A
 `README.txt` or `LICENSE.md` belongs at the root, while `assembly_notes.txt`
