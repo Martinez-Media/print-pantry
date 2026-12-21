@@ -252,8 +252,12 @@ at least one previously verified recovery point across upgrades. The
 verification script retains its archive and fresh target; never reuse them
 as a live database or silently remove them.
 
-The `scripts/verify-restore.sh` worker requires Bash and PostgreSQL 17 client
-tools. Supply connection settings through the environment, keeping credentials
+Run `scripts/verify-restore.sh` from a checkout of the release matching the
+source database. The worker requires Bash 4+, Perl with `JSON::PP`, `sha256sum`
+and PostgreSQL 17 client tools. It reads the latest journaled Drizzle snapshot
+from `packages/db/drizzle/meta` for its expected public tables; a missing or
+unrecognized table fails verification before the dump. Supply connection
+settings through the environment, keeping credentials
 in approved external authentication mechanisms rather than command history:
 
 ```sh
@@ -284,6 +288,18 @@ selected versions, request/history/queue records, and authenticated
 download/preview from the isolated restored pair. Record the backup identifier,
 software revision, verification date, and result. Treat a failed verification
 as an unusable backup.
+
+To rehearse with generated data only, use a built checkout (`npm ci && npm run build`)
+and run `bash scripts/verify-restore.test.sh`
+(`CONTAINER_ENGINE=podman` is also supported). This CI check migrates an
+isolated PostgreSQL 17 instance, exercises unsafe-target and unrelated-data
+refusals, restores into a new database, and compares the catalog's restored
+path, size and SHA-256 to a separately restored STL. It then logs in and
+downloads that exact version through the application using the restored pair.
+Each new migration must include its matching Drizzle snapshot: CI checks the
+snapshot inventory against the database created by the actual migrator.
+The temporary PostgreSQL port is published on loopback only. Its container and
+archive volume are disposable; this rehearsal does not back up a real site.
 
 Manual intake uses `IMPORT_STORAGE_ROOT=/var/lib/print-pantry/imports` and
 `MANAGED_LIBRARY_ROOT=/var/lib/print-pantry/managed` in production Compose.

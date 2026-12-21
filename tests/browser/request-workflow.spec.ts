@@ -1,15 +1,15 @@
 import { lstat, readFile, realpath, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 
 const baseURL = process.env.PANTRY_E2E_BASE_URL;
 const browserPath = process.env.PANTRY_E2E_BROWSER_PATH;
 const password = process.env.PANTRY_E2E_PASSWORD;
 const libraryRoot = process.env.PANTRY_E2E_SYNTHETIC_LIBRARY_ROOT;
-if (!baseURL || !browserPath || !password || !libraryRoot || process.env.PANTRY_E2E_SYNTHETIC !== '1' ||
+if (!baseURL || !password || !libraryRoot || process.env.PANTRY_E2E_SYNTHETIC !== '1' ||
   new URL(baseURL).hostname !== '127.0.0.1') {
-  throw new Error('Browser tests require a localhost synthetic app, generated library, browser path, and test-only accounts');
+  throw new Error('Browser tests require a localhost synthetic app, generated library and test-only accounts');
 }
 
 test.use({ baseURL, browserName: 'chromium', launchOptions: { executablePath: browserPath } });
@@ -41,7 +41,7 @@ async function submit(page: Page, fileName: string, note: string) {
 }
 
 async function openProject(page: Page) {
-  await page.getByRole('button', { name: 'Library' }).click();
+  await page.getByRole('link', { name: 'Library', exact: true }).click();
   await page.getByRole('textbox', { name: 'Search projects' }).fill('Desk Tray');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: 'Open Desk Tray' }).click();
@@ -71,9 +71,9 @@ for (const mobile of [false, true]) {
     try {
       const page = await requester.newPage();
       await signIn(page, 'syntheticrequester');
-      await expect(page.getByRole('button', { name: 'Requests' })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Requests', exact: true })).toBeVisible();
       await openProject(page);
-      const fileRow = page.locator('.file-row').filter({ hasText: 'part 01.stl' });
+      const fileRow = page.locator('.request-file-option').filter({ hasText: 'part 01.stl' });
       await fileRow.getByRole('button', { name: 'Copy file path' }).click();
       await expect(fileRow.getByText('file path copied.')).toBeVisible();
       expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('part 01.stl');
@@ -85,7 +85,7 @@ for (const mobile of [false, true]) {
       expect(await readFile(await download.path()!, 'utf8')).toContain('solid tray');
 
       const first = await submit(page, 'part 01.stl', `queue first ${suffix}`);
-      await page.getByRole('button', { name: 'Requests' }).click();
+      await page.getByRole('link', { name: 'Requests', exact: true }).click();
       await expect(page.locator('.request-card').filter({ hasText: `Request ${first}` })).toBeVisible();
       await openProject(page);
       const second = await submit(page, 'part 02.stl', `queue second ${suffix}`);
@@ -93,15 +93,14 @@ for (const mobile of [false, true]) {
       const declined = await submit(page, 'part 01.stl', `decline ${suffix}`);
       await openProject(page);
       const canceled = await submit(page, 'part 02.stl', `cancel ${suffix}`);
-      await page.getByRole('button', { name: 'Requests' }).click();
+      await page.getByRole('link', { name: 'Requests', exact: true }).click();
       const canceledCard = page.locator('.request-card').filter({ hasText: `Request ${canceled}` });
       await canceledCard.getByRole('button', { name: 'Cancel request' }).click();
       await expect(canceledCard.getByText('Canceled', { exact: true })).toBeVisible();
 
       const operatorPage = await operator.newPage();
       await signIn(operatorPage, 'syntheticoperator');
-      await expect(operatorPage.getByRole('button', { name: 'Queue' })).toBeVisible();
-      await operatorPage.getByRole('button', { name: 'Queue' }).click();
+      await operatorPage.getByRole('link', { name: 'Queue', exact: true }).click();
       const firstCard = operatorPage.locator('.request-card').filter({ hasText: `Request ${first}` });
       const secondCard = operatorPage.locator('.request-card').filter({ hasText: `Request ${second}` });
       const declinedCard = operatorPage.locator('.request-card').filter({ hasText: `Request ${declined}` });
@@ -157,55 +156,62 @@ for (const mobile of [false, true]) {
 
 test('missing managed bytes fail exact download without substituting a file', async ({ browser }, testInfo) => {
   const resolvedRoot = await realpath(libraryRoot!);
-  if (!resolvedRoot.includes('/.copilot/session-state/') &&
-    !resolvedRoot.startsWith(`${join(tmpdir(), 'print-pantry-e2e-')}`)) {
+  const fixture = dirname(resolvedRoot);
+  if (basename(resolvedRoot) !== 'managed' || !basename(fixture).startsWith('print-pantry-e2e-') ||
+    dirname(fixture) !== await realpath(tmpdir())) {
     throw new Error('Refusing to modify a library outside a dedicated synthetic fixture directory');
   }
-  const original = join(resolvedRoot, 'Household', 'Organizers', 'Desk Tray', 'files', 'part 02.stl');
   const expected = [
-    'solid tray', 'facet normal 0 0 1', 'outer loop',
+    'solid tray two', 'facet normal 0 0 1', 'outer loop',
     'vertex 0 0 0', 'vertex 10 0 0', 'vertex 0 10 0',
-    'endloop', 'endfacet', 'endsolid tray', '',
+    'endloop', 'endfacet', 'endsolid tray two', '',
   ].join('\n');
-  const info = await lstat(original);
-  if (!info.isFile() || info.isSymbolicLink() || await readFile(original, 'utf8') !== expected) {
-    throw new Error('Refusing to move a file that is not the generated test STL');
-  }
-  const staged = testInfo.outputPath('held-synthetic-part.stl');
+  const staged = join(fixture, 'held-synthetic-part.stl');
   const requester = await createRequesterContext(browser, false);
-  const operator = await browser.newContext({ baseURL });
+  let original = '';
   let moved = false;
   try {
     const page = await requester.newPage();
     await signIn(page, 'syntheticrequester');
     await openProject(page);
+    const fileRow = page.locator('.request-file-option').filter({ hasText: 'part 02.stl' });
+    await fileRow.getByRole('button', { name: 'Copy file path' }).click();
+    await expect(fileRow.getByText('file path copied.')).toBeVisible();
+    const clientPath = await page.evaluate(() => navigator.clipboard.readText());
+    expect(clientPath).toMatch(/^\/synthetic-managed\/.+\/part 02\.stl$/);
+    original = join(resolvedRoot, clientPath.slice('/synthetic-managed/'.length));
+    const info = await lstat(original);
+    if (relative(resolvedRoot, original).startsWith('..') || await realpath(original) !== original ||
+      !info.isFile() || await readFile(original, 'utf8') !== expected) {
+      throw new Error('Refusing to move a file that is not the generated test STL');
+    }
     const id = await submit(page, 'part 02.stl', `source unavailable ${Date.now()}`);
     const details = await (await requester.request.get(`/api/requests/${id}`)).json() as {
       request: { selected: Array<{ assetId: string; versionId: string }> };
     };
     const selected = details.request.selected[0];
-    const operatorPage = await operator.newPage();
-    await signIn(operatorPage, 'syntheticoperator');
-
     await rename(original, staged);
     moved = true;
-    await page.getByRole('button', { name: 'Requests' }).click();
+    await page.getByRole('link', { name: 'Requests', exact: true }).click();
     const card = page.locator('.request-card').filter({ hasText: `Request ${id}` });
-    await expect(card.getByRole('link', { name: 'Download version' })).toBeVisible();
-    const version = `/api/catalog/assets/${selected.assetId}/download?versionId=${selected.versionId}`;
-    expect((await requester.request.get(version)).status()).toBe(410);
+    const link = card.getByRole('link', { name: 'Download version' });
+    await expect(link).toHaveAttribute('href', `/api/catalog/assets/${selected.assetId}/download?versionId=${selected.versionId}`);
+    const version = (await link.getAttribute('href'))!;
+    await expect.poll(async () => (await requester.request.get(version)).status()).toBe(410);
     await page.screenshot({ path: testInfo.outputPath('source-unavailable.png') });
 
     await rename(staged, original);
     moved = false;
     await page.getByRole('button', { name: 'Refresh' }).click();
     await expect(card.getByRole('link', { name: 'Download version' })).toBeVisible();
-    expect((await requester.request.get(version)).status()).toBe(200);
+    await expect.poll(async () => {
+      const response = await requester.request.get(version);
+      return response.ok() ? response.text() : `HTTP ${response.status()}`;
+    }).toBe(expected);
   } finally {
     if (moved) {
       await rename(staged, original);
     }
     await requester.close();
-    await operator.close();
   }
 });

@@ -30,3 +30,10 @@ jobs:
       - run: npm run build
       - run: npm run lint
       - run: npm test
+      - name: Verify synthetic desktop, mobile and missing-file recovery journeys
+        env:
+          PANTRY_E2E_ADMIN_URL: postgresql://pantry:development-only@127.0.0.1:5432/postgres
+          PANTRY_E2E_BROWSER_PATH: /usr/bin/google-chrome
+        run: node scripts/browser-fixture.mjs
+      - name: Verify fresh PostgreSQL and library restore, including refusal checks
+        run: bash scripts/verify-restore.test.sh
