@@ -87,7 +87,8 @@ do not invalidate a prepared project.
    STEP/STL files with the same normalized stem and variant directories can
    share a friendly stem. Dimensions and revision tokens remain significant.
    Ambiguous matches remain separate and require review. The evidence section
-   identifies source URLs and authors from recognized sidecars, and distinguishes
+   identifies source URLs and authors from recognized sidecars and quotes
+   explicit README print instructions for review without selecting files. It distinguishes
    verified 3MF model packages from those with recognized slicer settings or
    toolpaths. No slicer is launched, and nothing is exported or downloaded.
 4. Choose **Prepare files**. The worker retains and hash-verifies each project's
@@ -97,7 +98,9 @@ do not invalidate a prepared project.
    catalog. Choose **Publish to managed library** to verify and register the
    approved paths. Indexed projects keep their IDs, asset IDs and current
    version IDs; unindexed folders get new identities. Resolve overlaps with
-   indexed or previously published folders before publishing.
+   indexed or previously published folders before publishing. Managed paths
+   use `projects/<id>-<slug>`; a new import after rollback uses the next
+   numbered suffix if the original path is recorded as a retained copy.
 6. Use **Verify managed copies** to compare the catalog, manifest and file bytes.
    If interrupted, reload the session; a running operation resumes from its
    journal. If verification fails, resolve the reported obstruction and choose

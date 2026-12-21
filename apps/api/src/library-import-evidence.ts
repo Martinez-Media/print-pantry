@@ -39,7 +39,8 @@ export function matchLegacyParts(project: LegacyImportProject): LegacyPartMatch[
 }
 
 export async function inspectLegacyEvidence(root: string, project: LegacyImportProject): Promise<LegacyImportEvidence> {
-  const evidence: LegacyImportEvidence = { source: [], author: [], threeMf: [] };
+  const printGuidance: NonNullable<LegacyImportEvidence['printGuidance']> = [];
+  const evidence: LegacyImportEvidence = { source: [], author: [], threeMf: [], printGuidance };
   for (const file of project.files) {
     const path = file.originalPath;
     if (isArchiveOrBackup(path)) continue;
@@ -88,6 +89,15 @@ export async function inspectLegacyEvidence(root: string, project: LegacyImportP
         } else if (readme) {
           for (const [, candidate] of text.matchAll(/^(?:source(?: url)?|url)\s*[:=]\s*(https?:\/\/\S+)\s*$/gim)) addUrl(candidate);
           for (const [, candidate] of text.matchAll(/^(?:designer|author|creator)\s*:\s*(.+)$/gim)) addAuthor(candidate);
+          for (const line of text.split(/\r?\n/)) {
+            if (printGuidance.length === 20) break;
+            const guidance = line.trim().replace(/^[-*]\s+/, '');
+            if (guidance.length <= 280 && !/\p{Cc}/u.test(guidance) &&
+              (/^(?:print instructions?|print guidance|recommended (?:print )?files)\s*:\s*\S/i.test(guidance) ||
+                /^print\s+(?:only\s+)?(?:\d+\s+copies?\s+of\s+)?.+\.(?:stl|3mf|obj)(?=[`'";,.\s]|$)/i.test(guidance))) {
+              printGuidance.push({ path, text: guidance });
+            }
+          }
         }
       }
     } finally { await opened.handle.close(); }

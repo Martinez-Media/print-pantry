@@ -7,6 +7,7 @@ export interface LegacyPartMatch {
 export interface LegacyImportEvidence {
   source: Array<{ path: string; url: string; canonicalUrl: string }>;
   author: Array<{ path: string; name: string }>;
+  printGuidance?: Array<{ path: string; text: string }>;
   threeMf: Array<{ path: string; kind: 'model' | 'slicer-project' | 'unknown'; evidence: string }>;
 }
 

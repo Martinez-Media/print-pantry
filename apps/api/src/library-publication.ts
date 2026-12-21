@@ -82,7 +82,17 @@ export async function reservation(client: Connection, roots: Roots, sessionId: s
   });
   if (byPath.size) throw new IntakeError(`Indexed files are missing from the plan for ${project.sourcePath}. Rescan and review the source.`, 409);
   const id = current?.id ?? (await client.query<{ id: string }>("SELECT nextval('project_id_seq')::text AS id")).rows[0].id;
-  return { projectId: id, managedPath: `projects/${projectSlug(project.name)}-${id}-${project.key}`,
+  const base = `projects/${id}-${projectSlug(project.name)}`;
+  const { rows: retained } = await client.query<{ path: string }>(`SELECT p->>'managedPath' AS path FROM legacy_import_sessions s
+    CROSS JOIN LATERAL jsonb_array_elements(s.snapshot #> '{session,publication,projects}') p
+    WHERE s.snapshot->>'managedRoot'=$1 AND p->>'projectId'=$2 AND p->>'status'='restored'
+    UNION SELECT mp.managed_path AS path FROM library_migration_projects mp JOIN library_migrations m ON m.id=mp.migration_id
+      WHERE m.managed_root=$1 AND mp.project_id=$2::bigint AND mp.status='restored'`,
+  [roots.managedRoot, id]);
+  const retainedPaths = new Set(retained.map((row) => row.path));
+  let managedPath = base;
+  for (let index = 2; retainedPaths.has(managedPath); index++) managedPath = `${base}-${index}`;
+  return { projectId: id, managedPath,
     before: current ? metadata(current) : null, files, status: 'pending' };
 }
 
@@ -222,9 +232,10 @@ export async function prepareManaged(roots: Roots, sessionId: string, project: L
     if (!(await lstat(destination)).isDirectory() || await realpath(destination) !== destination) {
       throw new IntakeError('Managed destination is not a real directory.', 409);
     }
-    for await (const _entry of await opendir(destination)) {
-      throw new IntakeError(`Managed destination exists without this import's manifest: ${item.managedPath}`, 409);
-    }
+    const directory = await opendir(destination);
+    try {
+      if (await directory.read()) throw new IntakeError(`Managed destination exists without this import's manifest: ${item.managedPath}`, 409);
+    } finally { await directory.close(); }
     await putVerifiedFile(roots.managedRoot, manifestPath, Readable.from(bytes), bytes.length, digest(bytes));
   }
   await syncDirectory(parent);

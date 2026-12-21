@@ -453,6 +453,7 @@ describe('saved operator library imports', () => {
 
   it('publishes indexed and unindexed folders with true paths, verifies after a rescan, and rolls both back', async () => {
     const suffix = randomUUID().slice(0, 8);
+    await rm(join(source, 'Home/Holder'), { recursive: true });
     const indexedPath = `Workshop-${suffix}/Holder`;
     const newPath = `Unindexed-${suffix}`;
     const indexer = createLibraryIndexer({ db: createDatabase(pool), root: source });
@@ -467,15 +468,22 @@ describe('saved operator library imports', () => {
     await mkdir(join(source, newPath, 'parts'), { recursive: true });
     await writeFile(join(source, newPath, 'parts/model.OBJ'), 'mtllib model.mtl');
     await writeFile(join(source, newPath, 'parts/model.mtl'), 'newmtl test');
-    await writeFile(join(source, newPath, 'README.md'), 'Author: Synthetic Maker\nSource: https://example.org/model\n');
+    await writeFile(join(source, newPath, 'README.md'), 'Author: Synthetic Maker\nSource: https://example.org/model\nPrint only model.obj; 2 copies\n');
+    await writeFile(join(source, newPath, 'parts/README.txt'), 'Possibly use whatever file fits.\nPrint only alternate.stl; 1 copy\n');
     const ids = [indexedId];
     try {
       let session = await command(await create(), 'selection', { roots: [indexedPath, newPath], layout: 'standardize' });
       session = await command(session, 'plan');
       expect(session.projects[1].evidence).toMatchObject({ author: [{ name: 'Synthetic Maker', path: 'README.md' }],
         source: [{ url: 'https://example.org/model', path: 'README.md' }] });
+      expect(session.projects[0].evidence?.printGuidance).toEqual([]);
+      expect(session.projects[1].evidence?.printGuidance).toEqual(expect.arrayContaining([
+        { path: 'README.md', text: 'Print only model.obj; 2 copies' },
+        { path: 'parts/README.txt', text: 'Print only alternate.stl; 1 copy' },
+      ]));
+      expect(session.projects[1].evidence?.printGuidance).toHaveLength(2);
       session = await command(session, 'organize');
-      await writeFile(join(source, 'Home/Holder/README.md'), 'Unselected change');
+      await writeFile(join(source, 'Unselected.txt'), 'Unselected change');
       await service.tick();
       await service.tick();
       session = await command(await service.get(session.id), 'publish');
@@ -491,6 +499,7 @@ describe('saved operator library imports', () => {
       const [existing, added] = session.publication!.projects;
       ids.push(added.projectId);
       expect(existing.projectId).toBe(indexedId);
+      expect(existing.managedPath).toBe(`projects/${indexedId}-holder`);
       expect(await identity(indexedId)).toEqual(indexedAssets);
       const addedAssets = await identity(added.projectId);
       const detail = await server.inject({ url: `/catalog/projects/${indexedId}`, headers: { cookie: requesterCookie } });
@@ -522,6 +531,16 @@ describe('saved operator library imports', () => {
       expect(await identity(indexedId)).toEqual(indexedAssets);
       expect(await identity(added.projectId)).toEqual(addedAssets);
       expect(await readFile(join(source, indexedPath, 'files/Body-v2.STL'), 'utf8')).toBe('indexed mesh');
+      const originalManifest = await readFile(join(managed, existing.managedPath, 'project.json'));
+      let republish = await command(await create(), 'selection', { roots: [indexedPath], layout: 'standardize' });
+      republish = await command(await command(republish, 'plan'), 'organize');
+      await resumed.tick();
+      republish = await command(await resumed.get(republish.id), 'publish');
+      await resumed.tick();
+      expect((await resumed.get(republish.id)).publication).toMatchObject({ state: 'published',
+        projects: [{ projectId: indexedId, managedPath: `projects/${indexedId}-holder-2`, status: 'published' }] });
+      expect(await identity(indexedId)).toEqual(indexedAssets);
+      expect(await readFile(join(managed, existing.managedPath, 'project.json'))).toEqual(originalManifest);
     } finally {
       await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=ANY($1::bigint[])', [ids]);
       await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=ANY($1::bigint[]))', [ids]);

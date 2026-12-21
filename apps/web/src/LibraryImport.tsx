@@ -85,14 +85,16 @@ function ProjectOrganization({ project, busy, readOnly, preserve, onSave, onDirt
         I reviewed the ambiguous matches and will keep those files separate
       </label>}
     </details>}
-    {project.evidence && (project.evidence.source.length > 0 || project.evidence.author.length > 0 || project.evidence.threeMf.length > 0) && <details>
+    {project.evidence && (project.evidence.source.length > 0 || project.evidence.author.length > 0 ||
+      project.evidence.threeMf.length > 0 || Boolean(project.evidence.printGuidance?.length)) && <details>
       <summary>Source, author, and file evidence</summary>
       <ul>
         {project.evidence.source.map(({ path, url }) => <li className="legacy-path" key={`${path}:${url}`}>Source: {url} ({path})</li>)}
         {project.evidence.author.map(({ path, name }) => <li className="legacy-path" key={`${path}:${name}`}>Author: {name} ({path})</li>)}
+        {project.evidence.printGuidance?.map(({ path, text }, index) => <li className="legacy-path" key={`${path}:${index}`}>Print guidance: {text} ({path})</li>)}
         {project.evidence.threeMf.map(({ path, kind, evidence }) => <li className="legacy-path" key={path}>{path}: {kind === 'model' ? 'Model' : kind === 'slicer-project' ? 'Slicer project' : 'Unclassified'} ({evidence})</li>)}
       </ul>
-      <p className="small-note quiet">Only unambiguous source and author details are used when the catalog has no existing value.</p>
+      <p className="small-note quiet">Only unambiguous source and author details fill missing catalog fields. Print guidance is for review and does not select files.</p>
     </details>}
     <details className="legacy-files" open={Boolean(aiProject) || undefined}><summary>Files ({project.files.length})</summary>
       <table className="legacy-file-table"><thead><tr><th scope="col">Source file</th><th scope="col">Current destination</th>{aiProject && <th scope="col">AI alternative</th>}</tr></thead>
