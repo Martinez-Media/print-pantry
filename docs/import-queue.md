@@ -36,8 +36,8 @@ account-provisioning command if you do not already have one.
    that person's source URL, selected profile, and notes.
 12. Requesters should see only their own submissions and notes, not the operator
     upload workspace. Operators see
-   all associated submissions. Operator decision notes are shared with the
-   people following that import; private requester notes are not copied into
+   all associated submissions. Operator decision notes are shared with
+   followers who have file access; private requester notes are not copied into
    published project metadata.
 13. Verify legacy-only projects remain unavailable in the live catalog until
    separately activated. Legacy files and physical layout stay unchanged.
@@ -63,6 +63,32 @@ cannot create separate active imports for the same identity. Repeat network
 submissions reuse a per-payload idempotency key, retaining notes only once.
 An operator cancel/decline closes the shared import for everyone; requesters
 cannot close another person's work by canceling a shared record.
+
+## Individual fulfillment
+
+`POST /api/imports` accepts `intent: "save"` (the default) or `"print"`.
+Only print submissions include `print: {quantity, preference, variantNote?}`.
+Use `preference: {kind: "operator"}`, `{kind: "swatch", swatchId}` or
+`{kind: "special", description}`. Swatches must be available at submission;
+later edits do not change the saved colors. Profiles, notes, preferences
+and resulting request IDs belong to individual submissions, not to everyone
+sharing an acquisition. Supply `projectId` for a specific managed source
+match. Print intent links directly when there is one available match;
+choose explicitly if more than one exists.
+
+For a managed project without a suitable option, `POST /api/fulfillments`
+with `projectId`, UUID `submissionKey`, `quantity`, `preference`, optional
+`variantNote` and `notes`. No URL is needed. Reuse the same key for retries
+of identical content only.
+
+`GET /api/fulfillments` lists unconfirmed print submissions with a linked
+project (own only for requesters). Publication makes them ready without
+creating a print request. An operator confirms via
+`POST /api/fulfillments/:submissionId` with `projectId`, queue
+`expectedRevision`, exact `selected: [{assetId, versionId, count?}]`, and
+optional `optionId` and `variantNote`. A repeated identical confirmation
+returns the original request, even after a lost response. Changed selections
+conflict. Save-only submissions never become print requests.
 
 ## Guided legacy library import
 

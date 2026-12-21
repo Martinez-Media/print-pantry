@@ -1,5 +1,5 @@
 import { relations, sql } from 'drizzle-orm';
-import { bigint, check, customType, index, integer, jsonb, pgSequence, pgTable, text, timestamp, uniqueIndex, uuid, varchar, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, customType, index, integer, jsonb, pgSequence, pgTable, text, timestamp, uniqueIndex, uuid, varchar, type AnyPgColumn } from 'drizzle-orm/pg-core';
 
 export const projectIdSequence = pgSequence('project_id_seq');
 export const siteAiSettings = pgTable('site_ai_settings', {
@@ -37,16 +37,21 @@ export const importRequests = pgTable('import_requests', {
 
 export const importSubmissions = pgTable('import_submissions', {
   id: uuid('id').primaryKey().defaultRandom(),
-  requestId: uuid('request_id').notNull().references(() => importRequests.id),
+  requestId: uuid('request_id').references(() => importRequests.id),
+  projectId: projectIdType('project_id').references(() => projects.id),
   requesterId: uuid('requester_id').notNull().references(() => users.id),
   submissionKey: uuid('submission_key').notNull(),
-  sourceUrl: text('source_url').notNull(),
+  sourceUrl: text('source_url'),
+  profileId: text('profile_id'),
+  print: jsonb('print'),
   title: text('title'),
   notes: text('notes'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   uniqueIndex('import_submissions_idempotency_idx').on(table.requesterId, table.submissionKey),
   index('import_submissions_request_idx').on(table.requestId),
+  check('import_submissions_origin_check', sql`(${table.requestId} IS NOT NULL AND ${table.sourceUrl} IS NOT NULL)
+    OR (${table.requestId} IS NULL AND ${table.projectId} IS NOT NULL AND ${table.sourceUrl} IS NULL AND ${table.print} IS NOT NULL)`),
 ]);
 
 export const importEvents = pgTable('import_events', {
@@ -332,12 +337,48 @@ export const sessions = pgTable('sessions', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index('sessions_user_idx').on(table.userId)]);
 
+export const printers = pgTable('printers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: varchar('name', { length: 100 }).notNull(),
+  available: boolean('available').notNull(),
+}, (table) => [uniqueIndex('printers_name_idx').on(sql`lower(${table.name})`)]);
+
+export const printSwatches = pgTable('print_swatches', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  material: varchar('material', { length: 100 }).notNull(),
+  color: varchar('color', { length: 100 }).notNull(),
+  hex: varchar('hex', { length: 7 }).notNull(),
+  available: boolean('available').notNull(),
+}, (table) => [
+  uniqueIndex('print_swatches_name_idx').on(sql`lower(${table.material})`, sql`lower(${table.color})`),
+  check('print_swatches_hex_check', sql`${table.hex} ~ '^#[0-9a-fA-F]{6}$'`),
+]);
+
+export const printOptions = pgTable('print_options', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: projectIdType('project_id').notNull().references(() => projects.id),
+  name: varchar('name', { length: 100 }).notNull(),
+  isDefault: boolean('is_default').notNull(),
+  variantNote: text('variant_note'),
+  selected: jsonb('selected').notNull(),
+}, (table) => [
+  uniqueIndex('print_options_name_idx').on(table.projectId, sql`lower(${table.name})`),
+  uniqueIndex('print_options_default_idx').on(table.projectId).where(sql`${table.isDefault}`),
+]);
+
 export const printRequests = pgTable('print_requests', {
   id: uuid('id').primaryKey().defaultRandom(),
   projectId: projectIdType('project_id').notNull().references(() => projects.id),
   projectName: text('project_name').notNull(),
   requesterId: uuid('requester_id').notNull().references(() => users.id),
-  status: text('status', { enum: ['requested', 'queued', 'printing', 'completed', 'declined', 'canceled'] }).notNull(),
+  status: text('status', { enum: ['requested', 'queued', 'printing', 'failed', 'completed', 'declined', 'canceled'] }).notNull(),
+  submissionId: uuid('submission_id').unique().references(() => importSubmissions.id),
+  preference: jsonb('preference'),
+  swatch: jsonb('swatch'),
+  optionName: text('option_name'),
+  variantNote: text('variant_note'),
+  printer: jsonb('printer'),
+  confirmation: jsonb('confirmation'),
   quantity: integer('quantity').notNull(),
   material: varchar('material', { length: 100 }),
   color: varchar('color', { length: 100 }),
@@ -352,11 +393,30 @@ export const printRequests = pgTable('print_requests', {
   check('print_requests_queue_position_check', sql`(${table.status} = 'queued' AND ${table.queuePosition} > 0) OR (${table.status} <> 'queued' AND ${table.queuePosition} IS NULL)`),
 ]);
 
+export const printAttempts = pgTable('print_attempts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  requestId: uuid('request_id').notNull().references(() => printRequests.id, { onDelete: 'cascade' }),
+  printerId: uuid('printer_id').references(() => printers.id),
+  printer: jsonb('printer'),
+  status: text('status', { enum: ['printing', 'failed', 'completed'] }).notNull(),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+  endedAt: timestamp('ended_at', { withTimezone: true }),
+  reason: text('reason'),
+}, (table) => [
+  index('print_attempts_request_idx').on(table.requestId, table.startedAt),
+  uniqueIndex('print_attempts_running_request_idx').on(table.requestId).where(sql`${table.status} = 'printing'`),
+  uniqueIndex('print_attempts_running_printer_idx').on(table.printerId).where(sql`${table.status} = 'printing'`),
+  check('print_attempts_state_check', sql`(${table.status} = 'printing' AND ${table.endedAt} IS NULL)
+    OR (${table.endedAt} IS NOT NULL AND (${table.status} = 'completed'
+      OR (${table.status} = 'failed' AND coalesce(trim(${table.reason}), '') <> '')))`),
+]);
+
 export const printRequestFiles = pgTable('print_request_files', {
   id: uuid('id').primaryKey().defaultRandom(),
   requestId: uuid('request_id').notNull().references(() => printRequests.id),
   assetId: uuid('asset_id').notNull().references(() => assets.id),
   versionId: uuid('version_id').notNull().references(() => assetVersions.id),
+  count: integer('count').notNull().default(1),
   name: text('name').notNull(),
   relativePath: text('relative_path').notNull(),
   fileType: text('file_type').notNull(),
@@ -365,6 +425,7 @@ export const printRequestFiles = pgTable('print_request_files', {
   contentHash: text('content_hash').notNull(),
 }, (table) => [
   index('print_request_files_request_idx').on(table.requestId),
+  check('print_request_files_count_check', sql`${table.count} BETWEEN 1 AND 100`),
   check('print_request_files_relative_path_check', sql`${table.relativePath} !~ '^/'`),
 ]);
 
@@ -372,7 +433,7 @@ export const printRequestHistory = pgTable('print_request_history', {
   id: uuid('id').primaryKey().defaultRandom(),
   requestId: uuid('request_id').notNull().references(() => printRequests.id),
   actorId: uuid('actor_id').notNull().references(() => users.id),
-  action: text('action', { enum: ['submit', 'approve', 'decline', 'start', 'complete', 'cancel', 'reorder', 'select_next'] }).notNull(),
+  action: text('action', { enum: ['submit', 'approve', 'decline', 'assign', 'start', 'fail', 'retry', 'complete', 'cancel', 'reorder', 'select_next'] }).notNull(),
   fromStatus: text('from_status'),
   toStatus: text('to_status'),
   fromPosition: integer('from_position'),

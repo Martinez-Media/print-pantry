@@ -49,7 +49,7 @@ export function buildServer(
     const ai = createAiSettingsService(catalog.pool, { listModels: listAiModels, ...catalog.ai });
     registerAiSettings(server, ai, auth);
     registerCatalog(server, catalog, auth);
-    registerRequests(server, catalog.pool, auth);
+    registerRequests(server, catalog.pool, auth, catalog.managedRoot);
     registerImports(server, catalog.pool, auth);
     registerImportIntake(server, catalog.pool, auth, catalog.root, catalog.importStorage);
     registerSourceDiscovery(server, catalog.pool, auth, catalog);

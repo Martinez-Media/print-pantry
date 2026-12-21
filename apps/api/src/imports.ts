@@ -1,11 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
 import type { createPool } from '@print-pantry/db';
+import { isProjectId, projectIdPattern } from '@print-pantry/contracts';
 import type {
-  ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, SubmitImport,
+  ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, ImportSubmission, SubmitImport,
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import { importSource, InvalidSourceUrlError } from './import-sources.js';
+import { errorReply, fileAccess, intentSchema, normalizeIntent, RequestError, swatchFor } from './print-core.js';
 
 type Pool = ReturnType<typeof createPool>;
 type Connection = Pool | PoolClient;
@@ -18,6 +20,7 @@ type ImportRow = {
 type SubmissionRow = {
   id: string; request_id: string; requester_id: string; username: string; role: User['role'];
   source_url: string; title: string | null; notes: string | null; created_at: Date;
+  profile_id: string | null; print: ImportSubmission['print']; print_request_id: string | null;
 };
 type EventRow = {
   id: string; actor_id: string; username: string; role: User['role'];
@@ -50,26 +53,33 @@ async function detail(client: Connection, user: User, id: string): Promise<Impor
   const row = rows.rows[0];
   if (!row) return null;
   const submissions = await client.query<SubmissionRow>(
-    `SELECT s.*, u.username, u.role FROM import_submissions s JOIN users u ON u.id = s.requester_id
+    `SELECT s.*, u.username, u.role, pr.id AS print_request_id
+     FROM import_submissions s JOIN users u ON u.id = s.requester_id
+     LEFT JOIN print_requests pr ON pr.submission_id = s.id
      WHERE s.request_id = $1 AND ($2::uuid IS NULL OR s.requester_id = $2)
      ORDER BY s.created_at DESC, s.id DESC LIMIT 100`,
     [id, user.role === 'operator' ? null : user.id],
   );
   const events = await client.query<EventRow>(
     `SELECT e.*, u.username, u.role FROM import_events e JOIN users u ON u.id = e.actor_id
-     WHERE e.request_id = $1 ORDER BY e.created_at DESC, e.id DESC LIMIT 100`, [id],
+     WHERE e.request_id = $1 AND ($2::uuid IS NULL OR e.actor_id=$2 OR u.role='operator')
+     ORDER BY e.created_at DESC, e.id DESC LIMIT 100`, [id, user.role === 'operator' ? null : user.id],
   );
+  const own = user.role === 'requester' ? submissions.rows[0] : undefined;
   return {
-    id: row.id, source: sourceOf(row), title: row.title, status: row.status,
+    id: row.id, source: own ? importSource(own.source_url) : sourceOf(row),
+    title: own ? own.title : row.title, status: row.status,
     revision: row.revision, projectId: row.project_id,
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
     submissions: submissions.rows.map((s) => ({
       id: s.id, requester: { id: s.requester_id, username: s.username, role: s.role },
+      profileId: s.profile_id ?? importSource(s.source_url).profileId,
+      intent: s.print ? 'print' : 'save', print: s.print, printRequestId: s.print_request_id,
       sourceUrl: s.source_url, title: s.title, notes: s.notes, createdAt: s.created_at.toISOString(),
     })),
     history: events.rows.map((e) => ({
       id: e.id, actor: { id: e.actor_id, username: e.username, role: e.role },
-      status: e.status, note: e.note, createdAt: e.created_at.toISOString(),
+      status: e.status, note: fileAccess(user) ? e.note : null, createdAt: e.created_at.toISOString(),
     })),
   };
 }
@@ -159,6 +169,8 @@ export function registerImports(
       properties: {
         ...urlBody.properties, title: { type: 'string', maxLength: 256 },
         notes: { type: 'string', maxLength: 2000 },
+        intent: { type: 'string', enum: ['save', 'print'] }, print: intentSchema,
+        projectId: { type: 'string', pattern: projectIdPattern },
         submissionKey: { type: 'string', pattern: uuid },
       },
     } },
@@ -172,17 +184,23 @@ export function registerImports(
     }
     const user = auth.currentUser(request);
     const input = request.body;
+    if ((input.intent === 'print') !== Boolean(input.print) || (input.projectId && !isProjectId(input.projectId))) {
+      return reply.code(400).send({ error: 'Provide print preferences only for a print submission and a valid project ID' });
+    }
+    const print = input.print ? normalizeIntent(input.print) : null;
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 98417))', [`${user.id}:${input.submissionKey}`]);
-      const previous = await client.query<{ request_id: string; source_url: string; title: string | null; notes: string | null }>(
-        `SELECT request_id, source_url, title, notes FROM import_submissions
-         WHERE requester_id = $1 AND submission_key = $2`, [user.id, input.submissionKey],
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 98417))', [`${user.id}:${input.submissionKey.toLowerCase()}`]);
+      const previous = await client.query<{ request_id: string; same: boolean }>(
+        `SELECT request_id, source_url = $3 AND title IS NOT DISTINCT FROM $4 AND notes IS NOT DISTINCT FROM $5
+           AND (print - 'swatch') IS NOT DISTINCT FROM $6::jsonb AND project_id IS NOT DISTINCT FROM $7 AS same
+         FROM import_submissions WHERE requester_id = $1 AND submission_key = $2`,
+        [user.id, input.submissionKey, source.url, text(input.title), text(input.notes), print, input.projectId ?? null],
       );
       if (previous.rows[0]) {
         const entry = previous.rows[0];
-        if (entry.source_url !== source.url || entry.title !== text(input.title) || entry.notes !== text(input.notes)) {
+        if (!entry.same) {
           await client.query('ROLLBACK');
           return reply.code(409).send({ error: 'Submission key was already used for different content; submit again with a new key' });
         }
@@ -195,31 +213,45 @@ export function registerImports(
         `SELECT id FROM import_requests WHERE source_key = $1
          AND status = ANY($2::text[]) FOR UPDATE`, [source.key, activeStatuses],
       );
-      let id = pending.rows[0]?.id;
+      let match: string | undefined;
+      if (input.projectId || print) {
+        const available = (await findImportMatches(client, source)).projects.filter((project) => project.available);
+        match = input.projectId ? available.find((project) => project.id === input.projectId)?.id : available[0]?.id;
+        if ((input.projectId && !match) || (!input.projectId && available.length > 1)) {
+          throw new RequestError(409, 'Choose an available managed project matching this source');
+        }
+      }
+      const snapshot = print ? { ...print, swatch: await swatchFor(client, print.preference) } : null;
+      let id = match ? undefined : pending.rows[0]?.id;
       const joined = !!id;
       if (!id) {
+        // Only the individual submission should carry a requested MakerWorld profile into publication.
+        const shared = source.profileId && source.modelId ? importSource(source.canonicalUrl) : source;
         const added = await client.query<{ id: string }>(
           `INSERT INTO import_requests
-           (source_key, source_url, canonical_url, provider, external_model_id, external_profile_id, title)
-           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-          [source.key, source.url, source.canonicalUrl, source.provider, source.modelId, source.profileId, text(input.title)],
+           (source_key, source_url, canonical_url, provider, external_model_id, external_profile_id, title, status, project_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+          [shared.key, shared.url, shared.canonicalUrl, shared.provider, shared.modelId, shared.profileId, text(input.title),
+            match ? 'imported' : 'submitted', match ?? null],
         );
         id = added.rows[0].id;
         await client.query(
-          `INSERT INTO import_events (request_id, actor_id, status) VALUES ($1,$2,'submitted')`, [id, user.id],
+          `INSERT INTO import_events (request_id, actor_id, status) VALUES ($1,$2,$3)`,
+          [id, user.id, match ? 'imported' : 'submitted'],
         );
       }
       await client.query(
-        `INSERT INTO import_submissions (request_id, requester_id, submission_key, source_url, title, notes)
-         VALUES ($1,$2,$3,$4,$5,$6)`,
-        [id, user.id, input.submissionKey, source.url, text(input.title), text(input.notes)],
+        `INSERT INTO import_submissions (request_id, requester_id, submission_key, source_url, title, notes, profile_id, print, project_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [id, user.id, input.submissionKey, source.url, text(input.title), text(input.notes),
+          source.profileId, snapshot, input.projectId ?? null],
       );
       const item = await detail(client, user, id);
       await client.query('COMMIT');
       return reply.code(201).send({ request: item, joined });
     } catch (error) {
       await client.query('ROLLBACK');
-      throw error;
+      return errorReply(reply, error);
     } finally {
       client.release();
     }

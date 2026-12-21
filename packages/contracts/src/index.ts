@@ -291,17 +291,69 @@ export interface CatalogPage {
   scan: CatalogScan;
 }
 
-export type PrintRequestStatus = 'requested' | 'queued' | 'printing' | 'completed' | 'declined' | 'canceled';
-export type PrintRequestAction = 'approve' | 'decline' | 'start' | 'complete' | 'cancel';
+export type PrintRequestStatus = 'requested' | 'queued' | 'printing' | 'failed' | 'completed' | 'declined' | 'canceled';
+export type PrintRequestAction = 'approve' | 'decline' | 'assign' | 'start' | 'fail' | 'retry' | 'complete' | 'cancel';
+
+export interface PrintSwatch {
+  id: string;
+  material: string;
+  color: string;
+  hex: string;
+  available: boolean;
+}
+
+export interface Printer {
+  id: string;
+  name: string;
+  available: boolean;
+}
+
+export interface PrintSettings {
+  revision: number;
+  swatches: PrintSwatch[];
+  printers: Printer[];
+}
+
+export type PrintPreference = { kind: 'operator' } | { kind: 'swatch'; swatchId: string } |
+  { kind: 'special'; description: string };
+
+export interface PrintIntent {
+  quantity: number;
+  preference: PrintPreference;
+  variantNote?: string | null;
+}
+
+export interface PrintAttempt {
+  id: string;
+  printer: Printer | null;
+  status: 'printing' | 'failed' | 'completed';
+  startedAt: string;
+  endedAt: string | null;
+  reason: string | null;
+}
 
 export interface PrintRequestSelection {
   assetId: string;
   versionId: string;
+  count?: number;
+}
+
+export interface PrintOption {
+  id: string;
+  projectId: string;
+  name: string;
+  isDefault: boolean;
+  variantNote: string | null;
+  selected: PrintRequestSelection[];
+  available: boolean;
 }
 
 export interface SubmitPrintRequest {
   projectId: string;
-  selected: PrintRequestSelection[];
+  selected?: PrintRequestSelection[];
+  optionId?: string;
+  preference?: PrintPreference;
+  variantNote?: string | null;
   quantity: number;
   material?: string | null;
   color?: string | null;
@@ -317,6 +369,13 @@ export interface PrintRequestSummary {
   quantity: number;
   material: string | null;
   color: string | null;
+  preference?: PrintPreference | null;
+  swatch?: PrintSwatch | null;
+  variantNote?: string | null;
+  optionName?: string | null;
+  submissionId?: string | null;
+  profileId?: string | null;
+  printer?: Printer | null;
   notes: string | null;
   selected: PrintRequestFile[];
   queuePosition: number | null;
@@ -325,7 +384,7 @@ export interface PrintRequestSummary {
 }
 
 export type PrintRequestUnavailableReason =
-  'project_missing' | 'asset_missing' | 'version_missing' | 'version_not_current' | 'migration_required';
+  'project_missing' | 'asset_missing' | 'version_missing' | 'version_not_current' | 'migration_required' | 'not_printable';
 
 export interface PrintRequestFile extends PrintRequestSelection {
   name: string;
@@ -354,6 +413,14 @@ export interface PrintRequestEvent {
 
 export interface PrintRequestDetail extends PrintRequestSummary {
   history: PrintRequestEvent[];
+  attempts?: PrintAttempt[];
+}
+
+export interface PrintRequestPage {
+  items: PrintRequestSummary[];
+  page: number;
+  pageSize: number;
+  total: number;
 }
 
 export interface PrintRequestQueue {
@@ -422,9 +489,36 @@ export interface ImportSubmission {
   id: string;
   requester: HouseholdUser;
   sourceUrl: string;
+  intent?: 'save' | 'print';
+  profileId?: string | null;
+  print?: (PrintIntent & { swatch: PrintSwatch | null }) | null;
+  printRequestId?: string | null;
   title: string | null;
   notes: string | null;
   createdAt: string;
+}
+
+export interface PendingFulfillment extends Omit<ImportSubmission, 'sourceUrl' | 'print' | 'intent'> {
+  importId: string | null;
+  sourceUrl: string | null;
+  projectId: string;
+  projectName: string;
+  intent: 'print';
+  print: PrintIntent & { swatch: PrintSwatch | null };
+}
+
+export interface SubmitFulfillment extends PrintIntent {
+  projectId: string;
+  submissionKey: string;
+  notes?: string | null;
+}
+
+export interface ConfirmFulfillment {
+  expectedRevision: number;
+  projectId: string;
+  selected: PrintRequestSelection[];
+  optionId?: string;
+  variantNote?: string | null;
 }
 
 export interface ImportRequest {
@@ -461,6 +555,9 @@ export interface ImportPage {
 
 export interface SubmitImport {
   url: string;
+  intent?: 'save' | 'print';
+  print?: PrintIntent;
+  projectId?: string;
   title?: string;
   notes?: string;
   submissionKey: string;

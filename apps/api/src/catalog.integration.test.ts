@@ -153,6 +153,7 @@ describe('authenticated catalog and local files', () => {
     assetId = part.id;
     versionId = part.versionId;
     expect(versionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(part.downloadUrl).toBe(`/api/catalog/assets/${assetId}/download?versionId=${versionId}`);
     expect((await server.inject({
       method: 'GET', url: `/catalog/assets/${assetId}/download`,
     })).statusCode).toBe(401);
@@ -196,12 +197,14 @@ describe('authenticated catalog and local files', () => {
     try {
       await writeFile(file, replacement);
       await utimes(file, before.atimeMs / 1000, before.mtimeMs / 1000);
-      const download = await server.inject({
-        method: 'GET', url: `/catalog/assets/${assetId}/download?versionId=${versionId}`,
-        headers: { cookie: requesterCookie },
-      });
-      expect(download.statusCode).toBe(409);
-      expect(download.json().error).toContain('content changed');
+      for (const query of ['', `?versionId=${versionId}`]) {
+        const download = await server.inject({
+          method: 'GET', url: `/catalog/assets/${assetId}/download${query}`,
+          headers: { cookie: requesterCookie },
+        });
+        expect(download.statusCode).toBe(409);
+        expect(download.json().error).toContain('content changed');
+      }
     } finally {
       await writeFile(file, original);
       await utimes(file, before.atimeMs / 1000, before.mtimeMs / 1000);

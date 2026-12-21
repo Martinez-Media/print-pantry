@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
 import { isProjectId, projectIdPattern } from '@print-pantry/contracts';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { FileHandle } from 'node:fs/promises';
 import type { createPool } from '@print-pantry/db';
 import { Invalid3mfError } from '@print-pantry/indexer';
-import { clientPath, InvalidLibraryPathError, LibraryUnavailableError, openLibraryFile, validateRelativePath } from './files.js';
+import { clientPath, InvalidLibraryPathError, LibraryUnavailableError, ManagedFileChangedError,
+  openLibraryFile, openManagedFile, validateRelativePath } from './files.js';
 import {
   interactivePreviewTriangles, InvalidMeshError, MeshChangedError, readStlTriangles, renderStlPreview,
 } from './mesh-preview.js';
@@ -153,7 +153,7 @@ function assetResponse(row: AssetRow, mount?: string) {
     fileType: row.kind, extension: row.extension, size: Number(row.size_bytes),
     available: !row.missing_at && !!row.current_version_id,
     clientPath: clientPath(mount, row.relative_path),
-    downloadUrl: `/api/catalog/assets/${row.id}/download`,
+    downloadUrl: `/api/catalog/assets/${row.id}/download${row.current_version_id ? `?versionId=${row.current_version_id}` : ''}`,
     previewUrl: !row.missing_at && !row.validation_error && !!row.current_version_id && ((row.kind === 'image' &&
       ['.png', '.jpg', '.jpeg', '.gif', '.webp'].includes(row.extension.toLowerCase())) ||
       (row.kind === 'mesh' && ['.stl', '.3mf'].includes(row.extension.toLowerCase()))) ?
@@ -164,7 +164,8 @@ function assetResponse(row: AssetRow, mount?: string) {
   };
 }
 
-function libraryError(reply: FastifyReply, error: unknown) {
+export function libraryError(reply: FastifyReply, error: unknown) {
+  if (error instanceof ManagedFileChangedError) return reply.code(409).send({ error: error.message });
   if (error instanceof InvalidLibraryPathError) return reply.code(422).send({ error: error.message });
   if (error instanceof InvalidMeshError) return reply.code(422).send({ error: error.message });
   if (error instanceof Invalid3mfError) return reply.code(422).send({ error: 'Invalid or unsupported 3MF preview' });
@@ -199,7 +200,6 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     return options.managedRoot;
   }
   const preview = createPreviewLimiter();
-  const verifyDownload = createPreviewLimiter();
   let rescanPending = false;
   let rescanError: string | null = null;
 
@@ -433,29 +433,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       return reply.code(410).send({ error: 'Requested version is unavailable' });
     }
     try {
-      const { handle, stats } = await openLibraryFile(managedRoot(), asset.relative_path);
-      if (stats.size !== Number(asset.size_bytes) || Math.abs(stats.mtimeMs - Number(asset.mtime_ms)) > 1) {
-        await handle.close();
-        return reply.code(409).send({ error: 'Managed file changed; inspect storage before downloading' });
-      }
-      if (request.query.versionId) {
-        try {
-          const unchanged = await verifyDownload(async () => {
-            const hash = createHash('sha256');
-            for await (const chunk of handle.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
-            const after = await handle.stat();
-            return hash.digest('hex') === asset.content_hash &&
-              after.size === stats.size && Math.abs(after.mtimeMs - stats.mtimeMs) <= 1;
-          });
-          if (!unchanged) {
-            await handle.close();
-            return reply.code(409).send({ error: 'Managed file content changed; inspect storage before downloading' });
-          }
-        } catch (error) {
-          await handle.close();
-          throw error;
-        }
-      }
+      const handle = await openManagedFile(managedRoot(), asset);
       const filename = Array.from(asset.name, (character) =>
         character === '"' || character === '\\' || character.codePointAt(0)! < 32
           ? '_' : character).join('');

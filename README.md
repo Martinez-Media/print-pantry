@@ -215,30 +215,33 @@ the approval workflow and limits.
 
 ## Print requests and operator queue
 
-Sign in as a requester or operator, open a project, and explicitly select the
-files to print. Multipart files and variants are never combined or chosen
-automatically. Enter a whole-number quantity from 1 to 100, optional preferred
-material and color, and optional notes. A request retains the exact selected
+Choose an operator-defined print option, explicitly select current managed
+mesh, source or print files, or leave file choice to the operator. Each
+selection records a count per set (1–100, default 1); quantity is the number
+of sets (1–100). A request retains the exact selected
 asset and version IDs, a source-file metadata snapshot, and its preferences
 even when a scan renames a project, finds a new version, or marks an old file
 missing. An unavailable version is labeled as such; opening its historical
-download returns 410, never a different indexed version. Version-specific
+download returns 410, never a different indexed version. All managed
 downloads check the indexed SHA-256 before streaming and return 409 if source
 bytes changed without a rescan, even when file size and modification time
 appear unchanged. Offline or partial NAS scans
 do not erase requests or history. Print Pantry tracks decisions only: opening
 or downloading a file remains a separate, manual slicer workflow.
 
-Requesters can view their own requests and cancel them while **requested** or
-**queued**. Operators can view all requests and the queue. The server enforces
+Requesters can view their own requests and cancel them while **requested**,
+**queued** or **failed**. Operators can view all requests and the queue. The server enforces
 this transition graph (no transitions out of a terminal state):
 
 | Current state | Action | Next state | Who |
 | --- | --- | --- | --- |
 | requested | approve | queued | operator |
-| requested | decline | declined | operator |
-| requested, queued | cancel | canceled | owning requester |
+| requested, failed | decline | declined | operator |
+| requested, queued, failed | cancel | canceled | owning requester |
+| queued | assign or unassign printer | queued | operator |
 | queued, selected as next | start | printing | operator |
+| printing | fail with reason | failed | operator |
+| failed | retry | queued at end | operator |
 | printing | complete | completed | operator |
 
 An operator can add action notes, reorder all queued requests, and choose a
@@ -254,15 +257,41 @@ actor and timestamp for every meaningful request change.
 
 The backend serves the following authenticated routes without `/api`; Vite
 rewrites the browser's `/api` prefix. `POST /requests` accepts `projectId`,
-`selected: [{assetId, versionId}]`, `quantity`, and optional `material`,
-`color`, and `notes`. `GET /requests` lists only the signed-in requester's own
+`selected: [{assetId, versionId, count?}]` or `optionId`, `quantity`, and optional
+`variantNote`, `preference` and `notes`. If both option and files are supplied
+they must agree. Legacy `material` and `color` remain accepted without
+`preference`. `GET /requests` lists only the signed-in requester's own
 requests, or all requests for an operator; `GET /requests/:id` returns details
 and history subject to the same ownership rule. `PATCH /requests/:id` performs
-`approve`, `decline`, `cancel`, `start`, or `complete` with optional `note` and
-`expectedRevision`. Operator-only `GET /requests/queue`,
+the actions above. Send `expectedRevision` on mutations, `printerId` (or null)
+for `assign` or optionally `start`, and a nonempty `note` for `fail`.
+Operator-only `GET /requests/queue`,
 `PUT /requests/queue` (`orderedIds` must exactly match queued membership), and
 `POST /requests/queue/next` (`requestId`) manage ordering and selected-next.
 Unauthorized operations are rejected by the API, not just hidden in the UI.
+
+`GET /requests?scope=active` excludes terminal requests. Use
+`?scope=history&page=1&pageSize=20` (maximum 50) for terminal history.
+Details include every attempt, including printer snapshots and failure reasons.
+One named printer can run only one attempt at a time. No printer is required.
+Approval, selection as next, retry and start verify managed file bytes outside
+the queue lock, then recheck exact versions and snapshots under the lock.
+If storage is offline, missing or changed, restore the indexed files before
+retrying. A replacement version needs a new request, not a silent substitution.
+Pre-upgrade selections containing non-printable files retain their history but
+cannot start. The owner can cancel or the operator can decline them, even
+if already queued, then a new request can specify eligible files.
+
+`GET /print-settings` provides the shared queue revision, material/color
+swatches and (for operators) named printers. Operators `POST /swatches`
+(`material`, `color`, `hex` as `#RRGGBB`, `available`) or `POST /printers`
+(`name`, `available`), and `PUT` the same fields to `/:id` under each
+resource to edit. `GET /projects/:projectId/print-options` lists named sets;
+operators `POST` there or `PUT` to its `/:id` with `name`, `isDefault`,
+`selected`, and optional `variantNote`. Choosing a default replaces the
+prior default for that project. Include `expectedRevision` in every write.
+See [individual fulfillment](docs/import-queue.md#individual-fulfillment)
+for submitting print preferences without picking files.
 
 To reproduce the CI browser check, use Node 24.13.1, a built checkout
 (`npm ci && npm run build`), and a **disposable** PostgreSQL 17 server:
