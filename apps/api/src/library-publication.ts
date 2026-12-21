@@ -66,17 +66,6 @@ export async function reservation(client: Connection, roots: Roots, sessionId: s
     throw new IntakeError(`Catalog boundaries overlap ${project.sourcePath}. Select the exact indexed project or resolve its boundaries first.`, 409);
   }
 
-  export async function refreshReservation(client: Connection, roots: Roots, sessionId: string, project: LegacyImportProject, item: PublicationItem) {
-    if (item.before) return item;
-    const indexed = await client.query('SELECT 1 FROM projects WHERE storage_kind=$1 AND relative_path=$2', ['legacy', project.sourcePath]);
-    if (!indexed.rowCount) return item;
-    try { await lstat(join(roots.managedRoot, item.managedPath)); }
-    catch (error) {
-      if (absent(error)) return reservation(client, roots, sessionId, project);
-      throw error;
-    }
-    throw new IntakeError('The source was indexed after managed copying started. Review this project and start a new import; existing copies are retained.', 409);
-  }
   const current = rows[0];
   const assets = current ? await catalogFiles(client, current.id) : [];
   const byPath = new Map(assets.map((row) => [row.relative_path, row]));
@@ -97,6 +86,18 @@ export async function reservation(client: Connection, roots: Roots, sessionId: s
     before: current ? metadata(current) : null, files, status: 'pending' };
 }
 
+export async function refreshReservation(client: Connection, roots: Roots, sessionId: string, project: LegacyImportProject, item: PublicationItem) {
+  if (item.before) return item;
+  const indexed = await client.query('SELECT 1 FROM projects WHERE storage_kind=$1 AND relative_path=$2', ['legacy', project.sourcePath]);
+  if (!indexed.rowCount) return item;
+  try { await lstat(join(roots.managedRoot, item.managedPath)); }
+  catch (error) {
+    if (absent(error)) return reservation(client, roots, sessionId, project);
+    throw error;
+  }
+  throw new IntakeError('The source was indexed after managed copying started. Review this project and start a new import; existing copies are retained.', 409);
+}
+
 function metadata(project: CatalogProject): NonNullable<PublicationItem['before']> {
   return { name: project.name, category_id: project.category_id, designer: project.designer, source_url: project.source_url };
 }
@@ -114,13 +115,6 @@ async function assertCatalog(client: Connection, project: LegacyImportProject, i
     throw new IntakeError(`Catalog location or metadata changed for ${project.name}; review before continuing.`, 409);
   }
 
-  export async function verifyPublicationTarget(client: Connection, project: LegacyImportProject, item: PublicationItem) {
-    await assertCatalog(client, project, item, false);
-    const conflict = await client.query(`SELECT 1 FROM projects WHERE storage_kind='managed' AND
-      (lower(relative_path)=lower($1) OR starts_with(lower(relative_path),lower($1)||'/') OR starts_with(lower($1),lower(relative_path)||'/')) LIMIT 1`,
-    [item.managedPath]);
-    if (conflict.rowCount) throw new IntakeError('Managed destination overlaps another catalog project.', 409);
-  }
   const assets = await catalogFiles(client, current.id, lock);
   const files = new Map(item.files.filter((file) => managed || item.status === 'restored' || file.existing).map((file) => [file.id, file]));
   if (assets.length !== files.size || assets.some((row) => {
@@ -130,6 +124,14 @@ async function assertCatalog(client: Connection, project: LegacyImportProject, i
       row.project_relative_path !== (managed ? file.path : file.originalPath) ||
       row.name !== (managed ? basename(file.path) : file.originalName) || !healthy(row, file);
   })) throw new IntakeError(`Catalog file identities changed for ${project.name}; review before continuing.`, 409);
+}
+
+export async function verifyPublicationTarget(client: Connection, project: LegacyImportProject, item: PublicationItem) {
+  await assertCatalog(client, project, item, false);
+  const conflict = await client.query(`SELECT 1 FROM projects WHERE storage_kind='managed' AND
+    (lower(relative_path)=lower($1) OR starts_with(lower(relative_path),lower($1)||'/') OR starts_with(lower($1),lower(relative_path)||'/')) LIMIT 1`,
+  [item.managedPath]);
+  if (conflict.rowCount) throw new IntakeError('Managed destination overlaps another catalog project.', 409);
 }
 
 function manifest(sessionId: string, project: LegacyImportProject, item: PublicationItem) {

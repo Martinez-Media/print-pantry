@@ -68,9 +68,10 @@ Optional **AI organization** adds a separately reviewed proposal before staging.
 Operators configure OpenAI or GitHub Copilot SDK profiles, account models, and a
 site default at **AI settings** (`/settings/ai`). Credentials remain encrypted
 server-side; inventory sharing requires consent, and render sharing is off by
-default. Deterministic imports require no provider. This flow still stops at
-staging, before live publication.
-See the [guided import checkpoint](docs/import-queue.md#guided-legacy-library-import)
+default. Deterministic imports require no provider. After staging, operators
+can explicitly publish verified copies to the managed catalog, reconcile them,
+or restore the original catalog locations without deleting either copy.
+See the [guided import workflow](docs/import-queue.md#guided-legacy-library-import)
 for recovery paths, limits, and shared agent APIs.
 
 The **Advanced migration tools** disclosure retains paginated legacy/managed inventory and

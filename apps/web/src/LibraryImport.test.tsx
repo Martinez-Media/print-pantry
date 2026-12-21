@@ -120,7 +120,7 @@ describe('guided legacy library import', () => {
       if (path.endsWith('/ai')) {
         await pending;
         const saved = await original(path.slice(0, -3));
-        if (!('projects' in saved)) throw new Error('Expected an import session');
+        if (!('tree' in saved)) throw new Error('Expected an import session');
         return { ...saved, aiProposal: { requestId: 'generated', provider: 'Test provider', model: 'test-model', createdAt: '', imageCount: 0, error: null, status: 'ready' as const,
           projects: saved.projects.map((project) => ({ key: project.key, name: project.name, category: project.category,
             paths: project.files.map((file) => ({ id: file.id, path: `models/AI ${file.originalPath.toLowerCase()}` })),
