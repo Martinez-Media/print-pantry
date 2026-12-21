@@ -50,6 +50,7 @@ function setup(options: {
     const method = init?.method || 'GET';
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
     calls.push({ path, method, body });
+    if (path === '/api/print-settings') return response({revision: 1, swatches: [], printers: []});
     if (path.startsWith('/api/imports?')) {
       if (options.failList && !failed) { failed = true; return response({ error: 'Import service unavailable' }, 503); }
       const page = Number(new URL(path, 'http://localhost').searchParams.get('page'));
@@ -96,7 +97,7 @@ afterEach(() => {
 it('checks explicitly, then submits a source and optional details without uploading', async () => {
   const { calls } = setup({ items: [] });
   await screen.findByText('No imports yet. Add a model link above to get started.');
-  expect(screen.getByText(/Imports use manual uploads/)).toBeTruthy();
+  expect(screen.getByLabelText('Request a print')).toHaveProperty('checked', true);
   fireEvent.change(screen.getByLabelText('Title (optional)'), { target: { value: 'A new tray' } });
   fireEvent.change(screen.getByLabelText('Notes (optional)'), { target: { value: 'Small profile please' } });
   await checkSource();
@@ -105,9 +106,20 @@ it('checks explicitly, then submits a source and optional details without upload
   fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
   await screen.findByText('Import submitted for operator review.');
   const submit = calls.find((call) => call.path === '/api/imports')!;
-  expect(submit.body).toMatchObject({ url: source.url, title: 'A new tray', notes: 'Small profile please' });
+  expect(submit.body).toMatchObject({ url: source.url, intent: 'print', print: { quantity: 1, preference: { kind: 'operator' } }, title: 'A new tray', notes: 'Small profile please' });
   expect(submit.body?.submissionKey).toMatch(/^[0-9a-f-]{36}$/i);
   expect(calls.every((call) => !call.path.includes('upload'))).toBe(true);
+});
+
+it('submits a save-only link without converting prior material choices into a print', async () => {
+  const { calls } = setup({ items: [] });
+  fireEvent.click(screen.getByLabelText('Save to library only'));
+  await checkSource();
+  fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
+  await screen.findByText('Import submitted for operator review.');
+  const payload = calls.find(c => c.path === '/api/imports')?.body;
+  expect(payload?.intent).toBe('save');
+  expect(payload).not.toHaveProperty('print');
 });
 
 it.each(['legacy', 'managed'] as const)('requires explicit duplicate override for %s storage without linking migration-only projects', async (storageKind) => {
@@ -183,6 +195,8 @@ it.each(['decline', 'cancel'] as const)('requires a note to %s a shared import',
   expect(calls.some((call) => call.method === 'PATCH')).toBe(false);
   fireEvent.change(screen.getByLabelText('Decision note (required for decline or cancel)'), { target: { value: 'Not suitable for our printer' } });
   fireEvent.click(screen.getByRole('button', { name }));
+  expect(calls.some(call => call.method === 'PATCH')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: `Confirm ${action}` }));
   await screen.findByText(action === 'decline' ? 'Declined' : 'Canceled');
   expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ action, expectedRevision: 1, note: 'Not suitable for our printer' });
 });
@@ -196,6 +210,7 @@ it('refreshes stale revisions, retains the warning, and uses the latest revision
   expect(screen.queryByRole('button', { name: 'Accept — Awaiting files' })).toBeNull();
   fireEvent.change(screen.getByLabelText('Decision note (required for decline or cancel)'), { target: { value: 'Cancel shared request' } });
   fireEvent.click(screen.getByRole('button', { name: 'Cancel import for everyone' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm cancel' }));
   await screen.findByText('Canceled');
   expect(calls.filter((call) => call.method === 'PATCH')[1].body?.expectedRevision).toBe(2);
 });

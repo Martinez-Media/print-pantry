@@ -27,8 +27,8 @@ async function signIn(page: Page, username: string) {
 async function submit(page: Page, fileName: string, note: string) {
   await page.getByRole('checkbox', { name: new RegExp(fileName, 'i') }).check();
   await page.getByLabel('Quantity').fill('2');
-  await page.getByLabel('Material').fill('PLA');
-  await page.getByLabel('Color').fill('sage');
+  await page.getByRole('radio', { name: 'Special request' }).check();
+  await page.getByLabel('Describe your material or color').fill('Sage PLA');
   await page.getByLabel('Notes', { exact: true }).fill(note);
   const response = page.waitForResponse((reply) => reply.url().endsWith('/api/requests') &&
     reply.request().method() === 'POST');
@@ -46,6 +46,7 @@ async function openProject(page: Page) {
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: 'Open Desk Tray' }).click();
   await expect(page.getByRole('heading', { name: 'Request this print' })).toBeVisible();
+  await page.getByLabel('Print option', { exact: true }).selectOption({ label: 'Choose exact files' });
 }
 
 async function createRequesterContext(browser: Browser, mobile: boolean) {
@@ -96,6 +97,7 @@ for (const mobile of [false, true]) {
       await page.getByRole('link', { name: 'Requests', exact: true }).click();
       const canceledCard = page.locator('.request-card').filter({ hasText: `Request ${canceled}` });
       await canceledCard.getByRole('button', { name: 'Cancel request' }).click();
+      await canceledCard.getByRole('button', { name: 'Confirm cancel' }).click();
       await expect(canceledCard.getByText('Canceled', { exact: true })).toBeVisible();
 
       const operatorPage = await operator.newPage();
@@ -110,7 +112,10 @@ for (const mobile of [false, true]) {
       await secondCard.getByRole('button', { name: 'Approve and queue' }).click();
       await expect(secondCard.getByText('Queued', { exact: true })).toBeVisible();
       await declinedCard.getByRole('button', { name: 'Decline' }).click();
+      await declinedCard.getByRole('button', { name: 'Confirm decline' }).click();
+      await operatorPage.getByRole('button', { name: 'History', exact: true }).click();
       await expect(declinedCard.getByText('Declined', { exact: true })).toBeVisible();
+      await operatorPage.getByRole('button', { name: 'Active work' }).click();
 
       await operatorPage.getByRole('button', { name: `Move ${second} earlier` }).click();
       await operatorPage.getByRole('button', { name: 'Save queue order' }).click();
@@ -127,7 +132,16 @@ for (const mobile of [false, true]) {
       await expect(secondCard.getByRole('button', { name: 'Mark printing' })).toBeVisible();
       await secondCard.getByRole('button', { name: 'Mark printing' }).click();
       await expect(secondCard.getByText('Printing', { exact: true })).toBeVisible();
+      await secondCard.getByLabel('Operator note').fill('Fixture filament ran out');
+      await secondCard.getByRole('button', { name: 'Record failure' }).click();
+      await secondCard.getByRole('button', { name: 'Confirm fail' }).click();
+      await expect(operatorPage.getByRole('region', { name: 'Blocked' }).getByRole('article', { name: `Desk Tray · Request ${second}` })).toBeVisible();
+      await secondCard.getByRole('button', { name: 'Retry print' }).click();
+      await secondCard.getByRole('button', { name: 'Choose next' }).click();
+      await secondCard.getByRole('button', { name: 'Mark printing' }).click();
       await secondCard.getByRole('button', { name: 'Mark completed' }).click();
+      await secondCard.getByRole('button', { name: 'Confirm complete' }).click();
+      await operatorPage.getByRole('button', { name: 'History', exact: true }).click();
       await expect(secondCard.getByText('Completed', { exact: true })).toBeVisible();
 
       await page.getByRole('button', { name: 'Refresh' }).click();
@@ -140,6 +154,8 @@ for (const mobile of [false, true]) {
       expect(exactVersion.status()).toBe(200);
       expect(await exactVersion.text()).toContain('solid tray');
       await finishedCard.getByText('Request history').click();
+      await expect(finishedCard.getByText(/failed · Unassigned.*Fixture filament ran out/)).toBeVisible();
+      await expect(finishedCard.getByText(/completed · Unassigned/)).toBeVisible();
       await expect(finishedCard.getByText('by syntheticoperator').last()).toBeVisible();
       await expect(page.locator('.request-card').filter({ hasText: `Request ${declined}` })
         .getByText('Declined', { exact: true })).toBeVisible();

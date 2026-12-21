@@ -1,0 +1,53 @@
+.app-shell {
+  --muted: #526052;
+  --control-line: #a4afa1;
+}
+
+.catalog-title-row h1 { margin: 0; font: 600 2.4rem/1.15 var(--serif); }
+.catalog-title-row p { margin: .5rem 0 0; }
+.catalog-section { padding-block: 2rem; }
+.project-category, .project-description, .project-card-foot, .catalog-load-more small,
+.project-card .image-placeholder small, .request-date { color: var(--muted); }
+.project-card-foot { flex-wrap: wrap; }
+.card-tags { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0 .85rem .75rem; }
+.card-tags .tag { border: 1px solid var(--control-line); color: var(--green-dark); padding: .3rem .55rem; overflow-wrap: anywhere; text-align: left; cursor: pointer; }
+.operation-panel { padding: 1.15rem 0; border-block-start: 1px solid var(--line); }
+.operation-panel h2, .operation-panel h3 { font-family: var(--serif); }
+.app-shell summary { color: var(--green-dark); font-weight: 650; cursor: pointer; padding-block: .65rem; }
+.app-shell summary:focus-visible { outline: 3px solid var(--green); outline-offset: 3px; }
+.operation-tabs, .printer-assignment, .choice-list, .file-count { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.operation-tabs button, .requests-page nav button { border: 1px solid var(--control-line); background: var(--paper); color: var(--green-dark); padding: .5rem 1rem; cursor: pointer; border-radius: .4rem; }
+.operation-tabs button[aria-pressed=true] { background: var(--green-dark); color: white; }
+.operation-tabs button:disabled, .requests-page nav button:disabled { cursor: default; opacity: .6; }
+.operation-panel summary { font-size: 1.05rem; }
+.farm-entry, .print-choices, .request-form > fieldset, .request-form > fieldset > label,
+.print-choices > label, .farm-entry label, .printer-assignment label { display: grid; gap: .4rem; }
+.print-choices, .request-form > fieldset { gap: .85rem; }
+.print-choices fieldset, .import-form fieldset, .farm-entry fieldset, .request-form fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
+.print-choices legend, .file-count label, .print-choices label, .request-form label, .farm-entry label { color: var(--ink); font-size: .88rem; font-weight: 600; }
+.print-choices legend, .farm-entry legend { margin-block-end: .5rem; }
+.choice-list label, .file-count label { display: inline-flex; align-items: center; gap: .45rem; padding: .45rem .65rem; border: 1px solid var(--control-line); border-radius: .4rem; }
+.choice-list label:has(:checked) { background: var(--sage); border-color: var(--green); }
+.choice-list input[type=radio], .file-count input[type=checkbox], .farm-entry input[type=checkbox] { width: 1rem; height: 1rem; min-height: 0; accent-color: var(--green); }
+.swatch-dot { width: 1rem; height: 1rem; border-radius: 50%; border: 1px solid #677267; }
+.request-form :is(input:not([type=checkbox],[type=radio]), textarea, select),
+.farm-entry input:not([type=checkbox]), .printer-assignment select { max-width: 100%; min-height: 2.5rem; padding: .4rem .65rem; border: 1px solid var(--control-line); border-radius: .4rem; color: var(--ink); background: white; }
+.request-form input[type=number], .import-form input[type=number] { width: 6rem; }
+.farm-entry fieldset { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; padding: .75rem 0; }
+.farm-entry legend { font-weight: 650; }
+.tracking-row { padding-block: .75rem; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.tracking-row p { margin: .3rem 0; }
+.requests-page, .request-card, .request-form, .file-count { overflow-wrap: anywhere; }
+.request-list-section { margin-block: 1.4rem; }
+.request-card h3 { margin: 0; }
+.request-card .source-warning { color: #71391f; }
+.status-failed { background: #f4dfd4; color: #70371f; }
+@media (max-width: 760px) {
+  .topbar-nav { overflow-x: auto; white-space: nowrap; }
+  .catalog-title-row { flex-direction: row; align-items: center; }
+  .catalog-actions { width: auto; flex-shrink: 0; }
+  .catalog-title-row h1 { font-size: 1.75rem; }
+  .catalog-title-row p { font-size: .85rem; }
+  .catalog-section { padding-top: 1.2rem; }
+  .detail-main, .request-card { min-width: 0; }
+}

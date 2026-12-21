@@ -6,126 +6,22 @@ import { SourceDiscovery } from './SourceDiscovery.js';
 import { LibraryManagement } from './LibraryManagement.js';
 import { LibraryImport } from './LibraryImport.js';
 import { AiSettings } from './AiSettings.js';
+import type { CatalogFile as ProjectFile, CatalogPage as CatalogResponse, CatalogProjectDetail, CatalogProjectSummary, HouseholdUser, PendingFulfillment, Printer, PrintOption, PrintRequestAction, PrintRequestDetail, PrintRequestEvent, PrintRequestPage, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSettings, SubmitFulfillment, SubmitPrintRequest } from '@print-pantry/contracts';
+import { ApiError, apiRequest, errorMessage, useResource } from './api.js';
+import { defaultIntent, preferenceName, PrintChoices } from './PrintChoices.js';
+import { FulfillmentReview, OptionEditor, FarmSettings, OwnedImports } from './PrintOperations.js';
 
-type User = { id: string; username: string; role: 'operator' | 'member' | string };
-type RequestStatus = 'requested' | 'queued' | 'printing' | 'completed' | 'declined' | 'canceled' | string;
-type RequestSelection = {
-  assetId: string;
-  versionId: string | null;
-  name?: string | null;
-  relativePath?: string | null;
-  variant?: string | null;
-  available?: boolean;
-  unavailableReason?: string | null;
-  downloadUrl?: string | null;
-};
-type RequestHistoryEntry = {
-  action?: string;
-  status?: RequestStatus;
-  toStatus?: RequestStatus | null;
-  fromPosition?: number | null;
-  toPosition?: number | null;
-  note?: string | null;
-  createdAt?: string | null;
-  updatedAt?: string | null;
-  actorName?: string | null;
-  actorUsername?: string | null;
-  actor?: { username?: string | null } | null;
-};
-type PrintRequest = {
-  id: string;
-  projectId: string;
-  projectName?: string | null;
-  requester?: { username?: string | null } | null;
-  status: RequestStatus;
-  selected: RequestSelection[];
-  quantity: number;
-  material?: string | null;
-  color?: string | null;
-  notes?: string | null;
-  createdAt?: string | null;
-  updatedAt?: string | null;
-  sourceUnavailable?: boolean;
-  history?: RequestHistoryEntry[];
-};
-type RequestsResponse = { items: PrintRequest[] };
-type RequestResponse = { request: PrintRequest };
-type QueueResponse = { items: PrintRequest[]; revision: number; selectedNextId?: string | null };
-type Project = {
-  id: string;
-  storageKind?: 'managed' | 'legacy';
-  name: string;
-  category?: string | null;
-  subcategory?: string | null;
-  description?: string | null;
-  tags?: string[];
-  previewUrl?: string | null;
-  available: boolean;
-  assetCount: number;
-  clientPath?: string | null;
-  designer?: string | null;
-  sourceUrl?: string | null;
-  license?: string | null;
-  notes?: string | null;
-  isBoundary?: boolean;
-};
-type ProjectFile = {
-  id: string;
-  versionId: string | null;
-  name: string;
-  relativePath: string;
-  variant?: string | null;
-  fileType: string;
-  extension: string;
-  size: number;
-  available: boolean;
-  clientPath?: string | null;
-  downloadUrl?: string | null;
-  previewUrl?: string | null;
-  geometryUrl?: string | null;
-};
-type CatalogResponse = {
-  items: Project[];
-  total: number;
-  page: number;
-  pageSize: number;
-  categories: string[];
-  fileTypes: string[];
-};
-type ProjectResponse = { project: Project & { files: ProjectFile[] } };
+type User = HouseholdUser & { canAccessSourceFiles?: boolean };
+type PrintRequest = PrintRequestSummary;
+type RequestResponse = { request: PrintRequestDetail };
+type QueueResponse = PrintRequestQueue;
+type Project = CatalogProjectDetail;
+type ProjectResponse = { project: Project };
 
 const pageSize = 12;
 const naturalCompare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const InteractiveMesh = lazy(() => import('./MeshViewer.js'));
 const requestableFileTypes = new Set(['mesh', 'source', 'print']);
-
-class ApiError extends Error {
-  constructor(message: string, readonly status?: number) {
-    super(message);
-  }
-}
-
-async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    credentials: 'same-origin',
-    headers: {
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init.headers,
-    },
-  });
-  if (response.status === 204) return undefined as T;
-
-  const body = await response.json() as { error?: string; message?: string };
-  if (!response.ok) {
-    throw new ApiError(body?.error || body?.message || `Request failed (${response.status})`, response.status);
-  }
-  return body as T;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'An unexpected error occurred.';
-}
 
 function safeSameOriginUrl(value?: string | null): string | undefined {
   if (!value) return undefined;
@@ -157,11 +53,12 @@ function formatDate(value?: string | null): string | undefined {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }
 
-function requestStatusLabel(status: RequestStatus): string {
+function requestStatusLabel(status: PrintRequestStatus): string {
   const labels: Record<string, string> = {
     requested: 'Requested',
     queued: 'Queued',
     printing: 'Printing',
+    failed: 'Failed',
     completed: 'Completed',
     declined: 'Declined',
     canceled: 'Canceled',
@@ -169,14 +66,15 @@ function requestStatusLabel(status: RequestStatus): string {
   return labels[status] || status;
 }
 
-function requestHistoryLabel(entry: RequestHistoryEntry): string {
+function requestHistoryLabel(entry: PrintRequestEvent): string {
   if (entry.action === 'reorder') {
     return entry.fromPosition != null && entry.toPosition != null
       ? `Moved in queue from ${entry.fromPosition} to ${entry.toPosition}`
       : 'Queue order changed';
   }
   if (entry.action === 'select_next') return 'Next print selection changed';
-  return requestStatusLabel(entry.toStatus || entry.status || entry.action || 'Updated');
+  if (entry.action === 'assign') return 'Printer assignment changed';
+  return entry.toStatus ? requestStatusLabel(entry.toStatus) : entry.action;
 }
 
 function unavailableSourceMessage(reason?: string | null): string {
@@ -186,6 +84,7 @@ function unavailableSourceMessage(reason?: string | null): string {
     version_missing: 'The selected file version is no longer available.',
     version_not_current: 'The selected file version is no longer current or available.',
     migration_required: 'This project is not active in the managed library. Ask an operator to migrate and activate it.',
+    not_printable: 'This older request contains a file that cannot be printed. Close the request and select a printable file.',
     library_offline: 'Library storage is offline; the source cannot be checked right now.',
   };
   return messages[reason ?? ''] ?? 'One or more requested source files are no longer available.';
@@ -337,15 +236,19 @@ function LoginForm({
   );
 }
 
-function ProjectCard({ project, onOpen }: { project: Project; onOpen: () => void }) {
-  const previewUrl = safeSameOriginUrl(project.previewUrl);
+function ProjectPreview({ url, alt }: { url: string | null; alt: string }) {
+  const src = safeSameOriginUrl(url);
+  const [failed, setFailed] = useState<string>();
+  return src && src !== failed ? <img alt={alt} loading="lazy" decoding="async" src={src} onError={() => setFailed(src)} />
+    : <span className="image-placeholder"><span aria-hidden="true">✳</span><small>No preview available</small></span>;
+}
+
+function ProjectCard({ project, onOpen, onTag }: { project: CatalogProjectSummary; onOpen: () => void; onTag: (tag: string) => void }) {
   return (
     <article className="project-card">
       <button className="project-card-button" onClick={onOpen} type="button" aria-label={`Open ${project.name}`}>
         <span className="project-image">
-          {previewUrl
-            ? <img alt="" loading="lazy" decoding="async" src={previewUrl} />
-            : <span className="image-placeholder" aria-hidden="true"><span>✳</span><small>Preview coming soon</small></span>}
+          <ProjectPreview url={project.previewUrl} alt="" />
           {!project.available && <span className="image-unavailable">Files unavailable</span>}
         </span>
         <span className="project-card-copy">
@@ -354,10 +257,11 @@ function ProjectCard({ project, onOpen }: { project: Project; onOpen: () => void
           <span className="project-description">{project.description || 'A project from your household library.'}</span>
           <span className="project-card-foot">
             <span>{project.assetCount} {project.assetCount === 1 ? 'file' : 'files'}</span>
-            {project.tags?.[0] && <span className="tag">{project.tags[0]}</span>}
           </span>
         </span>
       </button>
+      {!!project.tags?.length && <div className="card-tags">{project.tags.map(tag =>
+        <button className="tag" aria-label={`Search for tag ${tag}`} key={tag} onClick={() => onTag(tag)}>{tag}</button>)}</div>}
     </article>
   );
 }
@@ -447,15 +351,17 @@ function MetadataEditor({
   );
 }
 
-function RequestForm({ project }: { project: ProjectResponse['project'] }) {
+function RequestForm({ project, sourceAccess, operator }: { project: Project; sourceAccess: boolean; operator: boolean }) {
   const printFiles = project.files
     .filter((file) => requestableFileTypes.has(file.fileType.toLowerCase()))
     .sort((left, right) => naturalCompare.compare(left.relativePath || left.name, right.relativePath || right.name));
   const selectableFiles = printFiles.filter((file) => file.available && file.versionId);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [quantity, setQuantity] = useState('1');
-  const [material, setMaterial] = useState('');
-  const [color, setColor] = useState('');
+  const options = useResource<{items: PrintOption[]}>(`/api/projects/${encodeURIComponent(project.id)}/print-options`);
+  const [choice, setChoice] = useState<string | null>(null);
+  const mode = choice ?? options.data?.items.find(o => o.isDefault && o.available)?.id ?? 'operator';
+  const [intent, setIntent] = useState(defaultIntent);
+  const key = useRef<{body: string; key: string} | null>(null);
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -472,12 +378,11 @@ function RequestForm({ project }: { project: ProjectResponse['project'] }) {
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const parsedQuantity = Number(quantity);
-    if (selectedIds.size === 0) {
+    if (mode === 'files' && selectedIds.size === 0) {
       setError('Select at least one available file and version for this print.');
       return;
     }
-    if (!Number.isInteger(parsedQuantity) || parsedQuantity < 1 || parsedQuantity > 100) {
+    if (!Number.isInteger(intent.quantity) || intent.quantity < 1 || intent.quantity > 100) {
       setError('Quantity must be a whole number from 1 to 100.');
       return;
     }
@@ -489,22 +394,20 @@ function RequestForm({ project }: { project: ProjectResponse['project'] }) {
       const selected = selectableFiles
         .filter((file) => selectedIds.has(file.id))
         .map((file) => ({ assetId: file.id, versionId: file.versionId! }));
-      const result = await apiRequest<RequestResponse>('/api/requests', {
-        method: 'POST',
-        body: JSON.stringify({
-          projectId: project.id,
-          selected,
-          quantity: parsedQuantity,
-          ...(material.trim() ? { material: material.trim() } : {}),
-          ...(color.trim() ? { color: color.trim() } : {}),
-          ...(notes.trim() ? { notes: notes.trim() } : {}),
-        }),
-      });
-      setMessage(`Request ${result.request.id} submitted. You can follow it in Requests.`);
+      const body = { ...intent, projectId: project.id, ...(notes.trim() ? { notes: notes.trim() } : {}) };
+      if (mode === 'operator') {
+        const serialized = JSON.stringify(body);
+        if (key.current?.body !== serialized) key.current = { body: serialized, key: crypto.randomUUID() };
+        await apiRequest('/api/fulfillments', { method: 'POST', body: JSON.stringify({ ...body, submissionKey: key.current.key } satisfies SubmitFulfillment) });
+        setMessage('Submitted for file selection. Follow this print in Requests.');
+        key.current = null;
+      } else {
+        const payload: SubmitPrintRequest = { ...body, ...(mode === 'files' ? { selected } : { optionId: mode }) };
+        const result = await apiRequest<RequestResponse>('/api/requests', { method: 'POST', body: JSON.stringify(payload) });
+        setMessage(`Request ${result.request.id} submitted. You can follow it in Requests.`);
+      }
       setSelectedIds(new Set());
-      setQuantity('1');
-      setMaterial('');
-      setColor('');
+      setIntent(defaultIntent);
       setNotes('');
     } catch (reason) {
       setError(`Could not submit this request: ${errorMessage(reason)}`);
@@ -516,17 +419,23 @@ function RequestForm({ project }: { project: ProjectResponse['project'] }) {
   return (
     <section className="request-form-card" aria-labelledby="request-heading">
       <div>
-        <p className="eyebrow">Ready when you are</p>
         <h2 id="request-heading">Request this print</h2>
-        <p className="quiet">Choose the specific 3D files or prepared print files you need.</p>
+        <p className="quiet">Choose a set or let the operator confirm the right parts for you.</p>
       </div>
-      {printFiles.length === 0 ? (
-        <p className="notice notice-error" role="status">No requestable 3D or prepared print files were found.</p>
-      ) : (
         <form className="request-form" onSubmit={submit}>
-          <fieldset>
-            <legend>3D files and variants <span aria-hidden="true">*</span></legend>
-            <p className="field-hint">Select one or more files. Preview and download controls refer to that exact file.</p>
+          <fieldset disabled={busy}>
+          <label>Print option<select aria-label="Print option" value={mode} onChange={e => setChoice(e.target.value)}>
+            <option value="operator">Let the operator choose</option>
+            {options.data?.items.map(o => <option key={o.id} value={o.id} disabled={!o.available}>{o.name}{o.isDefault ? ' (recommended)' : ''}{!o.available ? ' — unavailable' : ''}</option>)}
+            {sourceAccess && selectableFiles.length > 0 && <option value="files">Choose exact files</option>}
+          </select></label>
+          {options.error && <p role="alert">Could not load print options: {options.error} <button type="button" onClick={options.reload}>Retry options</button></p>}
+          {options.data?.items.find(o => o.id === mode)?.variantNote && <p>{options.data.items.find(o => o.id === mode)?.variantNote}</p>}
+          <PrintChoices value={intent} onChange={setIntent} />
+          <label>Notes <textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} placeholder="Optional fit, finish, or timing details" rows={2} value={notes} /></label>
+          </fieldset>
+          {sourceAccess && printFiles.length > 0 && <details open={mode === 'files' || undefined}>
+            <summary>Source files and downloads</summary>
             <div className="request-file-options">
               {printFiles.map((file) => {
                 const selectable = file.available && Boolean(file.versionId);
@@ -540,7 +449,7 @@ function RequestForm({ project }: { project: ProjectResponse['project'] }) {
                         checked={selectedIds.has(file.id)}
                         disabled={!selectable || busy}
                         id={inputId}
-                        onChange={() => toggleFile(file.id)}
+                        onChange={() => { setChoice('files'); toggleFile(file.id); }}
                         type="checkbox"
                       />
                       <div className="file-icon" aria-hidden="true">{file.fileType.toUpperCase().slice(0, 4)}</div>
@@ -563,21 +472,15 @@ function RequestForm({ project }: { project: ProjectResponse['project'] }) {
                 );
               })}
             </div>
-          </fieldset>
-          {selectableFiles.length === 0 && (
+          </details>}
+          {sourceAccess && selectableFiles.length === 0 && (
             <p className="notice notice-error" role="status">No current file versions can be requested right now.</p>
           )}
-          <div className="request-fields">
-            <label>Quantity <input aria-describedby="quantity-hint" inputMode="numeric" max={100} min={1} onChange={(event) => setQuantity(event.target.value)} required step={1} type="number" value={quantity} /></label>
-            <p className="field-hint" id="quantity-hint">Whole number from 1 to 100.</p>
-            <label>Material <input maxLength={100} onChange={(event) => setMaterial(event.target.value)} placeholder="Optional, e.g. PLA" value={material} /></label>
-            <label>Color <input maxLength={100} onChange={(event) => setColor(event.target.value)} placeholder="Optional, e.g. sage green" value={color} /></label>
-            <label className="request-notes">Notes <textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} placeholder="Optional fit, finish, or timing details" rows={3} value={notes} /></label>
-          </div>
           {(error || message) && <p className={`notice ${error ? 'notice-error' : 'notice-success'}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
-          <button className="button button-primary" disabled={busy || selectableFiles.length === 0} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
+          <button className="button button-primary" disabled={busy || !project.available} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
+          {message && <Link to={operator ? '/queue' : '/requests'}>Track this print</Link>}
         </form>
-      )}
+      {operator && <OptionEditor project={project} options={options.data?.items ?? []} onSaved={options.reload} />}
     </section>
   );
 }
@@ -586,28 +489,35 @@ function RequestCard({
   request,
   isOperator,
   selectedNextId,
+  printers,
+  sourceAccess,
   onAction,
   onSelectNext,
 }: {
   request: PrintRequest;
   isOperator: boolean;
   selectedNextId?: string | null;
-  onAction: (request: PrintRequest, action: 'approve' | 'decline' | 'cancel' | 'start' | 'complete', note?: string) => Promise<boolean>;
+  printers: Printer[];
+  sourceAccess: boolean;
+  onAction: (request: PrintRequest, action: PrintRequestAction, note?: string, printerId?: string | null) => Promise<boolean>;
   onSelectNext: (requestId: string) => Promise<void>;
 }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyRequest, setHistoryRequest] = useState<PrintRequest | null>(null);
+  const [historyRequest, setHistoryRequest] = useState<PrintRequestDetail | null>(null);
+  const [confirm, setConfirm] = useState<PrintRequestAction>();
+  const [printer, setPrinter] = useState<string>();
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const status = request.status.toLowerCase();
-  const canCancel = !isOperator && (status === 'requested' || status === 'queued');
+  const canCancel = !isOperator && ['requested', 'queued', 'failed'].includes(status);
   const canReview = isOperator && status === 'requested';
+  const legacySelection = request.selected.some(s => s.unavailableReason === 'not_printable');
   const canStart = isOperator && status === 'queued' && selectedNextId === request.id;
   const canComplete = isOperator && status === 'printing';
   const requestDate = formatDate(request.createdAt || request.updatedAt);
-  const history = historyRequest?.history ?? request.history ?? [];
+  const history = historyRequest?.history ?? [];
 
   async function loadHistory() {
     setHistoryLoading(true);
@@ -622,37 +532,43 @@ function RequestCard({
     }
   }
 
-  async function act(action: 'approve' | 'decline' | 'cancel' | 'start' | 'complete') {
+  async function act(action: PrintRequestAction) {
+    if (['cancel', 'decline', 'complete', 'fail'].includes(action) && confirm !== action) { setConfirm(action); return; }
     setBusy(true);
     try {
-      if (await onAction(request, action, note.trim() || undefined)) {
+      if (await onAction(request, action, note.trim() || undefined, action === 'assign' ? (printer ?? request.printer?.id) || null : undefined)) {
         setNote('');
         setHistoryRequest(null);
         if (historyOpen) await loadHistory();
       }
     } finally {
       setBusy(false);
+      setConfirm(undefined);
     }
   }
 
   return (
-    <article className="request-card">
+    <article className="request-card" id={`request-${request.id}`} aria-label={`${request.projectName} · Request ${request.id}`}>
       <div className="request-card-header">
         <div>
-          <p className="eyebrow">{request.projectName || 'Project request'}</p>
-          <h3>Request {request.id}</h3>
+          <h3>{request.projectName || 'Project request'}</h3>
+          <small>Request {request.id} · {request.requester?.username}</small>
           {requestDate && <p className="quiet request-date">Submitted {requestDate}</p>}
         </div>
         <span className={`request-status status-${status}`}>{requestStatusLabel(request.status)}</span>
       </div>
       <dl className="request-summary">
-        <div><dt>Files</dt><dd>{request.selected.length === 0 ? 'No source snapshot available' : request.selected.map((selection) => selection.relativePath || selection.name || selection.assetId).join(', ')}</dd></div>
+        {sourceAccess && <div><dt>Files</dt><dd>{request.selected.length === 0 ? 'No source snapshot available' : request.selected.map((selection) => `${selection.relativePath || selection.name}${(selection.count ?? 1) > 1 ? ` × ${selection.count}` : ''}`).join(', ')}</dd></div>}
         <div><dt>Quantity</dt><dd>{request.quantity}</dd></div>
+        {request.optionName && <div><dt>Option</dt><dd>{request.optionName}</dd></div>}
+        {request.variantNote && <div><dt>Variant</dt><dd>{request.variantNote}</dd></div>}
+        {request.preference && <div><dt>Preference</dt><dd>{preferenceName(request.preference, request.swatch)}</dd></div>}
+        {request.printer && <div><dt>Assigned printer</dt><dd>{request.printer.name}</dd></div>}
         {request.material && <div><dt>Material</dt><dd>{request.material}</dd></div>}
         {request.color && <div><dt>Color</dt><dd>{request.color}</dd></div>}
         {request.notes && <div><dt>Notes</dt><dd className="notes-text">{request.notes}</dd></div>}
       </dl>
-      {request.selected.length > 0 && <ul className="request-source-list" aria-label="Requested source snapshots">
+      {sourceAccess && request.selected.length > 0 && <ul className="request-source-list" aria-label="Requested source snapshots">
         {request.selected.map((selection) => {
           const downloadUrl = safeSameOriginUrl(selection.downloadUrl);
           return <li key={`${selection.assetId}-${selection.versionId}`}>
@@ -661,24 +577,36 @@ function RequestCard({
           </li>;
         })}
       </ul>}
-      {(request.sourceUnavailable || request.selected.some((selection) => selection.available === false)) && (
-        <p className="source-warning" role="status">{unavailableSourceMessage(request.selected.find((selection) => selection.unavailableReason)?.unavailableReason)}</p>
+      {request.selected.some((selection) => selection.available === false) && (
+        <div className="source-warning" role="status"><p>{unavailableSourceMessage(request.selected.find((selection) => selection.unavailableReason)?.unavailableReason)}</p>
+          <p>{!legacySelection && 'Restore the original managed files, then refresh. '}To use different files, close this request and <Link to={`/projects/${request.projectId}`}>choose a new selection</Link>.</p></div>
       )}
-      {isOperator && (canReview || status === 'queued' || status === 'printing') && (
+      {isOperator && (canReview || status === 'queued' || status === 'printing' || status === 'failed') && (
         <label className="operator-note">Operator note
           <input disabled={busy} maxLength={2000} onChange={(event) => setNote(event.target.value)} placeholder="Optional note for this request" value={note} />
         </label>
       )}
-      <div className="request-actions">
+      {isOperator && status === 'queued' && !legacySelection && <div className="printer-assignment">
+        <label>Printer<select aria-label="Printer" value={printer ?? request.printer?.id ?? ''} onChange={e => setPrinter(e.target.value)}><option value="">Unassigned</option>{printers.filter(p => p.available || p.id === request.printer?.id).map(p => <option key={p.id} value={p.id} disabled={!p.available}>{p.name}</option>)}</select></label>
+        <button className="button button-outline" disabled={busy} onClick={() => void act('assign')}>Assign printer</button></div>}
+      {confirm ? <div className="request-actions" role="group" aria-label="Confirm decision">
+        <p>{confirm === 'fail' ? 'End this attempt and record the reason?' : `Confirm this decision for ${request.projectName}?`}</p>
+        <button className="button button-primary" disabled={busy} onClick={() => void act(confirm)}>Confirm {confirm}</button>
+        <button className="button button-quiet" disabled={busy} onClick={() => setConfirm(undefined)}>Go back</button></div> : <div className="request-actions">
         {canCancel && <button className="button button-outline" disabled={busy} onClick={() => void act('cancel')} type="button">Cancel request</button>}
         {canReview && <>
           <button className="button button-primary" disabled={busy} onClick={() => void act('approve')} type="button">Approve and queue</button>
           <button className="button button-outline" disabled={busy} onClick={() => void act('decline')} type="button">Decline</button>
         </>}
-        {isOperator && status === 'queued' && selectedNextId !== request.id && <button className="button button-outline" disabled={busy} onClick={() => void onSelectNext(request.id)} type="button">Choose next</button>}
-        {canStart && <button className="button button-primary" disabled={busy} onClick={() => void act('start')} type="button">Mark printing</button>}
+        {isOperator && status === 'queued' && legacySelection && <button className="button button-outline" disabled={busy} onClick={() => void act('decline')}>Decline</button>}
+        {isOperator && status === 'queued' && !legacySelection && selectedNextId !== request.id && <button className="button button-outline" disabled={busy} onClick={() => void onSelectNext(request.id)} type="button">Choose next</button>}
+        {canStart && !legacySelection && <button className="button button-primary" disabled={busy} onClick={() => void act('start')} type="button">Mark printing</button>}
         {canComplete && <button className="button button-primary" disabled={busy} onClick={() => void act('complete')} type="button">Mark completed</button>}
-      </div>
+        {canComplete && <button className="button button-outline" disabled={busy || !note.trim()} onClick={() => void act('fail')}>Record failure</button>}
+        {canComplete && <small>To record a failure, enter a reason in the operator note.</small>}
+        {isOperator && status === 'failed' && <><button className="button button-primary" disabled={busy} onClick={() => void act('retry')}>Retry print</button>
+          <button className="button button-quiet" disabled={busy} onClick={() => void act('decline')}>Decline</button></>}
+      </div>}
       <details className="request-history" onToggle={(event) => {
         const open = event.currentTarget.open;
         setHistoryOpen(open);
@@ -688,14 +616,15 @@ function RequestCard({
           {historyLoading && <p role="status">Loading request history…</p>}
           {historyError && <p role="alert">{historyError} <button className="text-button" onClick={() => void loadHistory()} type="button">Retry history</button></p>}
           {!historyLoading && !historyError && history && history.length > 0 && <ol>
-            {history.map((entry, index) => <li key={`${entry.createdAt || entry.updatedAt || index}-${entry.action || entry.status || ''}`}>
+            {history.map((entry, index) => <li key={entry.id ?? index}>
               <strong>{requestHistoryLabel(entry)}</strong>
-              {(entry.actorName || entry.actorUsername || entry.actor?.username) && <span> by {entry.actorName || entry.actorUsername || entry.actor?.username}</span>}
-              {(formatDate(entry.createdAt || entry.updatedAt)) && <time> · {formatDate(entry.createdAt || entry.updatedAt)}</time>}
-              {entry.note && <p>{entry.note}</p>}
+              {entry.actor?.username && <span> by {entry.actor.username}</span>}
+              {formatDate(entry.createdAt) && <time> · {formatDate(entry.createdAt)}</time>}
+              {sourceAccess && entry.note && <p>{entry.note}</p>}
             </li>)}
           </ol>}
           {!historyLoading && !historyError && history.length === 0 && <p>No history has been recorded yet.</p>}
+          {!!historyRequest?.attempts?.length && <><h4>Print attempts</h4><ol>{historyRequest.attempts.map(a => <li key={a.id}>{a.status} · {a.printer?.name || 'Unassigned'} · {formatDate(a.startedAt)}{sourceAccess && a.reason && ` · ${a.reason}`}</li>)}</ol></>}
         </details>
     </article>
   );
@@ -713,44 +642,75 @@ function RequestsPage({ user }: { user: User }) {
   const [refresh, setRefresh] = useState(0);
   const [queueDirty, setQueueDirty] = useState(false);
   const [queueBusy, setQueueBusy] = useState(false);
+  const [pending, setPending] = useState<PendingFulfillment[]>([]);
+  const [preflightIssues, setPreflightIssues] = useState<Record<string, string>>({});
+  const [settings, setSettings] = useState<PrintSettings>();
+  const [historyPage, setHistoryPage] = useState(0);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [loadedView, setLoadedView] = useState(0);
+  const latestLoad = useRef(0);
 
   async function load() {
+    const sequence = ++latestLoad.current;
     setLoading(true);
     setError('');
     try {
-      const requestsResult = await apiRequest<RequestsResponse>('/api/requests');
+      const [requestsResult, pendingResult, queueResult, farm] = await Promise.all([
+        isOperator ? apiRequest<PrintRequestPage>(historyPage ? `/api/requests?scope=history&page=${historyPage}&pageSize=20` : '/api/requests?scope=active')
+          : apiRequest<Pick<PrintRequestPage, 'items'>>('/api/requests'),
+        apiRequest<{items: PendingFulfillment[]}>('/api/fulfillments'),
+        isOperator ? apiRequest<QueueResponse>('/api/requests/queue') : undefined,
+        isOperator ? apiRequest<PrintSettings>('/api/print-settings') : undefined,
+      ]);
+      if (sequence !== latestLoad.current) return;
+      setLoaded(true); setLoadedView(historyPage);
       setRequests(requestsResult.items);
-      if (isOperator) {
-        const queueResult = await apiRequest<QueueResponse>('/api/requests/queue');
+      setPending(pendingResult.items); setSettings(farm); setHistoryTotal('total' in requestsResult && typeof requestsResult.total === 'number' ? requestsResult.total : requestsResult.items.length);
+      if (queueResult) {
         setQueue(queueResult.items);
         setRevision(queueResult.revision);
         setSelectedNextId(queueResult.selectedNextId ?? null);
         setQueueDirty(false);
       }
     } catch (reason) {
-      setError(`Could not load requests: ${errorMessage(reason)}`);
+      if (sequence === latestLoad.current) setError(`Could not load requests: ${errorMessage(reason)}`);
     } finally {
-      setLoading(false);
+      if (sequence === latestLoad.current) setLoading(false);
     }
   }
 
   useEffect(() => {
     void load();
-  }, [isOperator, refresh]);
+    return () => { latestLoad.current++; };
+  }, [isOperator, refresh, historyPage]);
+
+  useEffect(() => {
+    if (!queueDirty) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    const beforeLink = (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest('a[href]') && !window.confirm('Leave without saving the queue order?')) {
+        event.preventDefault(); event.stopPropagation();
+      }
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    document.addEventListener('click', beforeLink, true);
+    return () => { window.removeEventListener('beforeunload', beforeUnload); document.removeEventListener('click', beforeLink, true); };
+  }, [queueDirty]);
 
   async function refreshAfterConflict() {
     setMessage('The queue changed elsewhere, so the latest queue has been loaded.');
     setRefresh((value) => value + 1);
   }
 
-  async function performAction(request: PrintRequest, action: 'approve' | 'decline' | 'cancel' | 'start' | 'complete', note?: string) {
+  async function performAction(request: PrintRequest, action: PrintRequestAction, note?: string, printerId?: string | null) {
     setError('');
     setMessage('');
     if (isOperator && queueDirty) {
       setError('Save queue order before updating requests.');
       return false;
     }
-    if (queueBusy) {
+    if (queueBusy || loading) {
       setError('Wait for the queue update before changing a request.');
       return false;
     }
@@ -759,29 +719,36 @@ function RequestsPage({ user }: { user: User }) {
         method: 'PATCH',
         body: JSON.stringify({
           action,
+          ...(printerId !== undefined ? { printerId } : {}),
           ...(note ? { note } : {}),
           ...(revision !== undefined && action !== 'cancel' ? { expectedRevision: revision } : {}),
         }),
       });
       const outcome = {
         approve: 'approved and queued', decline: 'declined', cancel: 'canceled',
-        start: 'started printing', complete: 'completed',
+        start: 'started printing', complete: 'completed', assign: 'printer assignment updated', fail: 'marked failed', retry: 'queued for retry',
       }[action];
       setMessage(`Request ${request.id} ${outcome}.`);
+      setPreflightIssues(current => { const next = { ...current }; delete next[request.id]; return next; });
       setRefresh((value) => value + 1);
       return true;
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) {
-        await refreshAfterConflict();
+      if (reason instanceof ApiError && reason.status === 409 && reason.currentRevision !== undefined) {
+        setError(`Request was not updated: ${reason.message}. Review the refreshed queue before retrying.`);
+        setRefresh(value => value + 1);
         return false;
       }
-      setError(`Could not update request: ${errorMessage(reason)}`);
+      if (['approve', 'start', 'retry'].includes(action) && reason instanceof ApiError &&
+          [404, 409, 410, 503].includes(reason.status) && /file|source|storage|library|version|asset/i.test(reason.message)) {
+        setPreflightIssues(current => ({ ...current, [request.id]: reason.message }));
+        setError(`Cannot ${action} this print: ${reason.message}. Restore the original managed files and retry, or close this request and choose new files.`);
+      } else setError(`Could not update request: ${errorMessage(reason)}`);
       return false;
     }
   }
 
   async function chooseNext(requestId: string) {
-    if (revision === undefined) return;
+    if (revision === undefined || loading) return;
     if (queueDirty) {
       setError('Save queue order before choosing the next print.');
       return;
@@ -800,7 +767,10 @@ function RequestsPage({ user }: { user: User }) {
       setSelectedNextId(result.selectedNextId ?? requestId);
       setMessage('Next print updated.');
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) await refreshAfterConflict();
+      if (reason instanceof ApiError && reason.currentRevision !== undefined) {
+        setMessage(`Next print was not changed: ${reason.message}. Review the refreshed queue.`);
+        setRefresh(value => value + 1);
+      }
       else setError(`Could not choose the next print: ${errorMessage(reason)}`);
     } finally {
       setQueueBusy(false);
@@ -808,6 +778,7 @@ function RequestsPage({ user }: { user: User }) {
   }
 
   function moveQueueItem(index: number, direction: -1 | 1) {
+    if (loading || queueBusy) return;
     const destination = index + direction;
     if (destination < 0 || destination >= queue.length) return;
     setQueue((current) => {
@@ -841,31 +812,47 @@ function RequestsPage({ user }: { user: User }) {
     }
   }
 
-  if (loading) return <section className="requests-state" aria-live="polite"><span className="spinner" />Loading requests…</section>;
-  if (error && requests.length === 0) return <section className="requests-state"><p className="notice notice-error" role="alert">{error}</p><button className="button button-outline" onClick={() => setRefresh((value) => value + 1)} type="button">Try again</button></section>;
+  if (loading && (!loaded || historyPage !== loadedView)) return <section className="requests-state" aria-live="polite"><span className="spinner" />Loading requests…</section>;
+  if (error && (!loaded || historyPage !== loadedView)) return <section className="requests-state"><p className="notice notice-error" role="alert">{error}</p><button className="button button-outline" onClick={() => setRefresh((value) => value + 1)} type="button">Try again</button></section>;
 
+  const sourceAccess = isOperator || user.canAccessSourceFiles !== false;
+  const changed = () => setRefresh(n => n + 1);
+  const blocked = (r: PrintRequest) => r.status === 'failed' || !!preflightIssues[r.id] || r.selected.some(s => !s.available);
+  const groups: [string, PrintRequest[]][] = !isOperator ? [['Print requests', requests]] : historyPage ? [['History', requests]] : [
+    ['Needs review', requests.filter(r => r.status === 'requested' && !blocked(r))],
+    ['Ready', queue.filter(r => !blocked(r))],
+    ['Printing', requests.filter(r => r.status === 'printing' && !blocked(r))],
+    ['Blocked', requests.filter(blocked)],
+  ];
   return (
     <main className="content-wrap requests-page">
       <section className="requests-heading">
-        <div><p className="eyebrow">{isOperator ? 'Operator workspace' : 'Your print plans'}</p><h1>{isOperator ? 'Print queue' : 'Your requests'}</h1><p>{isOperator ? 'Review requests, set the queue order, and record each print’s progress.' : 'Follow your print requests from submission through completion.'}</p></div>
-        <button className="button button-outline" disabled={queueBusy} onClick={() => setRefresh((value) => value + 1)} type="button">Refresh</button>
+        <div><h1>{isOperator ? 'Print queue' : 'Your requests'}</h1><p>{isOperator ? 'Review requests, set the queue order, and record each print’s progress.' : 'Follow your links and prints from submission through completion.'}</p></div>
+        <button className="button button-outline" disabled={loading || queueBusy || queueDirty} onClick={changed} type="button">Refresh</button>
       </section>
       {(error || message) && <p className={`notice ${error ? 'notice-error' : 'notice-success'}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
-      {isOperator && <section className="queue-panel" aria-labelledby="queue-heading">
-        <div className="section-heading"><div><p className="eyebrow">Current work</p><h2 id="queue-heading">Queue order</h2></div>{queueDirty && <button className="button button-primary" disabled={queueBusy} onClick={() => void saveQueueOrder()} type="button">Save queue order</button>}</div>
+      {isOperator && <nav className="operation-tabs" aria-label="Queue views"><button aria-pressed={!historyPage} disabled={queueDirty || queueBusy} onClick={() => setHistoryPage(0)}>Active work</button><button aria-pressed={!!historyPage} disabled={queueDirty || queueBusy} onClick={() => setHistoryPage(1)}>History</button></nav>}
+      {isOperator && !historyPage && <section className="queue-panel" aria-labelledby="queue-heading">
+        <div className="section-heading"><h2 id="queue-heading">Queue order</h2>{queueDirty && <><button className="button button-primary" disabled={queueBusy} onClick={() => void saveQueueOrder()} type="button">Save queue order</button><button className="button button-quiet" disabled={queueBusy} onClick={changed}>Discard order</button></>}</div>
         {queue.length === 0 ? <p className="empty-note">No approved prints are waiting in the queue.</p> : <ol className="queue-list">
           {queue.map((request, index) => <li key={request.id}>
             <span className="queue-position">{index + 1}</span>
             <span className="queue-title"><strong>{request.projectName || request.id}</strong><small>Request {request.id.slice(0, 8)} · {request.requester?.username || 'Household member'} · {request.quantity} · {request.selected.map((selection) => selection.name || selection.relativePath || selection.assetId).join(', ')}</small></span>
             {selectedNextId === request.id && <span className="next-badge">Next</span>}
-            <span className="queue-controls"><button aria-label={`Move ${request.id} earlier`} className="button button-small button-quiet" disabled={queueBusy || index === 0} onClick={() => moveQueueItem(index, -1)} type="button">↑</button><button aria-label={`Move ${request.id} later`} className="button button-small button-quiet" disabled={queueBusy || index === queue.length - 1} onClick={() => moveQueueItem(index, 1)} type="button">↓</button></span>
+            <span className="queue-controls"><button aria-label={`Move ${request.id} earlier`} className="button button-small button-quiet" disabled={loading || queueBusy || index === 0} onClick={() => moveQueueItem(index, -1)} type="button">Earlier</button><button aria-label={`Move ${request.id} later`} className="button button-small button-quiet" disabled={loading || queueBusy || index === queue.length - 1} onClick={() => moveQueueItem(index, 1)} type="button">Later</button></span>
           </li>)}
         </ol>}
       </section>}
-      <section className="request-list-section" aria-labelledby="all-requests-heading">
-        <div className="section-heading"><div><p className="eyebrow">{isOperator ? 'Household requests' : 'Request history'}</p><h2 id="all-requests-heading">{requests.length} {requests.length === 1 ? 'request' : 'requests'}</h2></div></div>
-        {requests.length === 0 ? <p className="empty-note">{isOperator ? 'New requests will appear here for review.' : 'When you request a print, its progress will appear here.'}</p> : <div className="request-list">{requests.map((request) => <RequestCard key={request.id} isOperator={isOperator} onAction={performAction} onSelectNext={chooseNext} request={request} selectedNextId={selectedNextId} />)}</div>}
-      </section>
+      {groups.map(([title, items]) => <section className="request-list-section" key={title} aria-label={title}>
+        <div className="section-heading"><h2>{title}</h2></div>
+        {(title === 'Needs review' || !isOperator) && pending.map(p => <FulfillmentReview key={p.id} item={p} revision={isOperator ? revision : undefined} disabled={loading || queueDirty || queueBusy} onSaved={changed} onConflict={changed} />)}
+        {!items.length && (!(title === 'Needs review' || !isOperator) || !pending.length) && <p className="empty-note">No {title.toLowerCase()} items.</p>}
+        {title === 'Blocked' && items.some(r => preflightIssues[r.id]) && <p className="source-warning">A file check failed. Restore the original managed files, then retry the action. A different file requires a new request.</p>}
+        <div className="request-list">{items.map(request => <RequestCard key={request.id} isOperator={isOperator} sourceAccess={sourceAccess} printers={settings?.printers ?? []} onAction={performAction} onSelectNext={chooseNext} request={request} selectedNextId={selectedNextId} />)}</div>
+      </section>)}
+      {!!historyPage && <nav aria-label="Request history pages"><button disabled={historyPage === 1} onClick={() => setHistoryPage(historyPage - 1)}>Previous history</button> Page {historyPage} <button disabled={historyPage * 20 >= historyTotal} onClick={() => setHistoryPage(historyPage + 1)}>Next history</button></nav>}
+      {settings && !historyPage && !queueDirty && <FarmSettings settings={settings} onChanged={changed} />}
+      {!isOperator && <OwnedImports refresh={refresh} />}
     </main>
   );
 }
@@ -940,7 +927,7 @@ function ProjectDetail({
   }
   if (!project) return null;
 
-  const previewUrl = safeSameOriginUrl(project.previewUrl);
+  const sourceAccess = isOperator || user.canAccessSourceFiles !== false;
   const files = [...(project.files || [])].sort((left, right) =>
     naturalCompare.compare(left.relativePath || left.name, right.relativePath || right.name));
   const otherFiles = files.filter((file) => !requestableFileTypes.has(file.fileType.toLowerCase()));
@@ -976,12 +963,10 @@ function ProjectDetail({
       <div className="detail-layout">
         <div className="detail-main">
           <div className="detail-preview">
-            {previewUrl
-              ? <img alt={`Preview of ${project.name}`} src={previewUrl} />
-              : <div className="image-placeholder detail-placeholder"><span aria-hidden="true">✳</span><small>No preview image available</small></div>}
+            <ProjectPreview url={project.previewUrl} alt={`Preview of ${project.name}`} />
           </div>
-          <RequestForm project={project} />
-          {otherFiles.length > 0 && <section className="files-section" aria-labelledby="files-heading">
+          <RequestForm project={project} sourceAccess={sourceAccess} operator={isOperator} />
+          {sourceAccess && otherFiles.length > 0 && <section className="files-section" aria-labelledby="files-heading">
             <div className="section-heading">
               <div><p className="eyebrow">Reference material</p><h2 id="files-heading">Other Files</h2></div>
               <span className="quiet">{otherFiles.length} {otherFiles.length === 1 ? 'file' : 'files'}</span>
@@ -1019,9 +1004,9 @@ function ProjectDetail({
               {project.designer && <div><dt>Designer</dt><dd>{project.designer}</dd></div>}
               {project.license && <div><dt>License</dt><dd>{project.license}</dd></div>}
               {sourceUrl && <div><dt>Source</dt><dd><a href={sourceUrl} rel="noreferrer" target="_blank">{sourceUrl}</a></dd></div>}
-              {project.notes && <div><dt>Notes</dt><dd className="notes-text">{project.notes}</dd></div>}
+              {isOperator && project.notes && <div><dt>Notes</dt><dd className="notes-text">{project.notes}</dd></div>}
             </dl>
-            <LocalPathControl label="project" path={project.clientPath} />
+            {sourceAccess && <LocalPathControl label="project" path={project.clientPath} />}
             {project.available && files.length === 0 && <p className="quiet small-note">No managed files are available. Ask an operator to inspect the import or migration.</p>}
           </section>
           {project.tags && project.tags.length > 0 && (
@@ -1225,25 +1210,11 @@ function RoutedApp() {
           />
         </main>
         : <main className="content-wrap" id="projects">
-          <section className="hero">
-            <div className="hero-copy">
-              <span className="eyebrow">Your household’s print library</span>
-              <h1>Find your next<br /><em>favorite project.</em></h1>
-              <p>All the things you could make, gathered in one thoughtful little corner.</p>
-            </div>
-            <div className="hero-art" aria-hidden="true">
-              <span className="orbit orbit-one" /><span className="orbit orbit-two" />
-              <span className="art-shape art-shape-one">✳</span><span className="art-shape art-shape-two">◉</span>
-              <span className="art-shape art-shape-three">⌂</span>
-              <span className="hero-art-caption">made to be made</span>
-            </div>
-          </section>
-
           <section className="catalog-section" aria-labelledby="catalog-heading">
             <div className="catalog-title-row">
               <div>
-                <p className="eyebrow">The collection</p>
-                <h2 id="catalog-heading">Browse projects</h2>
+                <h1 id="catalog-heading">Browse projects</h1>
+                <p className="quiet">Choose from the library or request a model by link.</p>
               </div>
               <div className="catalog-actions">
                 <Link className="button button-primary" to="/imports#add">Add New Print</Link>
@@ -1310,7 +1281,8 @@ function RoutedApp() {
               <>
                 <div className="project-grid">
                   {catalog.items.map((project) => (
-                    <ProjectCard key={project.id} project={project} onOpen={() => navigate(`/projects/${project.id}`)} />
+                    <ProjectCard key={project.id} project={project} onOpen={() => navigate(`/projects/${project.id}`)}
+                      onTag={tag => { setPage(1); setSearchText(tag); setSearchTerm(tag); }} />
                   ))}
                 </div>
                 <div className="catalog-load-more" ref={catalogEndRef}>
