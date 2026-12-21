@@ -2,7 +2,7 @@ import { isProjectId, projectIdPattern, type Printer, type PrintOption, type Pri
   type PrintSwatch } from '@print-pantry/contracts';
 import type { FastifyInstance } from 'fastify';
 import type { createAuth } from './auth.js';
-import { type Connection, type Pool, errorReply, idParams, idSchema, noteSchema, readQueue,
+import { type Connection, type Pool, errorReply, fileAccess, idParams, idSchema, noteSchema, readQueue,
   RequestError, revisionSchema, selectionSchema, text, withQueueMutation } from './print-core.js';
 import { assertUnchanged, normalizedSelection, preflight, projectName, selectionFiles } from './print-files.js';
 
@@ -132,6 +132,7 @@ export function registerPrintSettings(server: FastifyInstance, pool: Pool, auth:
         )
       ) AS available FROM print_options o WHERE project_id=$1 ORDER BY is_default DESC, name`, [projectId],
     );
-    return { items: result.rows };
+    return { items: fileAccess(auth.currentUser(request)) ? result.rows
+      : result.rows.map((option) => ({ ...option, variantNote: null })) };
   });
 }

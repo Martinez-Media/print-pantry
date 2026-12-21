@@ -4,8 +4,9 @@ import path from 'node:path';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
 import { createLibraryIndexer } from '@print-pantry/indexer';
 import type { PrintSettings } from '@print-pantry/contracts';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from './auth.js';
+import * as storage from './files.js';
 import { buildServer } from './server.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -341,6 +342,31 @@ describe('request submission and ownership', () => {
       await rename(`${file}.hold`, file);
     }
     expect((await action(id, 'start', operatorCookie, { expectedRevision })).statusCode).toBe(200);
+  });
+
+  it('releases the queue during file verification and rejects a changed catalog snapshot after it', async () => {
+    const { request, revision } = (await submit()).json();
+    const open = storage.openManagedFile;
+    const delayed = vi.spyOn(storage, 'openManagedFile').mockImplementationOnce(async (...args) => {
+      const handle = await open(...args);
+      try {
+        await pool.query('SELECT id FROM request_queue_state WHERE id=1 FOR UPDATE NOWAIT');
+        await pool.query('UPDATE assets SET relative_path=relative_path || $2 WHERE id=$1', [assetId, '.moved']);
+        return handle;
+      } catch (error) {
+        await handle.close();
+        throw error;
+      }
+    });
+    try {
+      const response = await action(request.id, 'approve', operatorCookie, { expectedRevision: revision });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error).toContain('Selection changed');
+      expect(await queue()).toMatchObject({ revision, items: [] });
+    } finally {
+      delayed.mockRestore();
+      await pool.query("UPDATE assets SET relative_path=regexp_replace(relative_path, '[.]moved$', '') WHERE id=$1", [assetId]);
+    }
   });
 
   it('serializes named printer occupancy, preserves failed attempts and separates history', async () => {
