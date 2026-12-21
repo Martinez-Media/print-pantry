@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { link, lstat, mkdir, open, opendir, realpath, rm } from 'node:fs/promises';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import type { PoolClient } from 'pg';
@@ -199,17 +199,26 @@ async function syncDirectory(path: string) {
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
+export async function syncDirectoryChain(root: string, directory: string) {
+  for (let path = directory; ; path = dirname(path)) {
+    await syncDirectory(resolve(root, path));
+    if (path === '.') break;
+  }
+}
+
 // Link a synced temporary file into place without ever replacing an existing destination.
 export async function putVerifiedFile(root: string, destination: string, stream: Readable, size: number, expectedHash?: string | null) {
   const temporary = `.pantry-temporary/${randomUUID()}`;
   try {
     const stored = await storeStream(stream, root, temporary, size);
     if (stored.size !== size || (expectedHash && stored.hash !== expectedHash)) throw new IntakeError('File contents changed. Nothing will be overwritten.', 409);
-    const parent = await safeDirectory(root, dirname(destination));
+    const directory = dirname(destination);
+    await safeDirectory(root, directory === '.' ? '' : directory);
     try { await link(join(root, temporary), join(root, destination)); }
     catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error; }
     await verifyFile(root, destination, stored);
-    await syncDirectory(parent);
+    // The link and every newly created parent must survive before the worker records progress.
+    await syncDirectoryChain(root, directory);
     return stored.hash;
   } finally { await rm(join(root, temporary), { force: true }); }
 }
@@ -253,7 +262,7 @@ export async function prepareManaged(roots: Roots, sessionId: string, project: L
   for (const folder of [...directories(project, item.files.map((file) => file.path), preserve)].sort((a, b) => b.length - a.length)) {
     await syncDirectory(join(destination, folder));
   }
-  await syncDirectory(destination);
+  await syncDirectoryChain(roots.managedRoot, item.managedPath);
   return verifyManaged(roots, sessionId, project, item, preserve);
 }
 
