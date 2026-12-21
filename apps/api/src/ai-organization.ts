@@ -3,7 +3,7 @@ import type { LegacyImportProject, LegacyImportSession } from '@print-pantry/con
 import type { AiImage } from './ai-providers.js';
 import { AiError } from './ai-secrets.js';
 import { validatedImageType } from './image-validation.js';
-import { validatePlanPaths } from './import-storage.js';
+import { isExplicitBackup, validatePlanPaths } from './import-storage.js';
 
 export type ProposalProjects = NonNullable<LegacyImportSession['aiProposal']>['projects'];
 export type RenderAttachment = { fileId: string; data: string };
@@ -52,6 +52,7 @@ export function validateOrganization(text: string, projects: LegacyImportProject
       files.add(file.id);
       if (extname(proposed.path).toLowerCase() !== extname(file.path).toLowerCase()) throw new AiError('The proposal changed a file extension.', 502);
       if ((project.linked || preserve) && proposed.path !== file.path) throw new AiError('The proposal changed a protected file layout.', 502);
+      if (proposed.path !== file.path && isExplicitBackup(file.originalPath)) throw new AiError('The proposal changed a protected backup destination.', 502);
       return { id: file.id, path: proposed.path };
     });
     try { validatePlanPaths(paths.map((file) => ({ ...file, include: true }))); }

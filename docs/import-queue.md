@@ -170,7 +170,7 @@ The AI prompt prioritizes filename sanitization and keeps valid destinations
 unchanged. Evidence-backed corrections must use the standard `models/`, `images/`,
 `docs/`, `exports/`, and `zip/backup/` buckets and recognized root sidecars,
 preserving meaningful variants. ZIPs and explicitly identified backups share
-`zip/backup/`; the AI leaves backup destinations and names unchanged.
+`zip/backup/`; proposals that change a backup destination or filename are rejected.
 It discourages invented taxonomy and additional archive/link/format-only folders; uncertain
 files stay put. Linked projects and keep-layout choices override all path edits.
 These filing instructions guide the model; existing validation enforces identity,

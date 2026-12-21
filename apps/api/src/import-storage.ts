@@ -244,11 +244,15 @@ async function expandUpload(stream: Readable, root: string, name: string, batch:
 
 export const archiveBackupFolder = 'zip/backup';
 
-export function isArchiveOrBackup(path: string): boolean {
+export function isExplicitBackup(path: string): boolean {
   const name = path.split('/').at(-1)!;
-  return /\.zip$/i.test(name) || /\.(bak|backup)$/i.test(name) || name.endsWith('~') ||
+  return /\.(bak|backup)$/i.test(name) || name.endsWith('~') ||
     /(?:^|[^a-z0-9])back[-_ ]?ups?(?=$|[^a-z0-9])/i.test(name) ||
     path.split('/').slice(0, -1).some((part) => /^back[-_ ]?ups?$/i.test(part));
+}
+
+export function isArchiveOrBackup(path: string): boolean {
+  return /\.zip$/i.test(path) || isExplicitBackup(path);
 }
 
 export function organizeFiles(files: StoredFile[]): { files: ImportPlanFile[]; warnings: string[] } {
