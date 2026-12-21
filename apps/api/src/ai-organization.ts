@@ -1,4 +1,4 @@
-import { extname } from 'node:path';
+import { basename, extname } from 'node:path';
 import type { LegacyImportProject, LegacyImportSession } from '@print-pantry/contracts';
 import type { AiImage } from './ai-providers.js';
 import { AiError } from './ai-secrets.js';
@@ -30,8 +30,12 @@ function object(value: unknown, keys: string[]): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 const hasControl = (value: string) => [...value].some((character) => character.charCodeAt(0) < 32);
+// Numeric identifiers and signed dimensions are data, not translation choices.
+const titleIdentifiers = (title: string) => (title.match(/[A-Za-z]*[+\-\u2212]?\d+(?:[.,]\d+)*(?:\s*(?:mm|cm|inches|inch|in|deg|°)\b|[A-Za-z]*)/gi) ?? [])
+  .map((token) => token.replace(/\s+/g, '')).sort();
+const filenameWords = (path: string) => basename(path, extname(path)).normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 
-export function validateOrganization(text: string, projects: LegacyImportProject[], preserve: boolean): ProposalProjects {
+export function validateOrganization(text: string, projects: LegacyImportProject[], preserve: boolean, requireEnglishField = false): ProposalProjects {
   if (text.length > 1_000_000) throw new AiError('The AI proposal exceeds the response limit.', 502);
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { throw new AiError('The AI returned invalid JSON. Your plan is unchanged.', 502); }
@@ -40,13 +44,17 @@ export function validateOrganization(text: string, projects: LegacyImportProject
   const seen = new Set<string>();
   return proposed.map((value) => {
     const hasTitle = value !== null && typeof value === 'object' && 'englishTitle' in value;
-    const entry = object(value, ['key', 'name', 'category', 'paths', ...(hasTitle ? ['englishTitle'] : [])]);
+    const entry = object(value, ['key', 'name', 'category', 'paths', ...(requireEnglishField || hasTitle ? ['englishTitle'] : [])]);
     const project = projects.find((item) => item.key === entry.key);
     if (!project || seen.has(project.key)) throw new AiError('The proposal changed project identities.', 502);
     seen.add(project.key);
     const title = entry.englishTitle;
     if (hasTitle && title !== null && (typeof title !== 'string' || !title.trim() || title.length > 256 || hasControl(title) || title.includes('\x7f'))) {
       throw new AiError('The proposal contains an invalid English title.', 502);
+    }
+    if (typeof title === 'string' && !project.englishTitle &&
+      JSON.stringify(titleIdentifiers(project.name)) !== JSON.stringify(titleIdentifiers(title))) {
+      throw new AiError('The English title must retain technical identifiers and signed dimensions.', 502);
     }
     if (typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 256 || hasControl(entry.name)) throw new AiError('The proposal contains an invalid project title.', 502);
     if (entry.category !== null && (typeof entry.category !== 'string' || entry.category.length > 512 || hasControl(entry.category) || entry.category.includes('\\') || entry.category.split('/').some((part) => !part.trim() || ['.', '..'].includes(part.trim())))) throw new AiError('The proposal contains an invalid category.', 502);
@@ -58,14 +66,15 @@ export function validateOrganization(text: string, projects: LegacyImportProject
       if (!file || files.has(file.id) || typeof proposed.path !== 'string') throw new AiError('The proposal changed file identities.', 502);
       files.add(file.id);
       if (extname(proposed.path).toLowerCase() !== extname(file.path).toLowerCase()) throw new AiError('The proposal changed a file extension.', 502);
+      if (hasTitle && filenameWords(proposed.path) !== filenameWords(file.path)) throw new AiError('The proposal rewrote a filename rather than cleaning its formatting.', 502);
       if ((project.linked || preserve) && proposed.path !== file.path) throw new AiError('The proposal changed a protected file layout.', 502);
       if (proposed.path !== file.path && isExplicitBackup(file.originalPath)) throw new AiError('The proposal changed a protected backup destination.', 502);
       return { id: file.id, path: proposed.path };
     });
     try { validatePlanPaths(paths.map((file) => ({ ...file, include: true }))); }
     catch { throw new AiError('The proposal contains unsafe or conflicting destinations.', 502); }
-    return { key: project.key, name: typeof title === 'string' ? project.name : entry.name.trim(),
-      ...(typeof title === 'string' ? { englishTitle: title.trim() } : {}),
+    return { key: project.key, name: hasTitle ? project.name : entry.name.trim(),
+      ...(hasTitle ? { englishTitle: project.englishTitle || (typeof title === 'string' ? title.trim() : null) } : {}),
       category: typeof entry.category === 'string' ? entry.category.split('/').map((part) => part.trim()).join('/') : null, paths };
   });
 }

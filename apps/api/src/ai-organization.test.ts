@@ -29,9 +29,17 @@ it('keeps an English suggestion separate from the canonical title and validates 
   expect(validateOrganization(JSON.stringify({ projects: [value] }), [original], true)[0]).toMatchObject({
     name: 'Halter M3', englishTitle: 'Holder M3', paths: value.paths,
   });
+  const translated = { ...value, paths: value.paths.map((path) => ({ ...path, path: path.path.replace('one', 'uno') })) };
+  expect(() => validateOrganization(JSON.stringify({ projects: [translated] }), [original], false)).toThrow('rewrote a filename');
   for (const englishTitle of [42, 'unclean\nname', 'x'.repeat(257)]) {
     expect(() => validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle }] }), [original], true)).toThrow('English title');
   }
+  const signed = { ...original, name: 'Halter M3 +2.5 mm' };
+  for (const englishTitle of ['Holder M3 -2.5 mm', 'Holder M5 +2.5 mm', 'Holder M3 2.5 mm']) {
+    expect(() => validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle }] }), [signed], true)).toThrow('identifiers');
+  }
+  expect(validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle: 'Bracket M3 +2.5 mm' }] }),
+    [{ ...signed, englishTitle: 'Reviewed holder M3 +2.5 mm' }], true)[0].englishTitle).toBe('Reviewed holder M3 +2.5 mm');
 });
 it('instructs the model to leave backups untouched without ignoring ordinary archives or variants', () => {
   expect(organizationInstructions).toContain('Ignore clearly identified backup files');

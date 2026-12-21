@@ -101,7 +101,7 @@ export function planLegacySelection(
     const organized = organizeFiles(files);
     const pathParts = root.split('/').filter(Boolean);
     const project: LegacyImportProject = {
-      key: randomUUID(), sourcePath: root, name: readableName(pathParts.at(-1) ?? 'Legacy library').slice(0, 256),
+      key: randomUUID(), sourcePath: root, name: (pathParts.at(-1) ?? 'Legacy library').normalize('NFC').replace(/_/g, ' ').trim().slice(0, 256) || 'Untitled',
       category: pathParts.length > 1 ? pathParts.slice(0, -1).map(readableName).join('/') : null,
       status: 'planned', linked, directories: entries.filter((entry) => entry.kind === 'directory' && entry.path !== root && containsPath(root, entry.path))
         .map((entry) => root ? entry.path.slice(root.length + 1) : entry.path),
@@ -404,8 +404,14 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           await freshProject(snapshot, project);
           project.evidence = await inspectLegacyEvidence(snapshot.sourceRoot, project);
         }
-        snapshot.catalogMetadata = (await client.query(`SELECT p.* FROM projects p WHERE p.storage_kind='legacy'
+        const catalog = (await client.query<{ relative_path: string; english_title: string | null }>(`SELECT p.* FROM projects p WHERE p.storage_kind='legacy'
           AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS selected(path) WHERE selected.path='' OR p.relative_path=selected.path OR starts_with(p.relative_path,selected.path || '/'))`, [snapshot.session.selectedRoots])).rows;
+        snapshot.catalogMetadata = catalog;
+        const aliases = new Map(catalog.map((row) => [row.relative_path, row.english_title]));
+        for (const project of snapshot.session.projects) {
+          const title = aliases.get(project.sourcePath);
+          if (title) project.englishTitle = title;
+        }
         snapshot.session.state = 'planned';
         return save(client, snapshot);
       });
@@ -456,7 +462,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         await save(client, snapshot);
         try {
           const text = await (options.generate ?? generateAiOrganization)(profile, { instructions: organizationInstructions, prompt, schema: organizationSchema, images });
-          snapshot.session.aiProposal.projects = validateOrganization(text, snapshot.session.projects, snapshot.session.layout === 'preserve');
+          snapshot.session.aiProposal.projects = validateOrganization(text, snapshot.session.projects, snapshot.session.layout === 'preserve', true);
           snapshot.session.aiProposal.status = 'ready';
         } catch (error) {
           snapshot.session.aiProposal.status = 'failed';
@@ -483,7 +489,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           const project = projects.find((project) => project.key === changed.key)!;
           if (!selection || selection.metadataKeys.includes(project.key)) {
             project.name = changed.name; project.category = changed.category;
-            if (changed.englishTitle) project.englishTitle = changed.englishTitle;
+            if (changed.englishTitle && selection?.metadataKeys.includes(project.key)) project.englishTitle = changed.englishTitle;
           }
           for (const file of project.files) {
             if (!selection || selection.fileIds.includes(file.id)) file.path = changed.paths.find((item) => item.id === file.id)!.path;
