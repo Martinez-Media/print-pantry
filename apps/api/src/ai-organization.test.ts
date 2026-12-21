@@ -40,6 +40,19 @@ it('keeps an English suggestion separate from the canonical title and validates 
   }
   expect(validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle: 'Bracket M3 +2.5 mm' }] }),
     [{ ...signed, englishTitle: 'Reviewed holder M3 +2.5 mm' }], true)[0].englishTitle).toBe('Reviewed holder M3 +2.5 mm');
+  for (const [source, alias] of [['±2 mm', '2 mm'], ['+45°', '+45'], ['X +2 mm Y -3 mm', 'X -3 mm Y +2 mm']]) {
+    expect(() => validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle: alias }] }), [{ ...original, name: source }], true)).toThrow('identifiers');
+  }
+});
+it('allows removal of repeated copy noise but not signed or decimal filename data', () => {
+  const check = (before: string, after: string) => validateOrganization(JSON.stringify({ projects: [{
+    ...proposal().projects[0], englishTitle: null, paths: [{ id: 'first', path: `${after}.stl` }],
+  }] }), [{ ...project, files: [{ ...project.files[0], path: `${before}.stl` }] }], false);
+  expect(() => check('Offset -5mm (1) (1) final-FINAL', 'Offset -5mm')).not.toThrow();
+  for (const [before, after] of [['Offset -5mm (1) (1)', 'Offset 5mm'], ['Offset 0.4mm final-FINAL', 'Offset 04mm'],
+    ['offset+2.5mm', 'offset-2.5mm'], ['Offset (1)', 'Offset']]) {
+    expect(() => check(before, after)).toThrow('rewrote a filename');
+  }
 });
 it('instructs the model to leave backups untouched without ignoring ordinary archives or variants', () => {
   expect(organizationInstructions).toContain('Ignore clearly identified backup files');
