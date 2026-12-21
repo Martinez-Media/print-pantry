@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
 import { createLibraryIndexer, read3mfThumbnailFromHandle } from '@print-pantry/indexer';
 import sharp from 'sharp';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from './auth.js';
 import { buildServer } from './server.js';
 
@@ -124,6 +124,38 @@ afterAll(async () => {
 });
 
 describe('authenticated catalog and local files', () => {
+  it('searches both titles in either language and uses the selected name for fulfillment', async () => {
+    const original = 'Lámpara M3';
+    const alias = 'Desk Light M3';
+    const path = `${rootName}/lampara`;
+    const { id } = (await pool.query("INSERT INTO projects (name,relative_path,storage_kind) VALUES ($1,$2,'managed') RETURNING id", [original, path])).rows[0];
+    const url = `/catalog/projects/${id}`;
+    const headers = { cookie: requesterCookie };
+    const edit = (englishTitle: string | null, cookie = operatorCookie) =>
+      server.inject({ method: 'PATCH', url, headers: { cookie }, payload: { englishTitle } });
+    try {
+      vi.stubEnv('DISPLAY_LANGUAGE', undefined);
+      expect((await server.inject({ url, headers })).json().project).toMatchObject({ name: original, englishTitle: null });
+      expect((await edit(alias, requesterCookie)).statusCode).toBe(403);
+      expect((await edit(alias)).json().project).toMatchObject({ name: alias, originalName: original });
+      const input = { projectId: id, quantity: 1, preference: { kind: 'operator' } };
+      const fulfillment = await server.inject({ method: 'POST', url: '/fulfillments', headers, payload: { ...input, submissionKey: randomUUID() } });
+      expect(fulfillment.json().submission).toMatchObject({ projectName: alias });
+      for (const language of ['en', 'original']) {
+        vi.stubEnv('DISPLAY_LANGUAGE', language);
+        for (const term of [original, alias]) {
+          const page = await server.inject({ url: `/catalog/projects?q=${encodeURIComponent(term)}`, headers });
+          expect(page.json().items).toContainEqual(expect.objectContaining({ id, name: language === 'en' ? alias : original, originalName: original, englishTitle: alias }));
+        }
+      }
+      vi.stubEnv('DISPLAY_LANGUAGE', 'en');
+      expect((await edit(null)).json().project).toMatchObject({ name: original, englishTitle: null });
+    } finally {
+      vi.unstubAllEnvs();
+      await pool.query('DELETE FROM import_submissions WHERE project_id=$1', [id]);
+      await pool.query('DELETE FROM projects WHERE id=$1', [id]);
+    }
+  });
   it('lets a restricted household member request an approved option or defer to the operator', async () => {
     const headers = { cookie: restrictedCookie };
     const page = (await server.inject({ url: `/catalog/projects?category=${rootName}`, headers })).json();
@@ -142,14 +174,16 @@ describe('authenticated catalog and local files', () => {
       const options = await server.inject({ url: `/projects/${id}/print-options`, headers });
       expect(options.json().items).toEqual([expect.objectContaining({ id: option.id, variantNote: null })]);
       expect((await submit({ ...input, optionId: option.id, selected })).statusCode).toBe(403);
+      await pool.query('UPDATE projects SET english_title=$2 WHERE id=$1', [id, 'Reviewed title']);
       const response = await submit({ ...input, optionId: option.id });
       expect(response.statusCode).toBe(201);
       const requestId = response.json().request.id;
-      expect(response.json().request).toMatchObject({ selected: [], variantNote: null });
+      expect(response.json().request).toMatchObject({ selected: [], variantNote: null, projectName: 'Reviewed title' });
+      await pool.query('UPDATE projects SET english_title=NULL WHERE id=$1', [id]);
       await pool.query('UPDATE print_request_history SET note = $2 WHERE request_id = $1',
         [requestId, 'Private operator note']);
       expect((await server.inject({ url: `/requests/${requestId}`, headers })).json().request).toMatchObject({
-        selected: [], history: [expect.objectContaining({ note: null })],
+        selected: [], projectName: 'Reviewed title', history: [expect.objectContaining({ note: null })],
       });
       expect((await server.inject({ url: `/requests/${requestId}`, headers: { cookie: requesterCookie } })).statusCode).toBe(404);
       const pending = await server.inject({ method: 'POST', url: '/fulfillments', headers,

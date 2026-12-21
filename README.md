@@ -60,6 +60,15 @@ before forwarding to Fastify.
 
 ## Library catalog and household access
 
+Set `DISPLAY_LANGUAGE=en` (default) or `DISPLAY_LANGUAGE=original` in the
+development or production Compose environment and recreate the API container.
+English mode uses the operator-reviewed English title when present, otherwise
+the original project name. Both names remain searchable in either mode.
+Operators can set or clear the English title in project metadata or import
+review. An explicitly requested AI organization review can suggest a title;
+display language never triggers a provider call, renames files, changes the host
+locale, or rewrites existing print requests.
+
 Operators can open **Manage library > Import library** (`/import-library`) to
 select project roots from a searchable folder tree, review editable categories
 and file paths, and prepare verified recovery and organized intake copies.
@@ -501,13 +510,3 @@ Do not run `docker compose down -v` on a project containing data you want to
 keep.
 
 This repository has no open-source license selected yet.
-### Catalog display language
-
-Set `DISPLAY_LANGUAGE=en` (default) or `DISPLAY_LANGUAGE=original` in the
-development or production Compose environment and recreate the API container.
-English mode uses the operator-reviewed English title when present, otherwise
-the original project name. Both names remain searchable in either mode.
-Operators can set or clear the English title in project metadata or import
-review. An explicitly requested AI organization review can suggest a title;
-display language never triggers a provider call, renames files, changes the host
-locale, or rewrites existing print requests.

@@ -40,7 +40,7 @@ export function AiOrganization({ session, request, disabled, onSession, onBusyCh
     return () => onBusyChange?.(false);
   }, [busy, onBusyChange]);
   async function generate() {
-    if (locked || !profile?.model || !window.confirm('Generate an AI organization proposal?\n\nSelected folder names, file names, sizes, current destinations and any attached renders will be sent to the configured AI provider. No source files or document contents are sent.\n\nUsage charges may occur. Continue?')) return;
+    if (locked || !profile?.model || !window.confirm('Generate an AI organization proposal?\n\nProject titles (including any English display title), categories, selected folder names, file names, sizes, current destinations and any attached renders will be sent to the configured AI provider. It may suggest an English title for your review. No source files or document contents are sent.\n\nUsage charges may occur. Continue?')) return;
     setActivity('generation'); setError('');
     requestId.current ??= crypto.randomUUID();
     try {

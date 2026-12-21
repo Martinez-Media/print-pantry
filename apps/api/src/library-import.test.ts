@@ -330,7 +330,7 @@ describe('saved operator library imports', () => {
   it('applies only selected AI destinations and retains current metadata and other files', async () => {
     const ai = await aiService(async (_profile, input) => {
       const inventory = JSON.parse(input.prompt);
-      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: 'AI title', category: 'AI category', paths: project.files.map(({ id, path }) => ({ id, path: path.replace(/([^/]+)$/, 'AI $1') })) })) });
+      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: 'AI title', englishTitle: 'English alias', category: 'AI category', paths: project.files.map(({ id, path }) => ({ id, path: path.replace(/([^/]+)$/, 'AI $1') })) })) });
     });
     const original = await plan();
     const requestId = randomUUID();
@@ -339,6 +339,7 @@ describe('saved operator library imports', () => {
     const fileId = original.projects[0].files[0].id;
     const applied = await ai.applySuggestion(proposed.id, proposed.revision, requestId, { fileIds: [fileId], metadataKeys: [] });
     expect(applied.projects[0].name).toBe(original.projects[0].name);
+    expect(applied.projects[0].englishTitle).toBeUndefined();
     expect(applied.projects[0].category).toBe(original.projects[0].category);
     expect(applied.projects[0].files.find((file) => file.id === fileId)?.path).toBe(proposed.aiProposal!.projects[0].paths.find((file) => file.id === fileId)?.path);
     expect(applied.projects[0].files.filter((file) => file.id !== fileId)).toEqual(original.projects[0].files.filter((file) => file.id !== fileId));
@@ -465,6 +466,7 @@ describe('saved operator library imports', () => {
     const indexedId = (await pool.query<{ id: string }>('SELECT id FROM projects WHERE relative_path=$1', [indexedPath])).rows[0].id;
     const identity = async (id: string) => (await pool.query('SELECT id,current_version_id FROM assets WHERE project_id=$1 ORDER BY id', [id])).rows;
     const indexedAssets = await identity(indexedId);
+    await pool.query('UPDATE projects SET english_title=$2 WHERE id=$1', [indexedId, 'Previous holder']);
     await mkdir(join(source, newPath, 'parts'), { recursive: true });
     await writeFile(join(source, newPath, 'parts/model.OBJ'), 'mtllib model.mtl');
     await writeFile(join(source, newPath, 'parts/model.mtl'), 'newmtl test');
@@ -482,6 +484,8 @@ describe('saved operator library imports', () => {
         { path: 'parts/README.txt', text: 'Print only alternate.stl; 1 copy' },
       ]));
       expect(session.projects[1].evidence?.printGuidance).toHaveLength(2);
+      const holder = session.projects[0];
+      session = await command(session, 'edit', { key: holder.key, name: holder.name, category: holder.category, paths: [], englishTitle: 'Reviewed holder' });
       session = await command(session, 'organize');
       await writeFile(join(source, 'Unselected.txt'), 'Unselected change');
       await service.tick();
@@ -504,6 +508,7 @@ describe('saved operator library imports', () => {
       const addedAssets = await identity(added.projectId);
       const detail = await server.inject({ url: `/catalog/projects/${indexedId}`, headers: { cookie: requesterCookie } });
       expect(detail.statusCode, detail.body).toBe(200);
+      expect(detail.json().project).toMatchObject({ originalName: 'Holder', name: 'Reviewed holder' });
       expect(detail.json().project.files.map((file: { name: string }) => file.name).sort()).toEqual(['Thumbs.db', 'body v2.step', 'body v2.stl']);
       const mesh = detail.json().project.files.find((file: { name: string }) => file.name === 'body v2.stl');
       const downloadUrl = `/catalog/assets/${mesh.id}/download?versionId=${mesh.versionId}`;
@@ -530,6 +535,7 @@ describe('saved operator library imports', () => {
       await resumed.tick();
       session = await resumed.get(session.id);
       expect(session.publication?.state).toBe('rolled_back');
+      expect((await pool.query('SELECT english_title FROM projects WHERE id=$1', [indexedId])).rows[0].english_title).toBe('Previous holder');
       expect((await server.inject({ url: `/catalog/projects/${indexedId}`, headers: { cookie } })).statusCode).toBe(404);
       expect((await resumed.reconciliation(session.id)).projects.map(({ status, verified }) => [status, verified])).toEqual([['restored', true], ['restored', true]]);
       await indexer.rescan();

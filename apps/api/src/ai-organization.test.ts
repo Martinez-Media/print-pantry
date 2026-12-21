@@ -23,6 +23,16 @@ it('validates a complete proposal without mutating the current plan', () => {
   expect(validateOrganization(JSON.stringify(proposal()), [project], false)[0].name).toBe('Desk holder');
   expect(project.name).toBe('Holder');
 });
+it('keeps an English suggestion separate from the canonical title and validates it before review', () => {
+  const original = { ...project, name: 'Halter M3' };
+  const value = { ...proposal().projects[0], englishTitle: 'Holder M3' };
+  expect(validateOrganization(JSON.stringify({ projects: [value] }), [original], true)[0]).toMatchObject({
+    name: 'Halter M3', englishTitle: 'Holder M3', paths: value.paths,
+  });
+  for (const englishTitle of [42, 'unclean\nname', 'x'.repeat(257)]) {
+    expect(() => validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle }] }), [original], true)).toThrow('English title');
+  }
+});
 it('instructs the model to leave backups untouched without ignoring ordinary archives or variants', () => {
   expect(organizationInstructions).toContain('Ignore clearly identified backup files');
   expect(organizationInstructions).toContain("Return each backup's file ID and current destination path exactly unchanged");
