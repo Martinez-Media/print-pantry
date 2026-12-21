@@ -293,26 +293,35 @@ prior default for that project. Include `expectedRevision` in every write.
 See [individual fulfillment](docs/import-queue.md#individual-fulfillment)
 for submitting print preferences without picking files.
 
-For a real browser run, start the development app with a **disposable** database,
-a generated STL-only library, and synthetic operator/requester accounts. The
-browser suite in `tests/browser/` fails closed unless
-`PANTRY_E2E_SYNTHETIC=1`, `PANTRY_E2E_BASE_URL` points to
-`http://127.0.0.1:<web-port>`, `PANTRY_E2E_BROWSER_PATH` names an already
-installed Chromium-compatible browser, and `PANTRY_E2E_PASSWORD` is the
-synthetic accounts' password. Set `PANTRY_E2E_SYNTHETIC_LIBRARY_ROOT` to the
-host directory of the generated, already-registered managed STL fixture, mounted
-as managed storage in the container. It must live under a Copilot session-state directory or a
-`print-pantry-e2e-*` temporary directory; the suite verifies the exact
-generated STL content before temporarily moving it and restores it afterward.
-The accounts are named `syntheticoperator` and `syntheticrequester`.
-Run `npm run test:browser` on the host with Node 24.13.1
-while the isolated app container is ready. The suite exercises desktop and
-mobile browsing/search, clipboard and exact-file download, selection and
-submission, cancellation/decline, approval/reorder/selected-next, printing
-and completion, requester history, unavailable-version/410 behavior after a
-synthetic rescan and subsequent recovery, and viewport overflow. It creates real
-requests in the **disposable** database; never aim it at an existing
-household database or actual library.
+To reproduce the CI browser check, use Node 24.13.1, a built checkout
+(`npm ci && npm run build`), and a **disposable** PostgreSQL 17 server:
+
+```sh
+PANTRY_E2E_ADMIN_URL=postgresql://pantry:development-only@127.0.0.1:5432/postgres \
+PANTRY_E2E_BROWSER_PATH=/path/to/installed/chromium \
+node scripts/browser-fixture.mjs
+```
+
+The account needs permission to create databases. Do not point it at a live
+server. The runner creates a fresh random database, temporary stores and
+synthetic credentials, then indexes, copies and activates two projects with
+three distinct STLs. Desktop and mobile Chromium journeys exercise search,
+clipboard, downloads, requests, approvals, queue ordering, cancellation,
+decline, printing, completion and history. The recovery case removes only the
+selected generated file, expects HTTP 410, restores it, and verifies the exact
+downloaded bytes. The runner removes its fixtures on normal exit. Use
+`PANTRY_E2E_API_PORT` / `PANTRY_E2E_WEB_PORT` for alternate ports.
+
+For a host browser with a containerized app, mount an empty host temporary
+directory into the app and set **both** processes' `TMPDIR` to their respective
+paths for that same directory. Publish the web port to host loopback only, set
+`PANTRY_E2E_WEB_BIND=0.0.0.0` in the container and start the runner with
+`--serve`. Once it prints `Synthetic fixture ready`, use that fixture's host-side
+`managed` directory for `PANTRY_E2E_SYNTHETIC_LIBRARY_ROOT`, the generated
+`browser.json` password for `PANTRY_E2E_PASSWORD`, `PANTRY_E2E_SYNTHETIC=1`,
+`PANTRY_E2E_BASE_URL=http://127.0.0.1:<published-port>` and your installed
+`PANTRY_E2E_BROWSER_PATH` to run `npm run test:browser` on the host. Stop
+`--serve` with SIGINT or SIGTERM. No existing library or `.env` is required.
 
 ## Development container
 

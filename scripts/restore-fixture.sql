@@ -1,8 +1,3 @@
-CREATE SCHEMA drizzle;
-CREATE TABLE drizzle.__drizzle_migrations (
-  id serial PRIMARY KEY, hash text NOT NULL, created_at bigint
-);
-INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('synthetic-migration', 1000);
 INSERT INTO app_metadata (key, value) VALUES ('library_fixture', 'synthetic-catalog-v1');
 INSERT INTO categories (id, name, relative_path) VALUES
   ('00000000-0000-4000-8000-000000000001', 'Gadgets', 'Synthetic/Gadgets');
@@ -41,3 +36,6 @@ VALUES ('00000000-0000-4000-8000-000000000011', '00000000-0000-4000-8000-0000000
   '00000000-0000-4000-8000-000000000006', 'select_next', 'queued', 'queued', 1, 1, 'Selected');
 UPDATE request_queue_state SET revision = 3, selected_next_id = '00000000-0000-4000-8000-000000000009' WHERE id = 1;
 SELECT setval('project_id_seq', 1);
+INSERT INTO legacy_import_sessions (id, created_by, snapshot)
+VALUES ('00000000-0000-4000-8000-000000000014', '00000000-0000-4000-8000-000000000006', '{"fixture":"restore"}');
+INSERT INTO site_ai_settings (id, configuration) VALUES ('site', '{"fixture":"restore"}');
