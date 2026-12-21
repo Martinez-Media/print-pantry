@@ -47,6 +47,17 @@ it('preserves linked resources and explicit keep-layout choices', () => {
   expect(() => validateOrganization(JSON.stringify(value), [{ ...project, linked: true }], false)).toThrow('protected');
   expect(() => validateOrganization(JSON.stringify(value), [project], true)).toThrow('protected');
 });
+it('rejects a renamed backup but permits ordinary ZIP filename cleanup', () => {
+  const archived = { ...project, files: [
+    { id: 'backup', path: 'zip/backup/holder.stl', originalPath: 'Backups/holder.stl', size: 12, hash: null },
+    { id: 'archive', path: 'zip/backup/holder-v2.ZIP', originalPath: 'holder-v2.ZIP', size: 12, hash: null },
+  ] };
+  const value = proposal();
+  value.projects[0].paths = [{ id: 'backup', path: 'zip/backup/renamed.stl' }, { id: 'archive', path: 'zip/backup/holder-v2.zip' }];
+  expect(() => validateOrganization(JSON.stringify(value), [archived], false)).toThrow('protected backup destination');
+  value.projects[0].paths[0].path = archived.files[0].path;
+  expect(validateOrganization(JSON.stringify(value), [archived], false)[0].paths).toEqual(value.projects[0].paths);
+});
 it('rejects non-images and unrelated render identities', () => {
   expect(() => organizationImages([{ fileId: 'first', data: Buffer.from('not png').toString('base64') }], [project])).toThrow();
   expect(() => organizationImages([{ fileId: 'outside', data: 'abcd' }], [project])).toThrow();
