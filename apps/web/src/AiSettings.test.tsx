@@ -5,7 +5,7 @@ import type { AiProviderProfile, LegacyImportSession, SiteAiSettings } from '@pr
 import { AiSettings } from './AiSettings.js';
 import { AiOrganization } from './AiOrganization.js';
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const profile: AiProviderProfile = { id: 'provider', kind: 'openai', name: 'Household', model: null, hasCredential: true,
   models: [{ id: 'account-model', name: 'Account model', vision: null }], modelsUpdatedAt: null, allowImages: false, supportsImages: false, maxInputChars: 40000, maxOutputTokens: 8000 };
 const settings: SiteAiSettings = { revision: 2, encryptedStorageReady: true, providers: [profile], defaultProviderId: null };
@@ -39,54 +39,81 @@ function Location() { const location = useLocation(); return <p>{location.pathna
 it('redirects an unconfigured import to settings while preserving the return session', async () => {
   async function request<Result>() { return settings as Result; }
   render(<MemoryRouter><Routes><Route path="/" element={<AiOrganization session={session} request={request} disabled={false} onSession={() => undefined} />} /><Route path="/settings/ai" element={<Location />} /></Routes></MemoryRouter>);
-  fireEvent.click(screen.getByRole('button', { name: 'AI organization' }));
+  fireEvent.click(await screen.findByRole('link', { name: 'Configure AI' }));
   expect(await screen.findByText('/settings/ai?returnTo=%2Fimport-library%3Fsession%3Dimport-id')).toBeTruthy();
 });
 
-it('requires explicit sharing consent and sends no images by default', async () => {
+it('requires popup confirmation of sharing and possible charges before generating', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const calls = vi.fn(async (path: string, init?: RequestInit) => !init?.method && path === '/api/admin/ai' ? { ...settings, defaultProviderId: profile.id, providers: [{ ...profile, model: 'account-model' }] } : session);
   async function request<Result>(path: string, init?: RequestInit) { return await calls(path, init) as Result; }
   render(<MemoryRouter><AiOrganization session={session} request={request} disabled={false} onSession={() => undefined} /></MemoryRouter>);
-  fireEvent.click(screen.getByRole('button', { name: 'AI organization' }));
   const generate = await screen.findByRole('button', { name: 'Generate proposal' });
-  expect((generate as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole('checkbox'));
+  await waitFor(() => expect((generate as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  fireEvent.click(generate);
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Usage charges may occur.'));
+  expect(calls).toHaveBeenCalledTimes(1);
+  confirm.mockReturnValue(true);
   fireEvent.click(generate);
   await waitFor(() => expect(calls).toHaveBeenCalledTimes(2));
   expect(JSON.parse(String(calls.mock.calls[1][1]?.body)).images).toEqual([]);
   expect(JSON.parse(String(calls.mock.calls[1][1]?.body)).providerId).toBe(profile.id);
 });
 
-it('uses the chosen provider without changing site defaults and renews sharing consent when switching', async () => {
+it.each([
+  { ...settings, defaultProviderId: profile.id },
+  { ...settings, defaultProviderId: profile.id, providers: [{ ...profile, model: 'account-model', hasCredential: false }] },
+  { ...settings, defaultProviderId: profile.id, providers: [] },
+  { ...settings, defaultProviderId: profile.id, encryptedStorageReady: false, providers: [{ ...profile, model: 'account-model' }] },
+])('offers configuration instead of generation for an unusable default: %j', async (unconfigured) => {
+  async function request<Result>() { return unconfigured as Result; }
+  render(<MemoryRouter><AiOrganization session={session} request={request} disabled={false} onSession={() => undefined} /></MemoryRouter>);
+  expect(await screen.findByRole('link', { name: 'Configure AI' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Generate proposal' })).toBeNull();
+});
+
+it('allows retrying a settings lookup without generating a proposal', async () => {
+  const calls = vi.fn().mockRejectedValueOnce(new Error('Settings temporarily unavailable')).mockResolvedValue({ ...settings, defaultProviderId: profile.id, providers: [{ ...profile, model: 'account-model' }] });
+  async function request<Result>(path: string, init?: RequestInit) { return await calls(path, init) as Result; }
+  render(<MemoryRouter><AiOrganization session={session} request={request} disabled={false} onSession={() => undefined} /></MemoryRouter>);
+  expect((await screen.findByRole('alert')).textContent).toContain('Settings temporarily unavailable');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry AI setup' }));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Generate proposal' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(calls).toHaveBeenCalledTimes(2);
+  expect(calls.mock.calls.every(([path, init]) => path === '/api/admin/ai' && !init?.method)).toBe(true);
+});
+
+it('uses the site default without displaying model or provider information', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
   const alternate = { ...profile, id: 'alternate', kind: 'copilot' as const, name: 'GitHub', model: 'copilot-model' };
   const calls = vi.fn(async (path: string, init?: RequestInit) => !init?.method && path === '/api/admin/ai' ? {
     ...settings, defaultProviderId: profile.id, providers: [{ ...profile, model: 'account-model' }, alternate],
   } : session);
   async function request<Result>(path: string, init?: RequestInit) { return await calls(path, init) as Result; }
   render(<MemoryRouter><AiOrganization session={session} request={request} disabled={false} onSession={() => undefined} /></MemoryRouter>);
-  fireEvent.click(screen.getByRole('button', { name: 'AI organization' }));
-  const provider = await screen.findByRole('combobox', { name: 'Proposal provider' });
-  expect((provider as HTMLSelectElement).value).toBe(profile.id);
-  fireEvent.click(screen.getByRole('checkbox'));
-  fireEvent.change(provider, { target: { value: alternate.id } });
-  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
-  expect((screen.getByRole('button', { name: 'Generate proposal' }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole('checkbox'));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Generate proposal' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.queryByRole('combobox', { name: 'Proposal provider' })).toBeNull();
+  expect(screen.queryByText('account-model')).toBeNull();
+  expect(screen.queryByText('Household')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Generate proposal' }));
   await waitFor(() => expect(calls).toHaveBeenCalledTimes(2));
-  expect(JSON.parse(String(calls.mock.calls[1][1]?.body)).providerId).toBe(alternate.id);
+  expect(JSON.parse(String(calls.mock.calls[1][1]?.body)).providerId).toBe(profile.id);
   expect(calls.mock.calls[1][0]).toBe('/api/library/imports/import-id/ai');
 });
 
-it('shows saved proposal status without a duplicate tree or whole-proposal acceptance', async () => {
+it('does not display saved provider/model details or trigger inference on load', async () => {
   const proposed: LegacyImportSession = { ...session, aiProposal: { requestId: 'request', provider: 'Household', model: 'account-model',
     createdAt: '', imageCount: 0, error: null, status: 'ready', projects: [{ key: 'project', name: 'Holder', category: 'Tools', paths: [{ id: 'file', path: 'models/Small/part.stl' }] }] } };
-  const calls = vi.fn(async (_path: string, init?: RequestInit) => { expect(init?.method).toBe('POST'); return proposed; });
+  const calls = vi.fn(async (_path: string, init?: RequestInit) => { expect(init?.method).toBeUndefined(); return settings; });
   async function request<Result>(path: string, init?: RequestInit) { return await calls(path, init) as Result; }
   const onSession = vi.fn();
   render(<MemoryRouter><AiOrganization session={proposed} request={request} disabled={false} onSession={onSession} /></MemoryRouter>);
-  expect(screen.getByRole('region', { name: 'AI proposal' }).textContent).toContain('ready');
+  expect(await screen.findByRole('link', { name: 'Configure AI' })).toBeTruthy();
+  expect(screen.queryByText('account-model')).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'AI proposal' })).toBeNull();
   expect(screen.queryByRole('list', { name: 'Proposed folder tree' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Accept proposal' })).toBeNull();
-  expect(calls).not.toHaveBeenCalled();
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(onSession).not.toHaveBeenCalled();
 });

@@ -93,6 +93,34 @@ describe('bounded original intake and deterministic organization', () => {
     expect(projectSlug('工具架')).toBe('print');
   });
 
+  it('routes ZIPs and explicit backups together while preserving meaningful folders and collisions', () => {
+    const paths = ['docs/misc/Download.ZIP', 'misc/Holder_backup_20251114.zip', 'zip/backup/saved.zip',
+      'backups/part.stl', 'files/part.bak', 'part.backup', 'notes.txt~', 'models/Part back-up V2.stl',
+      'source backup.webloc', 'archives/Large/package.zip', 'Small/package.zip', 'Large/package.zip',
+      'models/Backplate.stl', 'models/Part V2.stl'];
+    const files = paths.map((originalPath) => ({ id: randomUUID(), originalPath, storedPath: randomUUID(), hash: 'hash', size: 1 }));
+    const plan = organizeFiles(files);
+    expect(plan.files.map((file) => file.path)).toEqual([
+      'zip/backup/Download.ZIP', 'zip/backup/Holder_backup_20251114.zip', 'zip/backup/saved.zip',
+      'zip/backup/part.stl', 'zip/backup/part.bak', 'zip/backup/part.backup', 'zip/backup/notes.txt~',
+      'zip/backup/Part back-up V2.stl', 'zip/backup/source backup.webloc', 'zip/backup/Large/package.zip',
+      'zip/backup/Small/package.zip', 'zip/backup/Large/package.zip', 'models/Backplate.stl', 'models/Part V2.stl',
+    ]);
+    expect(plan.files.every((file) => file.include)).toBe(true);
+    expect(plan.files.map((file) => file.originalPath)).toEqual(paths);
+    expect(() => validatePlanPaths(plan.files)).toThrow('same destination');
+  });
+
+  it('does not let backup model or HTML files force active files into dependency groups', () => {
+    const files = ['part.stl', 'cover.png', 'part_backup.obj', 'guide backup.html']
+      .map((originalPath) => ({ id: randomUUID(), originalPath, storedPath: randomUUID(), hash: 'hash', size: 1 }));
+    const plan = organizeFiles(files);
+    expect(plan.files.map((file) => file.path)).toEqual([
+      'models/part.stl', 'images/cover.png', 'zip/backup/part_backup.obj', 'zip/backup/guide backup.html',
+    ]);
+    expect(plan.warnings.some((warning) => /Linked model|HTML/.test(warning))).toBe(false);
+  });
+
   it('expands only ZIP, validates CRC, and preserves model/document dependency groups', async () => {
     const storage = await root();
     const original = fixtureZip([

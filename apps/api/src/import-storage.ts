@@ -242,10 +242,24 @@ async function expandUpload(stream: Readable, root: string, name: string, batch:
   return { original: { path: originalPath, hash: original.hash, size: original.size }, files };
 }
 
+export const archiveBackupFolder = 'zip/backup';
+
+export function isExplicitBackup(path: string): boolean {
+  const name = path.split('/').at(-1)!;
+  return /\.(bak|backup)$/i.test(name) || name.endsWith('~') ||
+    /(?:^|[^a-z0-9])back[-_ ]?ups?(?=$|[^a-z0-9])/i.test(name) ||
+    path.split('/').slice(0, -1).some((part) => /^back[-_ ]?ups?$/i.test(part));
+}
+
+export function isArchiveOrBackup(path: string): boolean {
+  return /\.zip$/i.test(path) || isExplicitBackup(path);
+}
+
 export function organizeFiles(files: StoredFile[]): { files: ImportPlanFile[]; warnings: string[] } {
   const included = files.filter((file) => !isOsMetadata(file.originalPath));
-  const linkedModels = included.some((file) => /\.(obj|gltf|sldasm|iam|fcstd)$/i.test(file.originalPath));
-  const html = included.some((file) => /\.html?$/i.test(file.originalPath));
+  const active = included.filter((file) => !isArchiveOrBackup(file.originalPath));
+  const linkedModels = active.some((file) => /\.(obj|gltf|sldasm|iam|fcstd)$/i.test(file.originalPath));
+  const html = active.some((file) => /\.html?$/i.test(file.originalPath));
   const warnings = ['Original uploads are retained separately. Review file grouping, source attribution, and license before publishing.'];
   if (included.length !== files.length) warnings.push('Common operating-system metadata is excluded by default. It remains in the original uploads and can be included explicitly during review.');
   if (linkedModels) warnings.push('Linked model formats detected: supporting resources retain their original paths together under models/.');
@@ -257,10 +271,12 @@ export function organizeFiles(files: StoredFile[]): { files: ImportPlanFile[]; w
     const extension = extname(file.originalPath).toLowerCase();
     const kind = classifyLibraryExtension(extension);
     const name = file.originalPath.split('/').at(-1)!;
-    const rootMeta = /^(readme|licen[cs]e(?:[-_][^.]+)?|copying|authors|credits|attribution)(?:\.(txt|md|rst))?$/i.test(name) ||
-      /^(source\.url|.+\.webloc)$/i.test(name);
+    const archived = isArchiveOrBackup(file.originalPath) && !linkedModels && !html;
+    const rootMeta = !archived && (/^(readme|licen[cs]e(?:[-_][^.]+)?|copying|authors|credits|attribution)(?:\.(txt|md|rst))?$/i.test(name) ||
+      /^(source\.url|.+\.webloc)$/i.test(name));
     let folder: string;
-    if (rootMeta) folder = '';
+    if (archived) folder = archiveBackupFolder;
+    else if (rootMeta) folder = '';
     else if (linkedModels && html) folder = 'models';
     else if (kind === 'mesh' || kind === 'source' || (linkedModels && !['document', 'print'].includes(kind))) folder = 'models';
     else if (kind === 'print') folder = 'exports';
@@ -268,7 +284,8 @@ export function organizeFiles(files: StoredFile[]): { files: ImportPlanFile[]; w
     else folder = 'docs';
     const preserve = folder === 'models' && linkedModels || folder === 'docs' && html;
     const parts = file.originalPath.split('/');
-    if (!preserve) while (parts.length > 1 && /^(files|models|stls?|steps?|images|docs|documentation|exports)$/i.test(parts[0])) parts.shift();
+    if (!preserve) while (parts.length > 1 && (/^(files|models|stls?|steps?|images|docs|documentation|exports)$/i.test(parts[0]) ||
+      archived && /^(misc|zip|back[-_ ]?ups?|archives?)$/i.test(parts[0]))) parts.shift();
     const proposedPath = rootMeta ? name : `${folder}/${parts.join('/')}`;
     const path = normalizeImportPath(proposedPath);
     normalizedNames ||= include && path !== proposedPath;

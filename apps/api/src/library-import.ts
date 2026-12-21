@@ -8,7 +8,7 @@ import type { createPool } from '@print-pantry/db';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
 import type { LegacyImportEntry, LegacyImportProject, LegacyImportSession, LegacyImportSessions } from '@print-pantry/contracts';
 export type { LegacyImportEntry } from '@print-pantry/contracts';
-import { hashStoredFile, IntakeError, normalizeImportPath, organizeFiles, portablePath, safeDirectory, storeStream, validatePlanPaths, validateStorage, type ImportStorage } from './import-storage.js';
+import { hashStoredFile, IntakeError, isArchiveOrBackup, normalizeImportPath, organizeFiles, portablePath, safeDirectory, storeStream, validatePlanPaths, validateStorage, type ImportStorage } from './import-storage.js';
 import { isOsMetadata } from './os-metadata.js';
 import { openLibraryFile } from './files.js';
 import type { createAuth } from './auth.js';
@@ -90,8 +90,9 @@ export function planLegacySelection(
     const selected = discovery.files.filter((file) => containsPath(root, file.path));
     const files = selected.map((file) => ({ id: randomUUID(), originalPath: root ? file.path.slice(root.length + 1) : file.path,
       storedPath: file.path, hash: '', size: file.size }));
-    const linked = files.some((file) => /\.(obj|gltf|sldasm|sldprt|iam|ipt|fcstd|catproduct|html?)$/i.test(file.originalPath));
-    const htmlOnly = linked && !files.some((file) => /\.(obj|gltf|sldasm|sldprt|iam|ipt|fcstd|catproduct)$/i.test(file.originalPath));
+    const active = files.filter((file) => !isArchiveOrBackup(file.originalPath));
+    const linked = active.some((file) => /\.(obj|gltf|sldasm|sldprt|iam|ipt|fcstd|catproduct|html?)$/i.test(file.originalPath));
+    const htmlOnly = linked && !active.some((file) => /\.(obj|gltf|sldasm|sldprt|iam|ipt|fcstd|catproduct)$/i.test(file.originalPath));
     const organized = organizeFiles(files);
     const pathParts = root.split('/').filter(Boolean);
     const project: LegacyImportProject = {

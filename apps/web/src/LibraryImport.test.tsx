@@ -13,6 +13,7 @@ function fixture(saved = false, multiple = false, failPlan = false, failLoad = f
   const request = vi.fn(async (path: string, init?: RequestInit) => {
     if (failLoad && path.endsWith(session.id)) { failLoad = false; throw new Error('Service unavailable'); }
     if (path === '/api/library/imports' && !init?.method) return { configured: true, sessions: [] };
+    if (path === '/api/admin/ai') return { revision: 1, encryptedStorageReady: true, defaultProviderId: 'provider', providers: [{ id: 'provider', name: 'Test provider', model: 'test-model', hasCredential: true }] };
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (path.endsWith('/plan') && failPlan) throw new Error('The source changed. Start another import.');
     if (path.endsWith('/selection')) session = { ...session, selectedRoots: body.roots, layout: body.layout, state: 'selecting', projects: [] };
@@ -47,7 +48,7 @@ function fixture(saved = false, multiple = false, failPlan = false, failLoad = f
   return request;
 }
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('guided legacy library import', () => {
   it('discovers only on request and saves selected project roots before planning', async () => {
@@ -85,6 +86,7 @@ describe('guided legacy library import', () => {
   });
 
   it('locks preparation and manual edits while a provider request is pending', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const request = fixture(true);
     const original = request.getMockImplementation()!;
     let finish!: () => void;
@@ -93,20 +95,30 @@ describe('guided legacy library import', () => {
       if (path === '/api/admin/ai') return { revision: 1, encryptedStorageReady: true, defaultProviderId: 'provider', providers: [{ id: 'provider', name: 'Test provider', model: 'test-model', hasCredential: true }] } as unknown as LegacyImportSession;
       if (path.endsWith('/ai')) {
         await pending;
-        return original(path.slice(0, -3));
+        const saved = await original(path.slice(0, -3));
+        if (!('projects' in saved)) throw new Error('Expected an import session');
+        return { ...saved, aiProposal: { requestId: 'generated', provider: 'Test provider', model: 'test-model', createdAt: '', imageCount: 0, error: null, status: 'ready' as const,
+          projects: saved.projects.map((project) => ({ key: project.key, name: project.name, category: project.category,
+            paths: project.files.map((file) => ({ id: file.id, path: `models/AI ${file.originalPath.toLowerCase()}` })),
+          })),
+        } };
       }
       return original(path, init);
     });
     fireEvent.click(await screen.findByRole('button', { name: 'Review organization' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'AI organization' }));
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'I approve sending this inventory and attached renders.' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Generate proposal' }) as HTMLButtonElement).disabled).toBe(false));
+    const selectAll = screen.getByRole('button', { name: 'Select all AI changes' }) as HTMLButtonElement;
+    expect(selectAll.disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Generate proposal' }).parentElement).toBe(selectAll.parentElement);
     fireEvent.click(screen.getByRole('button', { name: 'Generate proposal' }));
+    expect(selectAll.disabled).toBe(true);
     for (const name of ['Prepare files', 'Refresh import', 'Choose projects']) {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
     }
     expect((screen.getByRole('textbox', { name: 'Project name for Tools/Holder' }) as HTMLInputElement).disabled).toBe(true);
     finish();
     await waitFor(() => expect((screen.getByRole('button', { name: 'Prepare files' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(selectAll.disabled).toBe(false);
     expect((screen.getByRole('textbox', { name: 'Project name for Tools/Holder' }) as HTMLInputElement).disabled).toBe(false);
     expect(request.mock.calls.some(([path]) => path.endsWith('/organize'))).toBe(false);
   });

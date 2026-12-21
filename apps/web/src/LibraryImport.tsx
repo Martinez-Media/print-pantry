@@ -227,15 +227,12 @@ export function LibraryImport({ request }: { request: Request }) {
       {session.lastError && <p className="notice notice-error" role="alert">{session.lastError}</p>}
       {preparing && <p role="status">Preparing files…</p>}
       {dirtyKeys.size > 0 && <p className="small-note" role="status">Save project changes before preparing files.</p>}
-      {session.state === 'planned' && <AiOrganization key={session.id} session={session} request={request} disabled={busy || dirtyKeys.size > 0} onSession={setSession} onBusyChange={setAiBusy} />}
-      {proposal && <div className="ai-review-toolbar" aria-label="AI change selection">
-        <p className="small-note" role="status">{changedFiles.length + changedMetadata.length === 0 ? 'No AI changes.' : `${changedFiles.length} file alternatives, ${changedMetadata.length} project detail changes. ${selectedCount} selected.`}</p>
-        <div className="library-management-actions">
-          <button className="button button-outline" type="button" disabled={aiDisabled || !changedFiles.length && !changedMetadata.length} onClick={() => setSelectedAi({ requestId: proposal.requestId, fileIds: changedFiles, metadataKeys: changedMetadata })}><ListChecks size={16} /> Select all AI changes</button>
-          <button className="button button-quiet" type="button" disabled={aiDisabled || !selectedCount} onClick={() => setSelectedAi({ requestId: proposal.requestId, fileIds: [], metadataKeys: [] })}><RotateCcw size={16} /> Keep all current</button>
-          <button className="button button-primary" type="button" disabled={aiDisabled || !selectedCount} onClick={() => void command('ai/apply', { requestId: proposal.requestId, selection: { fileIds: aiChoices.fileIds, metadataKeys: aiChoices.metadataKeys } })}><Check size={16} /> Apply selected changes</button>
-        </div>
-      </div>}
+      {session.state === 'planned' && <AiOrganization key={session.id} session={session} request={request} disabled={busy || dirtyKeys.size > 0} onSession={setSession} onBusyChange={setAiBusy} actions={<>
+        <button className="button button-outline" type="button" disabled={aiDisabled || !proposal || !changedFiles.length && !changedMetadata.length} onClick={() => { if (proposal) setSelectedAi({ requestId: proposal.requestId, fileIds: changedFiles, metadataKeys: changedMetadata }); }}><ListChecks size={16} /> Select all AI changes</button>
+        <button className="button button-quiet" type="button" disabled={aiDisabled || !selectedCount} onClick={() => { if (proposal) setSelectedAi({ requestId: proposal.requestId, fileIds: [], metadataKeys: [] }); }}><RotateCcw size={16} /> Keep all current</button>
+        <button className="button button-primary" type="button" disabled={aiDisabled || !selectedCount} onClick={() => { if (proposal) void command('ai/apply', { requestId: proposal.requestId, selection: { fileIds: aiChoices.fileIds, metadataKeys: aiChoices.metadataKeys } }); }}><Check size={16} /> Apply selected changes</button>
+      </>} />}
+      {proposal && <p className="small-note" role="status">{changedFiles.length + changedMetadata.length === 0 ? 'No AI changes.' : `${changedFiles.length} file alternatives, ${changedMetadata.length} project detail changes. ${selectedCount} selected.`}</p>}
       {session.projects.map((project) => <ProjectOrganization key={JSON.stringify([session.id, project.key, project.name, project.category, project.files.map((file) => file.path)])} project={project} busy={busy || aiBusy} readOnly={session.state !== 'planned'} onSave={save} onDirty={markDirty}
         aiProject={proposal?.projects.find((item) => item.key === project.key)} aiChoices={aiChoices} aiDisabled={aiDisabled} onAiChoice={chooseAi} />)}
       <div className="library-management-actions">{session.state === 'planned' && <button type="button" className="button button-quiet" disabled={busy || aiBusy || dirtyKeys.size > 0} onClick={() => void command('selection', { roots: session.selectedRoots, layout: session.layout })}><ArrowLeft size={16} /> Choose projects</button>}
