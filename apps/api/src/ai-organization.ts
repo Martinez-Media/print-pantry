@@ -32,7 +32,7 @@ function object(value: unknown, keys: string[]): Record<string, unknown> {
 }
 const hasControl = (value: string) => [...value].some((character) => character.charCodeAt(0) < 32);
 // Numeric identifiers and signed dimensions are data, not translation choices.
-const identifiers = (title: string) => (title.match(/(?:\b[xyz]\s*[:=]?\s*|[A-Za-z]+(?=\d))?[+\-\u2212±]?\d+(?:[.,]\d+)*(?:\s*(?:°|%|(?:mm|cm|inches|inch|in|deg)\b)|\p{L}*)/giu) ?? [])
+const identifiers = (title: string) => (title.match(/(?:\b[xyz]\s*[:=]?\s*|[A-Za-z]+(?=\d))?[+\-\u2212±]?(?:\d+(?:[.,]\d+)*|[.,]\d+)(?:\s*(?:°|%|(?:mm|cm|inches|inch|in|deg)\b)|\p{L}*)/giu) ?? [])
   .map((token) => token.replace(/\s+/g, '')).join('|');
 
 function safeFilenameCleanup(current: string, proposed: string) {
