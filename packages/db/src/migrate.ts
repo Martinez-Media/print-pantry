@@ -9,6 +9,7 @@ const appTables = new Set([
   'assets', 'asset_versions', 'scan_runs', 'scan_errors',
   'users', 'sessions', 'print_requests', 'print_request_files',
   'print_request_history', 'request_queue_state',
+  'print_swatches', 'printers', 'print_attempts', 'print_options',
   'import_requests', 'import_submissions', 'import_events', 'project_sources',
   'import_intakes', 'import_uploads', 'import_files',
   'source_discovery_previews',
