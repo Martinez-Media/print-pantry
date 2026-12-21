@@ -13,7 +13,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createPool, runMigrations } from '@print-pantry/db';
 import { hashPassword } from '../apps/api/dist/auth.js';
 import { runLibraryCli } from '../apps/api/dist/library-cli.js';
-import { createServer } from 'vite';
 
 const adminUrl = new URL(process.env.PANTRY_E2E_ADMIN_URL);
 assert.equal(adminUrl.pathname, '/postgres', 'Use the postgres maintenance DB on a dedicated PostgreSQL instance');
@@ -69,7 +68,6 @@ async function library(...args) {
   return json;
 }
 let created = false;
-let web;
 try {
   await admin.query(`CREATE DATABASE ${dbName} TEMPLATE template0`);
   created = true;
@@ -100,10 +98,13 @@ try {
   await library('copy', plan.id, '--fingerprint', plan.fingerprint, '--confirm-retained-copies', '--acknowledge-warnings');
   const activated = await library('activate', plan.id, '--fingerprint', plan.fingerprint, '--confirm-activation');
   assert.equal(activated.counts.activated, 2);
-  web = await createServer({ root: 'apps/web', mode: 'synthetic', envDir: false,
-    server: { port: webPort, strictPort: true, host: process.env.PANTRY_E2E_WEB_BIND ?? '127.0.0.1',
-      proxy: { '/api': { target: apiURL, rewrite: path => path.replace(/^\/api/, '') } } } });
-  await web.listen();
+  // Keep Vite's process-level shutdown handlers out of the fixture owner.
+  await ready(start(['--input-type=module', '-e', `
+    import { createServer } from 'vite';
+    const web = await createServer({ envDir: false, mode: 'synthetic',
+      server: { host: process.env.PANTRY_E2E_WEB_BIND ?? '127.0.0.1' } });
+    await web.listen();
+  `], 'apps/web'), baseURL);
   if (process.argv.includes('--serve')) {
     // Separate host browser: expose only generated fixture parameters, in the private fixture directory.
     await writeFile(join(root, 'browser.json'), JSON.stringify({ password, managed }), { mode: 0o600 });
@@ -114,7 +115,6 @@ try {
     assert.equal(code, 0, 'Browser journeys failed');
   }
 } finally {
-  if (web) await web.close();
   for (const child of children.reverse()) {
     if (child.exitCode === null && child.signalCode === null) {
       const stopped = once(child, 'exit');
