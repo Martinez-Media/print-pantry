@@ -124,6 +124,51 @@ afterAll(async () => {
 });
 
 describe('authenticated catalog and local files', () => {
+  it('lets a restricted household member request an approved option or defer to the operator', async () => {
+    const headers = { cookie: restrictedCookie };
+    const page = (await server.inject({ url: `/catalog/projects?category=${rootName}`, headers })).json();
+    const id = page.items[0].id;
+    const detail = (await server.inject({ url: `/catalog/projects/${id}`, headers })).json();
+    const mesh = detail.project.files.find((file: { fileType: string }) => file.fileType === 'mesh');
+    const selected = [{ assetId: mesh.id, versionId: mesh.versionId, count: 1 }];
+    const input = { projectId: id, quantity: 1, preference: { kind: 'operator' } };
+    const submit = (payload: object) => server.inject({ method: 'POST', url: '/requests', headers, payload });
+    try {
+      expect((await submit({ ...input, selected })).statusCode).toBe(403);
+      const option = (await pool.query<{ id: string }>(
+        'INSERT INTO print_options (project_id,name,is_default,selected,variant_note) VALUES ($1,$2,true,$3,$4) RETURNING id',
+        [id, 'Standard set', JSON.stringify(selected), 'Private option note'],
+      )).rows[0];
+      const options = await server.inject({ url: `/projects/${id}/print-options`, headers });
+      expect(options.json().items).toEqual([expect.objectContaining({ id: option.id, variantNote: null })]);
+      expect((await submit({ ...input, optionId: option.id, selected })).statusCode).toBe(403);
+      const response = await submit({ ...input, optionId: option.id });
+      expect(response.statusCode).toBe(201);
+      const requestId = response.json().request.id;
+      expect(response.json().request).toMatchObject({ selected: [], variantNote: null });
+      await pool.query('UPDATE print_request_history SET note = $2 WHERE request_id = $1',
+        [requestId, 'Private operator note']);
+      expect((await server.inject({ url: `/requests/${requestId}`, headers })).json().request).toMatchObject({
+        selected: [], history: [expect.objectContaining({ note: null })],
+      });
+      expect((await server.inject({ url: `/requests/${requestId}`, headers: { cookie: requesterCookie } })).statusCode).toBe(404);
+      const pending = await server.inject({ method: 'POST', url: '/fulfillments', headers,
+        payload: { ...input, submissionKey: randomUUID() } });
+      expect(pending.statusCode).toBe(201);
+      const fulfillmentId = pending.json().submission.id;
+      expect((await server.inject({ url: '/fulfillments', headers })).json().items)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ id: fulfillmentId })]));
+      expect((await server.inject({ url: '/fulfillments', headers: { cookie: requesterCookie } })).json().items)
+        .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: fulfillmentId })]));
+    } finally {
+      await pool.query('DELETE FROM print_request_history WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=$1)', [id]);
+      await pool.query('DELETE FROM print_request_files WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=$1)', [id]);
+      await pool.query('DELETE FROM print_requests WHERE project_id=$1', [id]);
+      await pool.query('DELETE FROM import_submissions WHERE project_id=$1', [id]);
+      await pool.query('DELETE FROM print_options WHERE project_id=$1', [id]);
+    }
+  });
+
   it('reports writable storage separately without recreating a missing root or leaking paths', async () => {
     const headers = { cookie: operatorCookie };
     expect((await server.inject('/storage-health')).statusCode).toBe(401);
