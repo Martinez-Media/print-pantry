@@ -10,7 +10,7 @@ import type { createAuth, User } from './auth.js';
 import { type Pool, type Connection, RequestError, errorReply, fileAccess, idParams, idSchema, noteSchema,
   preferenceSchema, quantitySchema, readQueue, revisionSchema, selectionSchema, swatchFor, text, uuid,
   withQueueMutation } from './print-core.js';
-import { assertUnchanged, optionFor, preflight, projectName, requestFiles, selectionFiles } from './print-files.js';
+import { assertUnchanged, eligibleType, optionFor, preflight, projectName, requestFiles, selectionFiles } from './print-files.js';
 import { availablePrinter, registerPrintSettings } from './print-settings.js';
 import { registerFulfillments } from './fulfillments.js';
 
@@ -101,7 +101,8 @@ async function fileRows(client: Connection, ids: string[]): Promise<Map<string, 
   );
   const files = new Map<string, PrintRequestFile[]>();
   for (const row of result.rows) {
-    const unavailableReason = row.storage_kind !== 'managed' || row.project_storage_kind !== 'managed' ? 'migration_required'
+    const unavailableReason = !eligibleType(row.file_type) ? 'not_printable'
+      : row.storage_kind !== 'managed' || row.project_storage_kind !== 'managed' ? 'migration_required'
       : row.project_missing ? 'project_missing'
       : row.asset_missing ? 'asset_missing'
       : row.current_version_id && row.current_version_id !== row.version_id ? 'version_not_current'
@@ -232,7 +233,7 @@ export async function createRequest(
 
 const transitions: Record<PrintRequestAction, { from: PrintRequestStatus[]; to: PrintRequestStatus }> = {
   approve: { from: ['requested'], to: 'queued' },
-  decline: { from: ['requested', 'failed'], to: 'declined' },
+  decline: { from: ['requested', 'failed', 'queued'], to: 'declined' },
   assign: { from: ['queued'], to: 'queued' },
   start: { from: ['queued'], to: 'printing' },
   fail: { from: ['printing'], to: 'failed' },
@@ -361,6 +362,12 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
         const transition = transitions[action];
         if (!transition.from.includes(row.status)) {
           throw new RequestError(409, `Cannot ${action} a ${row.status} request; refresh its status`, state.revision);
+        }
+        if (action === 'decline' && row.status === 'queued') {
+          const files = (await fileRows(client, [request.params.id])).get(request.params.id);
+          if (!files?.some((file) => file.unavailableReason === 'not_printable')) {
+            throw new RequestError(409, 'Only legacy non-printable selections can be declined after approval', state.revision);
+          }
         }
         if (action === 'start' && state.selected_next_id !== request.params.id) {
           throw new RequestError(409, 'Select this queued request as next before starting it', state.revision);

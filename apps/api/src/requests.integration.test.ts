@@ -315,6 +315,26 @@ describe('request submission and ownership', () => {
     expect(positions).toEqual(positions.map((_: number, index: number) => index + 1));
   });
 
+  it('keeps legacy non-printable selections visible for decline, never for starting', async () => {
+    const { request } = (await submit()).json();
+    await action(request.id, 'approve');
+    await selectNext(request.id);
+    expect((await action(request.id, 'decline')).statusCode).toBe(409);
+    await pool.query("UPDATE assets SET kind='document' WHERE id=$1", [assetId]);
+    try {
+      expect((await submit()).statusCode).toBe(400);
+      await pool.query("UPDATE print_request_files SET file_type='document' WHERE request_id=$1", [request.id]);
+      expect((await queue()).items[0].selected[0]).toMatchObject({ available: false, unavailableReason: 'not_printable' });
+      const blocked = await action(request.id, 'start');
+      expect(blocked.statusCode).toBe(409);
+      expect(blocked.json().error).toContain('new request');
+      expect((await action(request.id, 'decline')).json().request.status).toBe('declined');
+      expect(await queue()).toMatchObject({ selectedNextId: null, items: [] });
+    } finally {
+      await pool.query("UPDATE assets SET kind='mesh' WHERE id=$1", [assetId]);
+    }
+  });
+
   it('blocks approval and start on missing or changed bytes without moving the queue', async () => {
     const id = (await submit()).json().request.id;
     const file = path.join(root, prefix, 'Gadgets', 'Desk Lamp', 'files', 'part 02.stl');

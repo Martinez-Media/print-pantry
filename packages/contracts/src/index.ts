@@ -384,7 +384,7 @@ export interface PrintRequestSummary {
 }
 
 export type PrintRequestUnavailableReason =
-  'project_missing' | 'asset_missing' | 'version_missing' | 'version_not_current' | 'migration_required';
+  'project_missing' | 'asset_missing' | 'version_missing' | 'version_not_current' | 'migration_required' | 'not_printable';
 
 export interface PrintRequestFile extends PrintRequestSelection {
   name: string;

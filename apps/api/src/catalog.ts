@@ -153,7 +153,7 @@ function assetResponse(row: AssetRow, mount?: string) {
     fileType: row.kind, extension: row.extension, size: Number(row.size_bytes),
     available: !row.missing_at && !!row.current_version_id,
     clientPath: clientPath(mount, row.relative_path),
-    downloadUrl: `/api/catalog/assets/${row.id}/download`,
+    downloadUrl: `/api/catalog/assets/${row.id}/download${row.current_version_id ? `?versionId=${row.current_version_id}` : ''}`,
     previewUrl: !row.missing_at && !row.validation_error && !!row.current_version_id && ((row.kind === 'image' &&
       ['.png', '.jpg', '.jpeg', '.gif', '.webp'].includes(row.extension.toLowerCase())) ||
       (row.kind === 'mesh' && ['.stl', '.3mf'].includes(row.extension.toLowerCase()))) ?
@@ -433,7 +433,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       return reply.code(410).send({ error: 'Requested version is unavailable' });
     }
     try {
-      const handle = await openManagedFile(managedRoot(), asset, Boolean(request.query.versionId));
+      const handle = await openManagedFile(managedRoot(), asset);
       const filename = Array.from(asset.name, (character) =>
         character === '"' || character === '\\' || character.codePointAt(0)! < 32
           ? '_' : character).join('');

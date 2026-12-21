@@ -31,6 +31,10 @@ export async function projectName(client: Connection, projectId: string, lock: b
   return project.name;
 }
 
+export function eligibleType(kind: string) {
+  return ['mesh', 'source', 'print'].includes(kind);
+}
+
 export async function selectionFiles(
   client: Connection, projectId: string, selected: PrintRequestSelection[], lock: boolean,
 ) {
@@ -48,8 +52,8 @@ export async function selectionFiles(
     throw new RequestError(410, 'Selected version is unavailable; refresh and choose current files from this project');
   }
   if (rows.some((file) => file.storage_kind !== 'managed')) throw new RequestError(409, 'Managed files are required');
-  if (rows.some((file) => !['mesh', 'source', 'print'].includes(file.kind))) {
-    throw new RequestError(400, 'Select only models, source files or print files');
+  if (rows.some((file) => !eligibleType(file.kind))) {
+    throw new RequestError(400, 'Select only models, source files or print files; submit a new request for a different selection');
   }
   return rows;
 }
@@ -68,19 +72,22 @@ export async function optionFor(client: Connection, projectId: string, optionId?
 
 export async function requestFiles(client: Connection, requestId: string, lock: boolean) {
   const saved = await client.query<PrintRequestSelection & {
-    project_id: string; content_hash: string; size_bytes: string; updated: string;
+    project_id: string; content_hash: string; size_bytes: string; updated: string; file_type: string;
   }>(
     `SELECT r.project_id, r.updated_at::text AS updated, f.asset_id AS "assetId", f.version_id AS "versionId",
-            f.count, f.content_hash, f.size_bytes
+            f.count, f.content_hash, f.size_bytes, f.file_type
      FROM print_request_files f JOIN print_requests r ON f.request_id = r.id
      WHERE r.id = $1 ORDER BY f.asset_id ${lock ? 'FOR SHARE OF f, r' : ''}`, [requestId],
   );
   const first = saved.rows[0];
   if (!first) throw new RequestError(404, 'Request or exact selection not found');
   await projectName(client, first.project_id, lock);
+  if (saved.rows.some((file) => !eligibleType(file.file_type))) {
+    throw new RequestError(409, 'Non-printable selection; decline or cancel and submit a new request with printable files');
+  }
   const files = await selectionFiles(client, first.project_id, saved.rows, lock);
   if (files.some((file, index) => file.content_hash !== saved.rows[index].content_hash ||
-      file.size_bytes !== saved.rows[index].size_bytes)) {
+      file.size_bytes !== saved.rows[index].size_bytes || file.kind !== saved.rows[index].file_type)) {
     throw new RequestError(409, 'Selected files no longer match the requested versions');
   }
   return { files, updated: first.updated, projectId: first.project_id };
@@ -88,7 +95,7 @@ export async function requestFiles(client: Connection, requestId: string, lock: 
 
 export async function preflight(root: string | undefined, files: FileSnapshot[]) {
   for (const file of files) {
-    const handle = await openManagedFile(root, file, true);
+    const handle = await openManagedFile(root, file);
     await handle.close();
   }
 }

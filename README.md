@@ -222,7 +222,7 @@ of sets (1–100). A request retains the exact selected
 asset and version IDs, a source-file metadata snapshot, and its preferences
 even when a scan renames a project, finds a new version, or marks an old file
 missing. An unavailable version is labeled as such; opening its historical
-download returns 410, never a different indexed version. Version-specific
+download returns 410, never a different indexed version. All managed
 downloads check the indexed SHA-256 before streaming and return 409 if source
 bytes changed without a rescan, even when file size and modification time
 appear unchanged. Offline or partial NAS scans
@@ -278,6 +278,9 @@ Approval, selection as next, retry and start verify managed file bytes outside
 the queue lock, then recheck exact versions and snapshots under the lock.
 If storage is offline, missing or changed, restore the indexed files before
 retrying. A replacement version needs a new request, not a silent substitution.
+Pre-upgrade selections containing non-printable files retain their history but
+cannot start. The owner can cancel or the operator can decline them, even
+if already queued, then a new request can specify eligible files.
 
 `GET /print-settings` provides the shared queue revision, material/color
 swatches and (for operators) named printers. Operators `POST /swatches`

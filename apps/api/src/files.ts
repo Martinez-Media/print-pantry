@@ -27,24 +27,22 @@ const verifyDownload = createPreviewLimiter();
 
 export async function openManagedFile(root: string | undefined, asset: {
   relative_path: string; size_bytes: string | number; mtime_ms: string | number; content_hash: string | null;
-}, verifyHash: boolean) {
+}) {
   if (!root) throw new LibraryUnavailableError();
   const { handle, stats } = await openLibraryFile(root, asset.relative_path);
   try {
     if (stats.size !== Number(asset.size_bytes) || Math.abs(stats.mtimeMs - Number(asset.mtime_ms)) > 1) {
       throw new ManagedFileChangedError('Managed file changed; inspect storage before downloading');
     }
-    if (verifyHash) {
-      await verifyDownload(async () => {
-        const hash = createHash('sha256');
-        for await (const chunk of handle.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
-        const after = await handle.stat();
-        if (hash.digest('hex') !== asset.content_hash || after.size !== stats.size ||
-          Math.abs(after.mtimeMs - stats.mtimeMs) > 1) {
-          throw new ManagedFileChangedError('Managed file content changed; inspect storage before downloading');
-        }
-      });
-    }
+    await verifyDownload(async () => {
+      const hash = createHash('sha256');
+      for await (const chunk of handle.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
+      const after = await handle.stat();
+      if (hash.digest('hex') !== asset.content_hash || after.size !== stats.size ||
+        Math.abs(after.mtimeMs - stats.mtimeMs) > 1) {
+        throw new ManagedFileChangedError('Managed file content changed; inspect storage before downloading');
+      }
+    });
     return handle;
   } catch (error) {
     await handle.close();
