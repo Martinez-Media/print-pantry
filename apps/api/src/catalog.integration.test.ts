@@ -214,6 +214,8 @@ describe('authenticated catalog and local files', () => {
        WHERE id = (SELECT current_version_id FROM assets WHERE project_id = $1 AND name = 'slicer.3mf') RETURNING id`, [id],
     );
     expect(stalePlate.rowCount).toBe(1);
+    await pool.query(`UPDATE projects SET preview_asset_id =
+      (SELECT id FROM assets WHERE project_id = $1 AND name = 'slicer.3mf') WHERE id = $1`, [id]);
     try {
       const detail = await server.inject({ url: `/catalog/projects/${id}`, headers });
       expect(detail.statusCode).toBe(200);
@@ -257,7 +259,8 @@ describe('authenticated catalog and local files', () => {
       expect((await server.inject({ url: `/catalog/projects?q=${term}`, headers: { cookie: operatorCookie } })).json().total).toBe(1);
     } finally {
       await pool.query('UPDATE asset_versions SET validation_error = NULL WHERE id = $1', [stalePlate.rows[0].id]);
-      await pool.query('UPDATE projects SET notes = NULL WHERE id = $1', [id]);
+      await pool.query(`UPDATE projects SET notes = NULL, preview_asset_id =
+        (SELECT id FROM assets WHERE project_id = $1 AND name = 'cover.png') WHERE id = $1`, [id]);
     }
   });
 
