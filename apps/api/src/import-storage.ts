@@ -6,10 +6,9 @@ import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 import * as yauzl from 'yauzl';
-import type { ImportPlanFile } from '@print-pantry/contracts';
+import { isArchiveOrBackup, isOsMetadata, linkedLayout, type ImportPlanFile } from '@print-pantry/contracts';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
 import { openLibraryFile, validateRelativePath } from './files.js';
-import { isOsMetadata } from './os-metadata.js';
 
 export const importLimits = {
   uploadBytes: 256 * 1024 * 1024,
@@ -244,22 +243,17 @@ async function expandUpload(stream: Readable, root: string, name: string, batch:
 
 export const archiveBackupFolder = 'zip/backup';
 
-export function isExplicitBackup(path: string): boolean {
-  const name = path.split('/').at(-1)!;
-  return /\.(bak|backup)$/i.test(name) || name.endsWith('~') ||
-    /(?:^|[^a-z0-9])back[-_ ]?ups?(?=$|[^a-z0-9])/i.test(name) ||
-    path.split('/').slice(0, -1).some((part) => /^back[-_ ]?ups?$/i.test(part));
-}
-
-export function isArchiveOrBackup(path: string): boolean {
-  return /\.zip$/i.test(path) || isExplicitBackup(path);
+export function validateLinkedLayout(files: ImportPlanFile[]) {
+  const { folder } = linkedLayout(files.map((file) => file.originalPath));
+  if (folder && files.some((file) => !isOsMetadata(file.originalPath) &&
+      (!file.include || file.path !== `${folder}/${file.originalPath}`))) {
+    throw new IntakeError('Linked resources must stay included with their original relative paths. Correct the source and upload it again.');
+  }
 }
 
 export function organizeFiles(files: StoredFile[]): { files: ImportPlanFile[]; warnings: string[] } {
   const included = files.filter((file) => !isOsMetadata(file.originalPath));
-  const active = included.filter((file) => !isArchiveOrBackup(file.originalPath));
-  const linkedModels = active.some((file) => /\.(obj|gltf|sldasm|iam|fcstd)$/i.test(file.originalPath));
-  const html = active.some((file) => /\.html?$/i.test(file.originalPath));
+  const { folder: linkedFolder, model: linkedModels, html } = linkedLayout(files.map((file) => file.originalPath));
   const warnings = ['Original uploads are retained separately. Review file grouping, source attribution, and license before publishing.'];
   if (included.length !== files.length) warnings.push('Common operating-system metadata is excluded by default. It remains in the original uploads and can be included explicitly during review.');
   if (linkedModels) warnings.push('Linked model formats detected: supporting resources retain their original paths together under models/.');
@@ -271,30 +265,29 @@ export function organizeFiles(files: StoredFile[]): { files: ImportPlanFile[]; w
     const extension = extname(file.originalPath).toLowerCase();
     const kind = classifyLibraryExtension(extension);
     const name = file.originalPath.split('/').at(-1)!;
-    const archived = isArchiveOrBackup(file.originalPath) && !linkedModels && !html;
+    const archived = isArchiveOrBackup(file.originalPath);
     const rootMeta = !archived && (/^(readme|licen[cs]e(?:[-_][^.]+)?|copying|authors|credits|attribution)(?:\.(txt|md|rst))?$/i.test(name) ||
       /^(source\.url|.+\.webloc)$/i.test(name));
     let folder: string;
-    if (archived) folder = archiveBackupFolder;
+    if (linkedFolder) folder = linkedFolder;
+    else if (archived) folder = archiveBackupFolder;
     else if (rootMeta) folder = '';
-    else if (linkedModels && html) folder = 'models';
-    else if (kind === 'mesh' || kind === 'source' || (linkedModels && !['document', 'print'].includes(kind))) folder = 'models';
+    else if (kind === 'mesh' || kind === 'source') folder = 'models';
     else if (kind === 'print') folder = 'exports';
-    else if (kind === 'image' && !html) folder = 'images';
+    else if (kind === 'image') folder = 'images';
     else folder = 'docs';
-    const preserve = folder === 'models' && linkedModels || folder === 'docs' && html;
     const parts = file.originalPath.split('/');
-    if (!preserve) while (parts.length > 1 && (/^(files|models|stls?|steps?|images|docs|documentation|exports)$/i.test(parts[0]) ||
+    if (!linkedFolder) while (parts.length > 1 && (/^(files|models|stls?|steps?|images|docs|documentation|exports)$/i.test(parts[0]) ||
       archived && /^(misc|zip|back[-_ ]?ups?|archives?)$/i.test(parts[0]))) parts.shift();
-    const proposedPath = rootMeta ? name : `${folder}/${parts.join('/')}`;
-    const path = normalizeImportPath(proposedPath);
+    const proposedPath = folder ? `${folder}/${parts.join('/')}` : name;
+    const path = linkedFolder ? proposedPath : normalizeImportPath(proposedPath);
     normalizedNames ||= include && path !== proposedPath;
     return {
       id: file.id, versionId: randomUUID(), originalPath: file.originalPath,
       path, size: file.size, hash: file.hash, kind, include,
     };
   });
-  if (normalizedNames) warnings.push('Nonportable names were normalized in the proposed paths. Original names and bytes are retained. Review renamed paths and linked-file references before publishing; references inside files are not rewritten.');
+  if (normalizedNames) warnings.push('Nonportable names were normalized in the proposed paths. Original names and bytes are retained. Review renamed paths before publishing.');
   return { files: result, warnings };
 }
 

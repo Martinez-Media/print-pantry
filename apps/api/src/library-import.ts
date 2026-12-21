@@ -9,8 +9,8 @@ import { libraryMutationLock, type createPool } from '@print-pantry/db';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
 import type { LegacyImportEntry, LegacyImportProgress, LegacyImportProject, LegacyImportSession, LegacyImportSessions, LegacyPublicationReport } from '@print-pantry/contracts';
 export type { LegacyImportEntry } from '@print-pantry/contracts';
-import { IntakeError, isArchiveOrBackup, normalizeImportPath, organizeFiles, portablePath, safeDirectory, validatePlanPaths, validateStorage, type ImportStorage } from './import-storage.js';
-import { isOsMetadata } from './os-metadata.js';
+import { IntakeError, normalizeImportPath, organizeFiles, portablePath, safeDirectory, validatePlanPaths, validateStorage, type ImportStorage } from './import-storage.js';
+import { comparePaths, isOsMetadata, linkedLayout, matchParts, orderedFiles } from '@print-pantry/contracts';
 import { openLibraryFile, validateRelativePath } from './files.js';
 import type { createAuth } from './auth.js';
 import type { GeometryReader } from './catalog.js';
@@ -20,7 +20,7 @@ import { AiError } from './ai-secrets.js';
 import { organizationImages, organizationInstructions, organizationSchema, validateOrganization, type RenderAttachment } from './ai-organization.js';
 import { interactivePreviewTriangles, readStlTriangles } from './mesh-preview.js';
 import { createPreviewLimiter, PreviewBusyError } from './preview-limit.js';
-import { inspectLegacyEvidence, matchLegacyParts } from './library-import-evidence.js';
+import { inspectLegacyEvidence } from './library-import-evidence.js';
 import { checkRetainedSource, prepareManaged, putVerifiedFile, reconcilePublication, refreshReservation, reservation, switchCatalog, verifyOriginals, verifyPublicationTarget, verifyRollback, type PublicationItem } from './library-publication.js';
 
 export type LegacyImportFile = {
@@ -36,7 +36,6 @@ export type LegacyImportDiscovery = {
 
 const groupFolders = /^(files?|models?|meshes|sources?|stls?|3mfs?|objs?|steps?|variants?|parts?|small|medium|large|v\d+)$/i;
 const projectSidecar = /^(readme(?:\.(?:md|txt|rst))?|licen[cs]e(?:\.[^.]+)?|project\.json|metadata\.json|agentic-plan\.json|.+\.(?:webloc|url))$/i;
-const natural = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 export const legacyImportLimits = { entries: 20000, depth: 24, projects: 100, files: 10000, bytes: 20 * 1024 ** 3 };
 
 export function legacyEntries(tree: LegacyImportEntry): LegacyImportEntry[] {
@@ -44,7 +43,7 @@ export function legacyEntries(tree: LegacyImportEntry): LegacyImportEntry[] {
 }
 
 const containsPath = (root: string, path: string) => root === '' || path === root || path.startsWith(`${root}/`);
-const readableName = (name: string) => name.normalize('NFC').replace(/[_+]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Untitled';
+const readableName = (name: string) => name.normalize('NFC').replace(/[\s_]+/g, ' ').trim() || 'Untitled';
 
 export function validateLegacySelection(discovery: LegacyImportDiscovery, roots: string[]) {
   if (roots.length > legacyImportLimits.projects || new Set(roots).size !== roots.length) {
@@ -94,10 +93,9 @@ export function planLegacySelection(
     const selected = discovery.files.filter((file) => containsPath(root, file.path));
     const files = selected.map((file) => ({ id: randomUUID(), originalPath: root ? file.path.slice(root.length + 1) : file.path,
       storedPath: file.path, hash: '', size: file.size }));
-    const active = files.filter((file) => !isArchiveOrBackup(file.originalPath));
-    const linked = active.some((file) => /\.(obj|gltf|sldasm|sldprt|iam|ipt|fcstd|catproduct|html?)$/i.test(file.originalPath));
-    const htmlOnly = linked && !active.some((file) => /\.(obj|gltf|sldasm|sldprt|iam|ipt|fcstd|catproduct)$/i.test(file.originalPath));
-    const organized = organizeFiles(files);
+    const organized = organizeFiles(orderedFiles(files, (file) => file.originalPath));
+    const paths = organized.files.map((file) => file.originalPath);
+    const linked = !!linkedLayout(paths).folder;
     const pathParts = root.split('/').filter(Boolean);
     const project: LegacyImportProject = {
       key: randomUUID(), sourcePath: root, name: readableName(pathParts.at(-1) ?? 'Legacy library').slice(0, 256),
@@ -106,15 +104,14 @@ export function planLegacySelection(
         .map((entry) => root ? entry.path.slice(root.length + 1) : entry.path),
       files: organized.files.map((file) => {
         let path = file.path;
-        if (linked) path = layout === 'preserve' ? file.originalPath : `${htmlOnly ? 'docs' : 'models'}/${file.originalPath}`;
-        else if (layout === 'preserve') path = file.originalPath;
-        else path = normalizeImportPath(path.split('/').map(readableName).join('/')).replace(/\.[^./]+$/, (extension) => extension.toLowerCase());
+        if (layout === 'preserve') path = file.originalPath;
+        else if (!linked) path = normalizeImportPath(path.split('/').map(readableName).join('/')).replace(/\.[^./]+$/, (extension) => extension.toLowerCase());
         if (!linked && path.toLowerCase() === 'project.json') path = 'docs/source-project.json';
         return { id: file.id, originalPath: file.originalPath, path, size: file.size, hash: null };
       }),
       warnings: linked ? ['Linked resources stay together with unchanged relative names.'] : [], blockers: [],
     };
-    project.partMatches = matchLegacyParts(project);
+    project.partMatches = matchParts(paths, linked);
     if (layout === 'standardize' && !linked) {
       const destinations = new Map(project.files.map((file) => [file.originalPath, file]));
       for (const match of project.partMatches.filter((item) => item.status === 'paired')) {
@@ -164,7 +161,7 @@ export async function discoverLegacyLibrary(root: string, ignoredDirectories: st
       fileCount: 0, modelCount: 0, sizeBytes: 0, suggested: false, evidence: [], children: [] };
     identities.push([path, String(before.dev), String(before.ino), before.mtimeMs]);
     const entries = await readdir(absolute, { withFileTypes: true });
-    for (const entry of entries.sort((left, right) => natural.compare(left.name, right.name) || left.name.localeCompare(right.name))) {
+    for (const entry of entries.sort((left, right) => comparePaths(left.name, right.name))) {
       if (++visited > legacyImportLimits.entries) throw new IntakeError('This library exceeds the 20,000-entry discovery limit. Choose a smaller source library.', 413);
       const childPath = path ? `${path}/${entry.name}` : entry.name;
       if ((isOsMetadata(childPath) && !retainedParents.has(childPath)) || (entry.isDirectory() && ignored.has(entry.name.toLowerCase()))) continue;

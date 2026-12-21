@@ -1,6 +1,6 @@
 import { extname, basename } from 'node:path';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import { isOsMetadata } from './os-metadata.js';
+import { isOsMetadata } from '@print-pantry/contracts';
 
 export const sourceSidecarLimit = 128 * 1024;
 

@@ -136,8 +136,8 @@ describe('bounded original intake and deterministic organization', () => {
     expect(await readFile(join(storage, received.original.path))).toEqual(original);
     const plan = organizeFiles(received.files);
     expect(plan.files.map((f) => f.path)).toEqual([
-      'README.txt', 'LICENSE.md', 'models/large/holder.obj', 'models/large/holder.mtl',
-      'models/large/textures/cover.png', 'docs/instructions.pdf',
+      'models/README.txt', 'models/LICENSE.md', 'models/large/holder.obj', 'models/large/holder.mtl',
+      'models/large/textures/cover.png', 'models/instructions.pdf',
     ]);
     expect(plan.warnings.some((w) => w.includes('Linked model'))).toBe(true);
     const container = await receiveUpload(Readable.from(original), storage, randomUUID(), 'holder.3mf');
@@ -149,8 +149,8 @@ describe('bounded original intake and deterministic organization', () => {
     const files = ['guide.html', 'assets/chart.png', 'assembly.txt', 'README.md', 'tool.gcode', 'body.step', 'project.json']
       .map((originalPath) => ({ id: randomUUID(), originalPath, storedPath: randomUUID(), hash: 'hash', size: 1 }));
     expect(organizeFiles(files).files.map((f) => f.path)).toEqual([
-      'docs/guide.html', 'docs/assets/chart.png', 'docs/assembly.txt', 'README.md',
-      'exports/tool.gcode', 'models/body.step', 'docs/project.json',
+      'docs/guide.html', 'docs/assets/chart.png', 'docs/assembly.txt', 'docs/README.md',
+      'docs/tool.gcode', 'docs/body.step', 'docs/project.json',
     ]);
   });
 
@@ -160,7 +160,7 @@ describe('bounded original intake and deterministic organization', () => {
     const plan = organizeFiles(files);
     expect(plan.files.map((file) => file.path)).toEqual([
       'models/assembly/holder.obj', 'models/assembly/holder.mtl', 'models/assembly/guide.html',
-      'models/assembly/textures/cover.png', 'README.txt',
+      'models/assembly/textures/cover.png', 'models/README.txt',
     ]);
     expect(plan.warnings.some((warning) => warning.startsWith('Mixed linked models and HTML'))).toBe(true);
   });

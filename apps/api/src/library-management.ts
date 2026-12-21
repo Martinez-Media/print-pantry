@@ -5,14 +5,13 @@ import { join, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { createPool } from '@print-pantry/db';
 import {
-  isProjectId, projectIdPattern, type LibraryManagementProject, type LibraryManagementResponse,
+  isOsMetadata, isProjectId, projectIdPattern, type LibraryManagementProject, type LibraryManagementResponse,
   type LibraryPlanIssue, type LibraryReorganizationPlan, type LibraryReorganizationProject, type LibraryMigrationJob,
 } from '@print-pantry/contracts';
 import type { createAuth } from './auth.js';
 import type { CatalogOptions } from './catalog.js';
 import { openLibraryFile, validateRelativePath } from './files.js';
 import { IntakeError, pathKey, portablePath, projectSlug, validatePlanPaths } from './import-storage.js';
-import { isOsMetadata } from './os-metadata.js';
 
 type Pool = ReturnType<typeof createPool>;
 export type LibraryProjectRow = {

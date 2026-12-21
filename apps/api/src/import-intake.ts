@@ -6,8 +6,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
 import { libraryMutationLock, type createPool } from '@print-pantry/db';
-import type {
-  ImportIntakeResult, ImportMetadata, ImportPlan, ImportStatus,
+import {
+  comparePaths, linkedLayout, orderedFiles, type ImportIntakeResult, type ImportMetadata, type ImportPlan, type ImportStatus,
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import { openLibraryFile } from './files.js';
@@ -15,7 +15,7 @@ import { importSource } from './import-sources.js';
 import { findImportMatches } from './imports.js';
 import {
   hashStoredFile, importLimits, IntakeError, normalizeImportPath, organizeFiles, portablePath,
-  projectSlug, receiveUpload, safeDirectory, storeStream, validatePlanPaths,
+  projectSlug, receiveUpload, safeDirectory, storeStream, validateLinkedLayout, validatePlanPaths,
   validateStorage, type ImportStorage, type StoredFile,
 } from './import-storage.js';
 
@@ -35,7 +35,6 @@ type UploadRow = { id: string; name: string; content_hash: string; size_bytes: s
 const uuid = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: uuid } } } as const;
 const revision = { type: 'integer', minimum: 0 } as const;
-const natural = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 const revisionBody = {
   type: 'object', additionalProperties: false, required: ['expectedRevision'],
   properties: { expectedRevision: revision },
@@ -79,12 +78,12 @@ async function intakeRow(client: PoolClient, id: string): Promise<IntakeRow> {
 async function activeFiles(client: PoolClient, id: string): Promise<StoredFile[]> {
   const rows = await client.query<FileRow>(
     `SELECT f.* FROM import_files f JOIN import_uploads u ON u.id = f.upload_id
-     WHERE f.request_id = $1 AND u.removed_at IS NULL ORDER BY f.original_path, f.id`, [id],
+     WHERE f.request_id = $1 AND u.removed_at IS NULL ORDER BY f.content_hash`, [id],
   );
-  return rows.rows.map((f) => ({
+  return orderedFiles(rows.rows.map((f) => ({
     id: f.id, originalPath: f.original_path, storedPath: f.stored_path,
     hash: f.content_hash, size: Number(f.size_bytes),
-  })).sort((a, b) => natural.compare(a.originalPath, b.originalPath) || a.id.localeCompare(b.id));
+  })), (file) => file.originalPath);
 }
 
 async function verifyInventory(root: string, directory: string, expected: string[]) {
@@ -110,13 +109,14 @@ async function result(client: PoolClient, id: string, configured: boolean): Prom
   const uploads = await client.query<{ id: string; name: string; size: string; file_count: number }>(
     `SELECT u.id, u.name, u.size_bytes AS size,
        (SELECT count(*)::int FROM import_files f WHERE f.upload_id = u.id) AS file_count
-     FROM import_uploads u WHERE u.request_id = $1 AND u.removed_at IS NULL ORDER BY u.id`, [id],
+     FROM import_uploads u WHERE u.request_id = $1 AND u.removed_at IS NULL ORDER BY u.content_hash`, [id],
   );
   return {
     revision: row.revision, ...(row.project_id ? { projectId: row.project_id } : {}),
     intake: {
       configured, prepared: !!intake,
-      uploads: uploads.rows.map((u) => ({ id: u.id, name: u.name, size: Number(u.size), fileCount: u.file_count })),
+      uploads: uploads.rows.sort((a, b) => comparePaths(a.name, b.name))
+        .map((u) => ({ id: u.id, name: u.name, size: Number(u.size), fileCount: u.file_count })),
       plan: intake?.plan ?? null, lastError: intake?.last_error ?? null, publishedPath: intake?.published_path ?? null,
     },
   };
@@ -390,11 +390,15 @@ export function registerImportIntake(
         throw new IntakeError('A reviewed plan must contain every input file exactly once');
       }
       organized.files = organized.files.map((file) => ({ ...file, ...edits.get(file.id)! }));
+      validateLinkedLayout(organized.files);
     }
     try {
       validatePlanPaths(organized.files);
     } catch (error) {
       if (!(error instanceof IntakeError) || request.body.files) throw error;
+      if (linkedLayout(files.map((file) => file.originalPath)).folder) {
+        throw new IntakeError(`Linked resources cannot be renamed safely: ${error.message}. Correct the source and upload it again.`);
+      }
       organized.warnings.push(`Resolve destination conflicts before publishing: ${error.message}. Rename or exclude conflicting files, then save the plan.`);
     }
     if (organized.files.some((file) => extname(file.path).toLowerCase() !== extname(normalizeImportPath(file.originalPath)).toLowerCase())) {
@@ -430,6 +434,7 @@ export function registerImportIntake(
     let intake = await intakeRow(client, row.id);
     if (!intake.plan) throw new IntakeError('Process and review the files before publishing', 409);
     const plan = intake.plan;
+    if (row.status === 'ready_for_review') validateLinkedLayout(plan.files);
     validatePlanPaths(plan.files);
     const claim = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1) AS locked', [libraryMutationLock]);
     if (!claim.rows[0].locked) throw new IntakeError('A scan, publication, or migration is running; retry after it finishes', 409);

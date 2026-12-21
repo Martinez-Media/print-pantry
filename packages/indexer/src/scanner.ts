@@ -3,6 +3,7 @@ import { constants, createReadStream, type Stats } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { and, eq, isNotNull, isNull, notInArray } from 'drizzle-orm';
+import { comparePaths, orderedFiles } from '@print-pantry/contracts';
 import { createDatabase, libraryMutationLock, schema } from '@print-pantry/db';
 import { inspectThreeMf, validateImage } from './preview.js';
 
@@ -43,12 +44,13 @@ type Metadata = Partial<Pick<typeof schema.projects.$inferInsert,
   'description' | 'tags' | 'designer' | 'sourceUrl' | 'license' | 'notes'>>;
 type FoundProject = { directory: Directory; files: FileInfo[]; metadata: Metadata };
 
-const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 const defaultIgnored = ['recovery', 'temp', 'private', '.Trashes', '.Spotlight-V100'];
 const kinds: Record<string, Kind> = {
   '.stl': 'mesh', '.3mf': 'mesh', '.obj': 'mesh', '.step': 'source', '.stp': 'source',
   '.f3d': 'source', '.f3z': 'source', '.scad': 'source', '.blend': 'source',
   '.fcstd': 'source', '.iges': 'source', '.igs': 'source', '.dxf': 'source',
+  '.catproduct': 'source', '.catpart': 'source', '.sldasm': 'source', '.sldprt': 'source',
+  '.iam': 'source', '.ipt': 'source', '.gltf': 'mesh',
   '.svg': 'image', '.png': 'image', '.jpg': 'image', '.jpeg': 'image',
   '.gif': 'image', '.webp': 'image', '.pdf': 'document', '.md': 'document',
   '.txt': 'document', '.json': 'document', '.url': 'document', '.webloc': 'document',
@@ -59,10 +61,6 @@ export function classifyLibraryExtension(extension: string): Kind {
 }
 const formatFolders = new Set(['files', 'stl', '3mf', 'obj', 'source', 'sources', 'models', 'variants']);
 const MAX_SIDECAR_BYTES = 128 * 1024;
-
-function comparePaths(a: { path: string }, b: { path: string }): number {
-  return collator.compare(a.path, b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-}
 
 function statMatches(first: Stats, second: Stats): boolean {
   return first.isFile() === second.isFile() && first.isDirectory() === second.isDirectory()
@@ -240,8 +238,7 @@ export function createLibraryIndexer({ db, root, ignoredDirectoryNames = default
           errors.push({ relativePath: path || null, code: 'READ_DIRECTORY', message: safeError(error, libraryRoot) });
           return node;
         }
-        for (const entry of entries.sort((a, b) => collator.compare(a.name, b.name)
-          || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+        for (const entry of entries.sort((a, b) => comparePaths(a.name, b.name))) {
           const childPath = path ? `${path}/${entry.name}` : entry.name;
           if (retained.has(childPath)) continue;
           if (entry.isDirectory() && ignored.has(entry.name.toLowerCase())) continue;
@@ -366,8 +363,9 @@ export function createLibraryIndexer({ db, root, ignoredDirectoryNames = default
       }
 
       const projectByPath = new Map(previousProjects.map((project) => [project.relativePath, project]));
-      const ordered = found.sort((a, b) => comparePaths(a.directory, b.directory))
-        .map((project) => ({ project, files: project.files.filter((file) => file.hash).sort(comparePaths) }))
+      const ordered = found.sort((a, b) => comparePaths(a.directory.path, b.directory.path))
+        .map((project) => ({ project, files: orderedFiles(project.files.filter((file) => file.hash),
+          (file) => file.path.slice(project.directory.path.length + 1)) }))
         .filter((entry) => entry.files.length);
       const projectSignature = (project: FoundProject, files: FileInfo[]) => signature(files.map((file) => ({
         path: relative(join(libraryRoot, project.directory.path), file.fullPath).split(sep).join('/'),

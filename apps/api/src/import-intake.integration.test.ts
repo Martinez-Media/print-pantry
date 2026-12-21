@@ -137,6 +137,67 @@ async function publish(id: string, confirmDuplicates = true) {
 }
 
 describe('operator manual import lifecycle', () => {
+  it('orders equivalent natural keys and unique part pairs consistently across independent ZIPs and catalog reads', async () => {
+    const names = ['Buchse.stl', 'Büchse.stl', 'Öse.stl', 'Part 02.stl', 'Part 2.stl', 'Part 10.stl',
+      'Small/steps/2.step', 'Small/stl/2.stl', 'Small/steps/10.step', 'Small/stl/10.stl', 'Zug.stl'];
+    for (const source of [names, [...names].reverse()]) {
+      const id = await accepted();
+      await prepare(id);
+      const bytes = fixtureZip(source.map((name) => ({ name, bytes: Buffer.from(name) })));
+      expect((await upload(id, 'parts.zip', bytes)).statusCode).toBe(200);
+      const proposal = (await plan(id)).json<ImportIntakeResult>().intake.plan!;
+      expect(proposal.files.map((file) => file.originalPath)).toEqual(names);
+      const published = await publish(id);
+      expect(published.statusCode, published.body).toBe(200);
+      const { projectId } = published.json<ImportIntakeResult>();
+      const detail = await server.inject({ url: `/catalog/projects/${projectId}`, headers: headers() });
+      expect(detail.json().project.files.map((file: { relativePath: string }) => file.relativePath))
+        .toEqual([...names.map((name) => `models/${name}`), 'project.json']);
+    }
+  });
+
+  it('preserves the complete linked ZIP tree, including mixed HTML, and refuses edits or dropped dependencies', async () => {
+    const id = await accepted();
+    await prepare(id);
+    const names = ['Assembly.CATProduct', 'files/Shaft.CATPart', 'files/notes.json', 'files/README.md', 'files/guide.html', 'files/Öse.png'];
+    const bytes = fixtureZip(names.map((name) => ({ name, bytes: Buffer.from(name) })));
+    expect((await upload(id, 'assembly.zip', bytes)).statusCode).toBe(200);
+    const processed = await plan(id);
+    expect(processed.statusCode, processed.body).toBe(200);
+    const proposal = processed.json<ImportIntakeResult>().intake.plan!;
+    expect(proposal.files.map((file) => file.path).sort()).toEqual(names.map((name) => `models/${name}`).sort());
+    const edits = proposal.files.map(({ id, path, include }) => ({ id, path, include }));
+    for (const change of [{ path: 'models/Shaft.CATPart' }, { include: false }]) {
+      const result = await server.inject({ method: 'POST', url: `/imports/${id}/plan`, headers: headers(),
+        payload: { expectedRevision: await revisionOf(id), metadata, files: edits.map((edit) =>
+          edit.path.endsWith('.CATPart') ? { ...edit, ...change } : edit) } });
+      expect(result.statusCode).toBe(400);
+      expect(result.json().error).toContain('Linked resources');
+    }
+    const published = await publish(id);
+    expect(published.statusCode, published.body).toBe(200);
+    const directory = join(managedRoot, published.json().intake.publishedPath);
+    for (const name of names) expect(await readFile(join(directory, 'models', name), 'utf8')).toBe(name);
+  });
+
+  it('blocks nonportable linked paths and cross-upload collisions instead of normalizing references', async () => {
+    const id = await accepted();
+    await prepare(id);
+    await upload(id, 'Assembly.CATProduct', Buffer.from('assembly'));
+    await upload(id, 'files/Shaft.CATPart', Buffer.from('part'));
+    expect((await plan(id)).json().intake.plan.files.map((file: { path: string }) => file.path))
+      .toEqual(['models/Assembly.CATProduct', 'models/files/Shaft.CATPart']);
+    for (const name of ['files/shaft.catpart', 'files/part:1.json']) {
+      const key = randomUUID();
+      await upload(id, name, Buffer.from('other'), key);
+      const result = await plan(id);
+      expect(result.statusCode).toBe(400);
+      expect(result.json().error).toContain('Linked resources');
+      await server.inject({ method: 'DELETE', url: `/imports/${id}/files/${key}`, headers: headers(),
+        payload: { expectedRevision: await revisionOf(id) } });
+    }
+  });
+
   it('requires configured isolated storage and operator permission on intake surfaces', async () => {
     const id = await accepted();
     expect((await disabled.inject({ url: `/imports/${id}/intake`, headers: headers() })).json().intake.configured).toBe(false);

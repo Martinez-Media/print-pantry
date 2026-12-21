@@ -1,9 +1,9 @@
 import { extname } from 'node:path';
-import type { LegacyImportProject, LegacyImportSession } from '@print-pantry/contracts';
+import { isExplicitBackup, type LegacyImportProject, type LegacyImportSession } from '@print-pantry/contracts';
 import type { AiImage } from './ai-providers.js';
 import { AiError } from './ai-secrets.js';
 import { validatedImageType } from './image-validation.js';
-import { isExplicitBackup, validatePlanPaths } from './import-storage.js';
+import { validatePlanPaths } from './import-storage.js';
 
 export type ProposalProjects = NonNullable<LegacyImportSession['aiProposal']>['projects'];
 export type RenderAttachment = { fileId: string; data: string };

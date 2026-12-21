@@ -1,42 +1,9 @@
-import { basename, dirname, extname } from 'node:path';
-import type { LegacyImportEvidence, LegacyImportProject, LegacyPartMatch } from '@print-pantry/contracts';
+import { basename } from 'node:path';
+import { isArchiveOrBackup, type LegacyImportEvidence, type LegacyImportProject } from '@print-pantry/contracts';
 import { inspectThreeMfKind, Invalid3mfError } from '@print-pantry/indexer';
 import { openLibraryFile } from './files.js';
-import { isArchiveOrBackup } from './import-storage.js';
 import { isSourceSidecar, sidecarUrls, SourceSidecarError, sourceSidecarLimit } from './source-sidecars.js';
 import { importSource, InvalidSourceUrlError } from './import-sources.js';
-
-const neutralDirectories = /^(files?|models?|meshes|sources?|stls?|steps?|parts?)$/i;
-const key = (name: string) => name.normalize('NFC').toLowerCase();
-
-export function matchLegacyParts(project: LegacyImportProject): LegacyPartMatch[] {
-  const groups = new Map<string, { path: string; format: string; label: string }[]>();
-  for (const file of project.files) {
-    const path = file.originalPath;
-    if (isArchiveOrBackup(path)) continue;
-    const extension = extname(path);
-    const format = /^\.(step|stp)$/i.test(extension) ? 'step' : /^\.stl$/i.test(extension) ? 'stl' : null;
-    if (!format) continue;
-    const stem = basename(path, extension);
-    // Keep token boundaries and all variant/dimension tokens; do not do fuzzy or substring matching.
-    const label = stem.replace(/[\s_-]+/g, ' ').trim();
-    if (!label) continue;
-    const variant = dirname(path).split('/').filter((part) => part !== '.' && !neutralDirectories.test(part)).map(key);
-    const groupKey = JSON.stringify([variant, key(label)]);
-    const matches = groups.get(groupKey) ?? [];
-    matches.push({ path, format, label });
-    groups.set(groupKey, matches);
-  }
-  return [...groups.values()].flatMap((group) => {
-    const formats = new Set(group.map((item) => item.format));
-    if (formats.size < 2) return [];
-    return [{
-      label: group.find((item) => item.format === 'step')!.label,
-      paths: group.map((item) => item.path),
-      status: !project.linked && group.length === 2 ? 'paired' : 'review',
-    }];
-  });
-}
 
 export async function inspectLegacyEvidence(root: string, project: LegacyImportProject): Promise<LegacyImportEvidence> {
   const printGuidance: NonNullable<LegacyImportEvidence['printGuidance']> = [];

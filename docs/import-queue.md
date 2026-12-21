@@ -23,7 +23,7 @@ account-provisioning command if you do not already have one.
    files through the operator workspace. Start with synthetic/test files.
 8. Enter the project title and metadata, then process the files. Inspect the
    proposed paths, warnings, and duplicate matches. Adjust paths or exclude
-   files as needed and save the plan. At least one model/CAD/print file must
+   independent files as needed and save the plan. At least one model/CAD/print file must
    remain selected. Files cannot change extension during organization.
 9. Publish; explicitly acknowledge duplicates if present. Open the linked
    project, inspect its metadata and previews, download a model, and submit a
@@ -111,7 +111,10 @@ do not invalidate a prepared project.
 3. Edit names, categories, and independent destination paths. Expand **Files**
    for original/proposed mappings. Save project edits before preparation.
    STEP/STL files with the same normalized stem and variant directories can
-   share a friendly stem. Dimensions and revision tokens remain significant.
+   share a friendly stem. Signs, dimensions, leading zeros and revision tokens
+   remain significant. Unique pairs appear together across format folders.
+   File lists use English natural order with the exact path breaking ties
+   (for example, `Part 02` before `Part 2`, then `Part 10`).
    Ambiguous matches remain separate and require review. The evidence section
    identifies source URLs and authors from recognized sidecars and quotes
    explicit README print instructions for review without selecting files. It distinguishes
@@ -297,14 +300,17 @@ projects/1042-universal_drill_bit_holder/
    zip/backup/
 ```
 
-Only needed directories are created. Recognized text README/license/credits
+Only needed directories are created. For independent files, recognized text README/license/credits
 and source shortcut files stay at the project root. Other supporting documents,
 including PDF/HTML, go in `docs/`; printer output goes in `exports/`. HTML is
 download-only, never active application-origin content. 3MF containers remain
 intact. Meaningful variants, linked models/textures, and HTML resources retain
 their relative layout conservatively; filenames are not aggressively renamed
-or AI-translated. If linked models and HTML coexist, non-metadata files stay
-together under `models/` with a warning rather than splitting shared resources.
+or AI-translated. ZIP and guided imports keep the entire linked tree, including
+sidecars and support files, under `models/` for linked models (including CATIA,
+SolidWorks and Inventor), or `docs/` for HTML without a linked model. If both
+coexist, `models/` wins. Keep-layout imports retain the original tree instead.
+Linked files cannot be individually renamed, moved or dropped during review.
 For independent files, ZIP archives and explicit backups (backup/back-up names,
 backup/backups folders, `.bak`/`.backup`, or trailing `~`) go in `zip/backup/`.
 Redundant archive wrappers are removed, but meaningful variant subfolders remain.
@@ -346,8 +352,9 @@ Traversal, absolute paths, backslashes, and control characters are still
 rejected. Review proposes portable destinations: reserved characters and
 trailing dots/spaces become underscores, and Windows device names get an
 underscore prefix. Normalization collisions must be resolved by renaming or
-excluding files; nothing is overwritten. Linked-file contents are not rewritten,
-so normalization warnings require reviewing any internal references as well.
+excluding independent files; nothing is overwritten. Linked-file contents are
+not rewritten, so unsafe or colliding linked names block processing. Fix the
+source and its references together before retrying.
 
 ## Publication and recovery
 

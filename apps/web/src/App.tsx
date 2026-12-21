@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { BrowserRouter, Link, matchPath, useLocation, useNavigate } from 'react-router-dom';
+import { orderedFiles } from '@print-pantry/contracts';
 import type { MeshGeometry, Point3D, Triangle } from './MeshViewer.js';
 import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
@@ -19,7 +20,7 @@ type Project = CatalogProjectDetail;
 type ProjectResponse = { project: Project };
 
 const pageSize = 12;
-const naturalCompare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const catalogFiles = (files: ProjectFile[]) => orderedFiles(files, (file) => file.relativePath || file.name);
 const InteractiveMesh = lazy(() => import('./MeshViewer.js'));
 const requestableFileTypes = new Set(['mesh', 'source', 'print']);
 
@@ -352,9 +353,8 @@ function MetadataEditor({
 }
 
 function RequestForm({ project, sourceAccess, operator }: { project: Project; sourceAccess: boolean; operator: boolean }) {
-  const printFiles = project.files
-    .filter((file) => requestableFileTypes.has(file.fileType.toLowerCase()))
-    .sort((left, right) => naturalCompare.compare(left.relativePath || left.name, right.relativePath || right.name));
+  const printFiles = catalogFiles(project.files)
+    .filter((file) => requestableFileTypes.has(file.fileType.toLowerCase()));
   const selectableFiles = printFiles.filter((file) => file.available && file.versionId);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const options = useResource<{items: PrintOption[]}>(`/api/projects/${encodeURIComponent(project.id)}/print-options`);
@@ -928,8 +928,7 @@ function ProjectDetail({
   if (!project) return null;
 
   const sourceAccess = isOperator || user.canAccessSourceFiles !== false;
-  const files = [...(project.files || [])].sort((left, right) =>
-    naturalCompare.compare(left.relativePath || left.name, right.relativePath || right.name));
+  const files = catalogFiles(project.files || []);
   const otherFiles = files.filter((file) => !requestableFileTypes.has(file.fileType.toLowerCase()));
   const sourceUrl = project.sourceUrl && /^https?:\/\//i.test(project.sourceUrl) ? project.sourceUrl : undefined;
 
