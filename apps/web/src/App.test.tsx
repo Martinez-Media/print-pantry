@@ -143,14 +143,17 @@ function listResponse(page = 1, items = [project], total = 1) {
   return { items, total, page, pageSize: 12, categories: ['Home', 'Toys'], fileTypes: ['mesh', 'source'], scan };
 }
 
-function mockApi(role: 'operator' | 'requester' = 'requester', options: { queueConflict?: boolean; sourceUnavailable?: boolean; storageKind?: 'managed' | 'legacy'; isBoundary?: boolean } = {}) {
+function mockApi(role: 'operator' | 'requester' = 'requester', options: { restricted?: boolean; recommended?: boolean; queueConflict?: boolean; sourceUnavailable?: boolean; storageKind?: 'managed' | 'legacy'; isBoundary?: boolean } = {}) {
   const calls: Array<{ path: string; init?: RequestInit }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     calls.push({ path, init });
     const method = init?.method || 'GET';
     if (path === '/api/auth/me') return jsonResponse({ message: 'Sign in required' }, 401);
-    if (path === '/api/auth/login') return jsonResponse({ user: { id: 'u-1', username: 'maker', role } });
+    if (path === '/api/auth/login') return jsonResponse({ user: { id: 'u-1', username: 'maker', role, canAccessSourceFiles: !options.restricted } });
+    if (path === '/api/print-settings') return jsonResponse({ revision: 4, printers: [], swatches: [{id: 'sage', material: 'PETG', color: 'Sage', hex: '#708070', available: true}] });
+    if (path.endsWith('/print-options')) return jsonResponse({ items: options.recommended ? [{ id: 'kit', name: 'Complete set', available: true, isDefault: true, selected: [] }] : [] });
+    if (path === '/api/fulfillments') return jsonResponse(method === 'POST' ? { submission: { id: 'pending-1' } } : {items: []});
     if (path === '/api/auth/logout') return jsonResponse(undefined, 204);
     if (path.startsWith('/api/imports?')) return jsonResponse({ items: [], page: 1, pageSize: 12, total: 0 });
     if (path === '/api/library/imports') return jsonResponse({ configured: true, sessions: [] });
@@ -182,7 +185,7 @@ function mockApi(role: 'operator' | 'requester' = 'requester', options: { queueC
     if (path === '/api/catalog/projects/desk-organizer') return jsonResponse({ project: { ...detail, ...(options.storageKind ? { storageKind: options.storageKind } : {}), ...(options.isBoundary !== undefined ? { isBoundary: options.isBoundary } : {}) } });
     if (path === '/api/catalog/projects/desk-organizer' && method === 'PATCH') return jsonResponse({ project: detail });
     if (path === '/api/requests' && method === 'POST') return jsonResponse({ request: printRequest, revision: 1 });
-    if (path === '/api/requests') {
+    if (path === '/api/requests' || path === '/api/requests?scope=active') {
       const request = options.sourceUnavailable ? {
         ...printRequest,
         selected: [{ ...printRequest.selected[0], available: false, unavailableReason: 'asset_missing', downloadUrl: null }],
@@ -204,7 +207,7 @@ function mockApi(role: 'operator' | 'requester' = 'requester', options: { queueC
 
 async function signIn(
   role: 'operator' | 'requester' = 'requester',
-  options: { sourceUnavailable?: boolean; storageKind?: 'managed' | 'legacy'; isBoundary?: boolean } = {},
+  options: Parameters<typeof mockApi>[1] = {},
   landingHeading: string | null = 'Browse projects',
 ) {
   const api = mockApi(role, options);
@@ -422,7 +425,7 @@ it('requires explicit file-version selection and submits a bounded print request
   await screen.findByRole('heading', { name: 'Request this print' });
   fireEvent.click(screen.getByRole('checkbox', { name: /part-2\.stl.*Small/i }));
   fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '3' } });
-  fireEvent.change(screen.getByLabelText('Material'), { target: { value: 'PETG' } });
+  fireEvent.click(screen.getByLabelText('PETG · Sage'));
   fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
   expect(await screen.findByText(/Request request-1 submitted/)).toBeTruthy();
   const submit = calls.find(({ path, init }) => path === '/api/requests' && init?.method === 'POST');
@@ -430,7 +433,7 @@ it('requires explicit file-version selection and submits a bounded print request
     projectId: 'desk-organizer',
     selected: [{ assetId: 'asset-2', versionId: 'version-2' }],
     quantity: 3,
-    material: 'PETG',
+    preference: { kind: 'swatch', swatchId: 'sage' },
   });
 });
 
@@ -440,10 +443,38 @@ it('shows requester history and permits cancellation before printing', async () 
   expect(await screen.findByRole('heading', { name: 'Your requests' })).toBeTruthy();
   expect(screen.getByText('Parts/part-2.stl')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel request' }));
+  expect(calls.some(({ init }) => init?.method === 'PATCH')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm cancel' }));
   await waitFor(() => {
     const cancellation = calls.find(({ path, init }) => path === '/api/requests/request-1' && init?.method === 'PATCH');
     expect(JSON.parse(String(cancellation?.init?.body))).toEqual({ action: 'cancel' });
   });
+});
+
+  it('lets a restricted requester submit a recommended set without source paths or versions', async () => {
+    const { calls } = await signIn('requester', { restricted: true, recommended: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+    await screen.findByRole('option', { name: 'Complete set (recommended)' });
+    expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
+    expect(screen.queryByText('Parts/part-2.stl')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Copy project path/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+    await screen.findByText(/Request request-1 submitted/);
+    expect(JSON.parse(String(calls.find(c => c.path === '/api/requests' && c.init?.method === 'POST')?.init?.body))).toEqual({
+      projectId: project.id, optionId: 'kit', quantity: 1, preference: { kind: 'operator' },
+    });
+  });
+
+  it('sends an owned catalog fulfillment when no option has been configured', async () => {
+    const { calls } = await signIn('requester', { restricted: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+    fireEvent.click(await screen.findByLabelText('Special request'));
+    fireEvent.change(screen.getByLabelText('Describe your material or color'), {target: {value: 'Flexible blue'}});
+    fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+    await screen.findByText(/Submitted for file selection/);
+    const body = JSON.parse(String(calls.find(c => c.path === '/api/fulfillments' && c.init?.method === 'POST')?.init?.body));
+    expect(body).toMatchObject({projectId: project.id, quantity: 1, preference: {kind: 'special', description: 'Flexible blue'}, submissionKey: expect.any(String)});
+    expect(calls.some(c => c.path === '/api/requests' && c.init?.method === 'POST')).toBe(false);
 });
 
 it('explains unavailable selected sources without exposing internal reason codes', async () => {
