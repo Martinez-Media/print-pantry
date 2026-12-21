@@ -30,7 +30,10 @@ const headers = () => ({ cookie });
 beforeAll(async () => {
   await runMigrations(database);
   const hash = await hashPassword('Synthetic adoption passphrase');
-  for (const user of users) await pool.query('INSERT INTO users(id,username,password_hash,role) VALUES($1,$2,$3,$4)', [user.id, user.name, hash, user.role]);
+  for (const user of users) await pool.query(
+    'INSERT INTO users(id,username,password_hash,role,can_access_source_files) VALUES($1,$2,$3,$4,true)',
+    [user.id, user.name, hash, user.role],
+  );
 });
 beforeEach(async () => {
   ids = [];
