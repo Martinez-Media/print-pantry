@@ -96,6 +96,9 @@ Open **Manage library > Import library** (`/import-library`) as an operator.
 Configure separate `LEGACY_LIBRARY_ROOT`, `IMPORT_STORAGE_ROOT`, and
 `MANAGED_LIBRARY_ROOT` directories. No catalog scan is required. Opening the
 page lists recent sessions; **Browse folders** explicitly starts discovery.
+For large libraries, enter a relative path in **Start in a folder** before
+browsing. Discovery limits apply to that subtree. Changes in unselected folders
+do not invalidate a prepared project.
 
 1. Expand/search the tree and select project roots. A checked folder is one
    project including all its descendants. Suggestions are optional. Roots cannot
@@ -107,14 +110,36 @@ page lists recent sessions; **Browse folders** explicitly starts discovery.
    unsafe linked names block preparation rather than breaking references.
 3. Edit names, categories, and independent destination paths. Expand **Files**
    for original/proposed mappings. Save project edits before preparation.
+   STEP/STL files with the same normalized stem and variant directories can
+   share a friendly stem. Dimensions and revision tokens remain significant.
+   Ambiguous matches remain separate and require review. The evidence section
+   identifies source URLs and authors from recognized sidecars and quotes
+   explicit README print instructions for review without selecting files. It distinguishes
+   verified 3MF model packages from those with recognized slicer settings or
+   toolpaths. No slicer is launched, and nothing is exported or downloaded.
 4. Choose **Prepare files**. The worker retains and hash-verifies each project's
    originals and recovery manifest before creating its organized copy. Reload
    the saved `?session=...` URL to resume or observe progress.
+5. **Files organized** means the copies are staged and not yet in the live
+   catalog. Choose **Publish to managed library** to verify and register the
+   approved paths. Indexed projects keep their IDs, asset IDs and current
+   version IDs; unindexed folders get new identities. Resolve overlaps with
+   indexed or previously published folders before publishing. Managed paths
+   use `projects/<id>-<slug>`; a new import after rollback uses the next
+   numbered suffix if the original path is recorded as a retained copy.
+6. Use **Verify managed copies** to compare the catalog, manifest and file bytes.
+   If interrupted, reload the session; a running operation resumes from its
+   journal. If verification fails, resolve the reported obstruction and choose
+   **Resume publication**. Nothing overwrites a conflicting destination.
+7. **Restore original locations** verifies the original and managed copies before
+   moving the catalog entries back to legacy paths. Rollback retains both
+   copies on disk and preserves IDs. If bytes or catalog locations have changed,
+   rollback stops for review rather than replacing anything.
 
-**Files organized** is the stopping point: this flow does not create live
-catalog entries or managed projects. Optional AI suggestions happen before file
-preparation; publication and activation are not implemented here. Advanced adoption remains separate and does not consume these
-organized staging copies. No original files are changed or automatically purged.
+Publication and rollback commit one project at a time. A failed batch can have
+already published projects; the session lists them and lets you restore them.
+This guided workflow is separate from advanced adoption. No source files,
+recovery copies, or managed copies are automatically purged.
 
 ### Optional AI organization
 

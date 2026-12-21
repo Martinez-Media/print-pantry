@@ -171,6 +171,23 @@ export async function inspectThreeMf(file: string): Promise<string | null> {
   }
 }
 
+export async function inspectThreeMfKind(handle: FileHandle): Promise<{
+  kind: 'model' | 'slicer-project'; evidence: string;
+}> {
+  const zip = await openZip(handle);
+  const entries = await listEntries(zip);
+  const types = entries.find((entry) => entry.fileName === '[Content_Types].xml');
+  const model = entries.find((entry) => /^3D\/.+\.model$/i.test(entry.fileName));
+  if (!types || !model || !/<Types(?:\s|\/|>)/.test((await readPrefix(zip, types)).toString())
+    || !/<model(?:\s|\/|>)/.test((await readPrefix(zip, model)).toString())) {
+    throw new Invalid3mfError('3MF archive is missing content types or model XML');
+  }
+  const profile = entries.find((entry) => /^Metadata\/(?:Slic3r_PE(?:_model)?\.config|project_settings\.config|model_settings\.config|slice_info\.config|plate_\d+\.gcode)$/i.test(entry.fileName));
+  return profile
+    ? { kind: 'slicer-project', evidence: profile.fileName }
+    : { kind: 'model', evidence: 'Model XML found; no recognized slicer settings or toolpath entries.' };
+}
+
 export async function readThreeMfThumbnail(file: string, entryName: string): Promise<{ bytes: Buffer; contentType: string }> {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {

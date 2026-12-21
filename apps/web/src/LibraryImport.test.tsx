@@ -32,6 +32,15 @@ function fixture(saved = false, multiple = false, failPlan = false, failLoad = f
     }
     if (path.endsWith('/edit')) session = { ...session, projects: session.projects.map((project) => project.key === body.key ? { ...project, name: body.name.trim(), category: body.category, files: project.files.map((entry) => ({ ...entry, path: body.paths.find((item: { id: string }) => item.id === entry.id).path })) } : project) };
     if (path.endsWith('/organize')) session = { ...session, state: 'organized', projects: session.projects.map((project) => ({ ...project, status: 'organized' })) };
+    if (path.endsWith('/publish')) session = { ...session, publication: { state: 'publishing', projects: [], error: null } };
+    if (path.endsWith('/progress')) {
+      session = { ...session, revision: session.revision + 1, publication: { state: 'published', error: null,
+        projects: [{ key: 'holder', projectId: '42', sourcePath: 'Tools/Holder', managedPath: 'projects/holder-42', fileCount: 1, status: 'published' }] } };
+      return { id: session.id, revision: session.revision, state: session.state, lastError: null, total: 1, prepared: 1, publicationState: 'published', published: 1 };
+    }
+    if (path.endsWith('/reconciliation')) return { projects: session.publication!.projects.map((item) => ({ ...item, verified: true, issue: null })) };
+    if (path.endsWith('/rollback')) session = { ...session, publication: { state: 'rolled_back', error: null,
+      projects: session.publication!.projects.map((item) => ({ ...item, status: 'restored' })) } };
     if (path.endsWith('/ai/apply') && session.aiProposal) {
       const proposal = session.aiProposal;
       session = { ...session, aiProposal: { ...proposal, status: 'applied' }, projects: session.projects.map((project) => {
@@ -85,6 +94,21 @@ describe('guided legacy library import', () => {
     expect(request.mock.calls.some(([path]) => /activate|publish|migrate/.test(path))).toBe(false);
   });
 
+  it('publishes explicitly, reads compact progress, verifies the result, and confirms restore separately', async () => {
+    const request = fixture(true);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review organization' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepare files' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Publish to managed library' }));
+    await screen.findByRole('heading', { name: 'Published to the managed library' }, { timeout: 2500 });
+    expect(request.mock.calls.some(([path]) => path.endsWith('/progress'))).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Verify managed copies' }));
+    expect(await screen.findByText('1 of 1 verified')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Restore original locations' }));
+    expect(request.mock.calls.some(([path]) => path.endsWith('/rollback'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
+    expect(await screen.findByRole('heading', { name: 'Original locations restored' })).toBeTruthy();
+  });
+
   it('locks preparation and manual edits while a provider request is pending', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const request = fixture(true);
@@ -96,7 +120,7 @@ describe('guided legacy library import', () => {
       if (path.endsWith('/ai')) {
         await pending;
         const saved = await original(path.slice(0, -3));
-        if (!('projects' in saved)) throw new Error('Expected an import session');
+        if (!('tree' in saved)) throw new Error('Expected an import session');
         return { ...saved, aiProposal: { requestId: 'generated', provider: 'Test provider', model: 'test-model', createdAt: '', imageCount: 0, error: null, status: 'ready' as const,
           projects: saved.projects.map((project) => ({ key: project.key, name: project.name, category: project.category,
             paths: project.files.map((file) => ({ id: file.id, path: `models/AI ${file.originalPath.toLowerCase()}` })),

@@ -168,6 +168,9 @@ export function createLibraryIndexer({ db, root, ignoredDirectoryNames = default
         const adoption = await coordinator.query(`SELECT id FROM library_adoption_runs
           WHERE state NOT IN ('completed','partial','canceled','restored') LIMIT 1`);
         if (adoption.rowCount) throw new ScanInProgressError();
+        const publication = await coordinator.query(`SELECT id FROM legacy_import_sessions
+          WHERE snapshot->>'sourceRoot'=$1 AND snapshot #>> '{session,publication,state}' IN ('publishing','rolling_back') LIMIT 1`, [libraryRoot]);
+        if (publication.rowCount) throw new ScanInProgressError();
         return await scanLibrary();
       } finally {
         try { if (locked) await coordinator.query('SELECT pg_advisory_unlock($1)', [libraryMutationLock]); }
@@ -214,7 +217,16 @@ export function createLibraryIndexer({ db, root, ignoredDirectoryNames = default
         status: schema.libraryMigrationProjects.status,
       }).from(schema.libraryMigrationProjects).where(eq(schema.libraryMigrationProjects.legacyRoot, libraryRoot));
       const retained = new Set(migrations.filter((item) => item.status === 'activated').map((item) => item.path));
-      const restoredMetadata = new Set(migrations.filter((item) => item.status === 'restored').map((item) => item.projectId));
+      const guided = await db.$client.query<{ path: string; id: string; status: string }>(`
+        SELECT p->>'sourcePath' AS path,p->>'projectId' AS id,p->>'status' AS status FROM legacy_import_sessions s
+        CROSS JOIN LATERAL jsonb_array_elements(s.snapshot #> '{session,publication,projects}') p
+        WHERE s.snapshot->>'sourceRoot'=$1`, [libraryRoot]);
+      for (const item of guided.rows) {
+        if (item.status === 'published') retained.add(item.path);
+        if (item.status === 'restored' && !overrides.has(item.path)) overrides.set(item.path, 'project');
+      }
+      const restoredMetadata = new Set([...migrations.filter((item) => item.status === 'restored').map((item) => item.projectId),
+        ...guided.rows.filter((item) => item.status === 'restored').map((item) => item.id)]);
       const allFiles: FileInfo[] = [];
       const directories: Directory[] = [];
 

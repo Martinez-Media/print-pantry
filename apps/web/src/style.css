@@ -792,6 +792,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .legacy-steps [aria-current] > span { background: var(--green); color: white; }
 .legacy-start { padding: 2.5rem 0; display: grid; justify-items: start; gap: 1rem; }
 .legacy-start > svg { color: var(--green); }
+.legacy-scope { display: grid; gap: .35rem; width: min(100%, 28rem); }
+.legacy-publication { margin: 1rem 0; padding: 1rem 0; border-block: 1px solid var(--line); }
+.legacy-publication .library-management-actions { margin-block: .75rem; }
 .legacy-selection { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 2rem; align-items: start; }
 .legacy-browser { min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .legacy-tree-toolbar { padding: .75rem; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: .5rem; }

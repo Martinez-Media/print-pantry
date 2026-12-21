@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { eq, inArray, like } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDatabase, createPool, runMigrations, schema } from '@print-pantry/db';
-import { classifyLibraryExtension, createLibraryIndexer, Invalid3mfError, read3mfGeometryFromHandle, read3mfThumbnail, read3mfThumbnailFromHandle,
+import { classifyLibraryExtension, createLibraryIndexer, inspectThreeMfKind, Invalid3mfError, read3mfGeometryFromHandle, read3mfThumbnail, read3mfThumbnailFromHandle,
   ScanInProgressError } from './index.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -170,6 +170,20 @@ describe('read-only catalog reconciliation', () => {
     await rename(root, offlineRoot);
     expect((await scan(indexer)).status).toBe('offline');
     expect(await state()).toEqual(before);
+  });
+
+  it('distinguishes model packages from slicer projects by inspected entries', async () => {
+    const file = join(root, 'classified.3mf');
+    const entries = { '[Content_Types].xml': Buffer.from('<Types></Types>'), '3D/3dmodel.model': Buffer.from('<model></model>') };
+    for (const profile of [false, true]) {
+      await writeFile(file, zipFixture({ ...entries, ...(profile ? { 'Metadata/project_settings.config': Buffer.from('{}') } : {}) }));
+      const handle = await open(file, 'r');
+      try {
+        expect(await inspectThreeMfKind(handle)).toEqual(profile
+          ? { kind: 'slicer-project', evidence: 'Metadata/project_settings.config' }
+          : { kind: 'model', evidence: expect.stringContaining('no recognized slicer') });
+      } finally { await handle.close(); }
+    }
   });
 
   it('extracts transformed mesh geometry from a 3MF build', async () => {
