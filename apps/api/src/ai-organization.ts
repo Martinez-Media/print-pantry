@@ -14,11 +14,13 @@ For standardize layout, use only models/ (meshes and editable CAD), images/ (ind
 Correct organization only when originalPath/sourcePath and the inventory clearly show a deterministic mistake. Preserve meaningful variant/dependency subfolders and distinct parts; add grouping only when clearly needed. Do not invent archive folders beyond zip/backup/, links or format-only folders. Do not inspect or unpack archive/3MF contents. Leave uncertain files at their current destinations.
 For linked projects or preserve layout, retain every destination path exactly; this overrides all renaming/filing advice. Never separate referenced resources.
 Keep project titles/categories unless obvious cleanup or a clear misclassification is supported by the inventory. Do not invent taxonomy or repeat the project title in its category.
+For a clearly non-English project, suggest a separate englishTitle in English. Otherwise return null. Do not translate name, source paths or filenames. Keep brands, designer attribution, model numbers, dimensions, signs, units and versions verbatim. Keep an existing reviewed English title.
 Use portable relative paths: no traversal, backslashes, control characters, <>:"|?*, trailing dots/spaces or Windows device names. Maximum 700 characters/path, 12 components, 200 bytes/component. Avoid case-insensitive/Unicode-normalized collisions and file/directory conflicts.
 Return every project key and file ID exactly once, including unchanged files. Never add/drop files, merge/split projects, invent metadata or rewrite file contents. The operator reviews before applying.`;
 export const organizationSchema = { type: 'object', additionalProperties: false, required: ['projects'], properties: {
-  projects: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['key', 'name', 'category', 'paths'], properties: {
+  projects: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['key', 'name', 'category', 'englishTitle', 'paths'], properties: {
     key: { type: 'string' }, name: { type: 'string' }, category: { type: ['string', 'null'] },
+    englishTitle: { type: ['string', 'null'] },
     paths: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'path'], properties: { id: { type: 'string' }, path: { type: 'string' } } } },
   } } },
 } };
@@ -37,10 +39,15 @@ export function validateOrganization(text: string, projects: LegacyImportProject
   if (!Array.isArray(proposed) || proposed.length !== projects.length) throw new AiError('The proposal must retain every selected project.', 502);
   const seen = new Set<string>();
   return proposed.map((value) => {
-    const entry = object(value, ['key', 'name', 'category', 'paths']);
+    const hasTitle = value !== null && typeof value === 'object' && 'englishTitle' in value;
+    const entry = object(value, ['key', 'name', 'category', 'paths', ...(hasTitle ? ['englishTitle'] : [])]);
     const project = projects.find((item) => item.key === entry.key);
     if (!project || seen.has(project.key)) throw new AiError('The proposal changed project identities.', 502);
     seen.add(project.key);
+    const title = entry.englishTitle;
+    if (hasTitle && title !== null && (typeof title !== 'string' || !title.trim() || title.length > 256 || hasControl(title) || title.includes('\x7f'))) {
+      throw new AiError('The proposal contains an invalid English title.', 502);
+    }
     if (typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 256 || hasControl(entry.name)) throw new AiError('The proposal contains an invalid project title.', 502);
     if (entry.category !== null && (typeof entry.category !== 'string' || entry.category.length > 512 || hasControl(entry.category) || entry.category.includes('\\') || entry.category.split('/').some((part) => !part.trim() || ['.', '..'].includes(part.trim())))) throw new AiError('The proposal contains an invalid category.', 502);
     if (!Array.isArray(entry.paths) || entry.paths.length !== project.files.length) throw new AiError('The proposal must retain every file.', 502);
@@ -57,7 +64,9 @@ export function validateOrganization(text: string, projects: LegacyImportProject
     });
     try { validatePlanPaths(paths.map((file) => ({ ...file, include: true }))); }
     catch { throw new AiError('The proposal contains unsafe or conflicting destinations.', 502); }
-    return { key: project.key, name: entry.name.trim(), category: typeof entry.category === 'string' ? entry.category.split('/').map((part) => part.trim()).join('/') : null, paths };
+    return { key: project.key, name: typeof title === 'string' ? project.name : entry.name.trim(),
+      ...(typeof title === 'string' ? { englishTitle: title.trim() } : {}),
+      category: typeof entry.category === 'string' ? entry.category.split('/').map((part) => part.trim()).join('/') : null, paths };
   });
 }
 

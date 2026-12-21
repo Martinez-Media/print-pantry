@@ -239,6 +239,7 @@ export const projects = pgTable('projects', {
   storageKind: text('storage_kind', { enum: ['legacy', 'managed'] }).notNull().default('legacy'),
   relativePath: text('relative_path').notNull(),
   name: text('name').notNull(),
+  englishTitle: varchar('english_title', { length: 256 }),
   description: text('description'),
   tags: text('tags').array().notNull().default([]),
   designer: text('designer'),

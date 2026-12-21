@@ -1,4 +1,5 @@
 import { isProjectId, projectIdPattern } from '@print-pantry/contracts';
+import { displayNameSql, englishTitleSchema } from './display-language.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { FileHandle } from 'node:fs/promises';
 import type { createPool } from '@print-pantry/db';
@@ -37,6 +38,7 @@ export type CatalogOptions = {
 };
 
 type ProjectRow = {
+  original_name: string; english_title: string | null;
   storage_kind: 'legacy' | 'managed';
   id: string; name: string; relative_path: string; category_path: string | null;
   description: string | null; tags: string[]; designer: string | null; source_url: string | null;
@@ -80,7 +82,7 @@ function safeSource(source: string | null): string | null {
 function summary(row: ProjectRow, mount?: string) {
   const segments = row.category_path?.split('/') ?? [];
   return {
-    id: row.id, name: row.name, storageKind: row.storage_kind, category: segments[0] ?? null,
+    id: row.id, name: row.name, originalName: row.original_name, englishTitle: row.english_title, storageKind: row.storage_kind, category: segments[0] ?? null,
     subcategory: segments.slice(1).join('/') || null,
     description: row.description, tags: row.tags, available: !row.missing_at,
     assetCount: Number(row.asset_count), clientPath: clientPath(mount, row.relative_path),
@@ -113,7 +115,7 @@ async function scanStatus(pool: Pool, indexer: Indexer) {
 async function projectById(pool: Pool, id: string, storageKind = 'managed'): Promise<ProjectRow | undefined> {
   if (!isProjectId(id)) return undefined;
   const result = await pool.query<ProjectRow>(
-    `SELECT p.id, p.name, p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description,
+    `SELECT p.id, ${displayNameSql()} AS name, p.name AS original_name, p.english_title, p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description,
        p.tags, p.designer, p.source_url, p.license, p.notes, p.missing_at,
        (p.storage_kind = 'legacy' AND EXISTS
          (SELECT 1 FROM project_boundary_overrides o WHERE o.relative_path = p.relative_path)) AS is_boundary,
@@ -253,6 +255,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         to_tsvector('simple', ${searchableProject}${user.role === 'operator' ? " || ' ' || coalesce(p.notes,'')" : ''})
           @@ plainto_tsquery('simple', $1)
         OR ${searchableCategory} @@ plainto_tsquery('simple', $1)
+        OR to_tsvector('simple', coalesce(p.english_title,'')) @@ plainto_tsquery('simple', $1)
         OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id = p.id AND
           to_tsvector('simple', coalesce(a.name,'')${user.canAccessSourceFiles ? " || ' ' || coalesce(a.project_relative_path,'')" : ''})
           @@ plainto_tsquery('simple', $1)))
@@ -265,7 +268,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         values,
       );
       const rows = await pool.query<ProjectRow>(
-        `SELECT p.id, p.name, p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description,
+        `SELECT p.id, ${displayNameSql()} AS name, p.name AS original_name, p.english_title, p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description,
            p.tags, p.designer, p.source_url, p.license, p.notes, p.missing_at,
            (SELECT count(*)::int FROM assets a WHERE a.project_id = p.id AND a.missing_at IS NULL) AS asset_count,
            coalesce(
@@ -276,7 +279,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
                  a.sort_order LIMIT 1)
            ) AS preview_asset_id
          FROM projects p LEFT JOIN categories c ON c.id = p.category_id
-         WHERE ${where} ORDER BY lower(p.name), p.id LIMIT $4 OFFSET $5`,
+         WHERE ${where} ORDER BY lower(${displayNameSql()}), p.id LIMIT $4 OFFSET $5`,
         [...values, pageSize, (page - 1) * pageSize],
       );
       const categories = await pool.query<{ category: string }>(
@@ -316,6 +319,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
 
   server.patch<{ Params: { id: string }; Body: {
     description?: string | null; tags?: string[]; designer?: string | null;
+    englishTitle?: string | null;
     sourceUrl?: string | null; license?: string | null; notes?: string | null;
   } }>('/catalog/projects/:id', {
     preHandler: auth.operatorOnly,
@@ -325,6 +329,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         type: 'object', additionalProperties: false, minProperties: 1,
         properties: {
           description: { type: ['string', 'null'], maxLength: 10000 },
+          englishTitle: englishTitleSchema,
           tags: { type: 'array', maxItems: 30, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 64 } },
           designer: { type: ['string', 'null'], maxLength: 256 },
           sourceUrl: { type: ['string', 'null'], maxLength: 2048 },
@@ -336,9 +341,10 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   }, async (request, reply) => {
     const fields: Record<string, string> = {
       description: 'description', tags: 'tags', designer: 'designer', sourceUrl: 'source_url',
-      license: 'license', notes: 'notes',
+      license: 'license', notes: 'notes', englishTitle: 'english_title',
     };
     const input = request.body;
+    if (input.englishTitle !== undefined) input.englishTitle = input.englishTitle?.trim() || null;
     if (!isProjectId(request.params.id)) return reply.code(400).send({ error: 'Invalid project ID' });
     if (input.sourceUrl && !safeSource(input.sourceUrl)) {
       return reply.code(400).send({ error: 'Source URL must use http or https' });

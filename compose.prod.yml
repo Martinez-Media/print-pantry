@@ -32,6 +32,7 @@ services:
       LEGACY_LIBRARY_ROOT: ${LEGACY_LIBRARY_HOST_PATH:+/mnt/legacy-library}
       IMPORT_STORAGE_ROOT: /var/lib/print-pantry/imports
       MANAGED_LIBRARY_ROOT: /var/lib/print-pantry/managed
+      DISPLAY_LANGUAGE: ${DISPLAY_LANGUAGE-en}
       AI_SETTINGS_KEY_FILE: ${AI_SETTINGS_KEY_FILE:+/run/secrets/ai_settings_key}
       MANAGED_CLIENT_MOUNT_PREFIX: ${MANAGED_CLIENT_MOUNT_PREFIX:-}
       LEGACY_LIBRARY_IGNORED_DIRS: ${LEGACY_LIBRARY_IGNORED_DIRS:-}

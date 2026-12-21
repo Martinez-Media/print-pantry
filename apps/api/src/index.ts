@@ -9,7 +9,9 @@ import { validateStorage } from './import-storage.js';
 import { createLibraryAdoptionRunner } from './library-adoption.js';
 import { createLegacyImportRunner } from './library-import.js';
 import { loadAiEncryptionKey } from './ai-secrets.js';
+import { displayNameSql } from './display-language.js';
 
+displayNameSql();
 const pool = createPool(process.env.DATABASE_URL ?? '');
 if (process.env.LIBRARY_ROOT) throw new Error('LIBRARY_ROOT was renamed to LEGACY_LIBRARY_ROOT and is migration-only; update the container configuration');
 const root = process.env.LEGACY_LIBRARY_ROOT || undefined;
