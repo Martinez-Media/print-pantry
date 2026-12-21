@@ -21,7 +21,7 @@ import { organizationImages, organizationInstructions, organizationSchema, valid
 import { interactivePreviewTriangles, readStlTriangles } from './mesh-preview.js';
 import { createPreviewLimiter, PreviewBusyError } from './preview-limit.js';
 import { inspectLegacyEvidence } from './library-import-evidence.js';
-import { checkRetainedSource, prepareManaged, putVerifiedFile, reconcilePublication, refreshReservation, reservation, switchCatalog, verifyOriginals, verifyPublicationTarget, verifyRollback, type PublicationItem } from './library-publication.js';
+import { checkRetainedSource, prepareManaged, putVerifiedFile, reconcilePublication, refreshReservation, reservation, switchCatalog, syncDirectoryChain, verifyOriginals, verifyPublicationTarget, verifyRollback, type PublicationItem } from './library-publication.js';
 
 export type LegacyImportFile = {
   path: string; size: number; mtime: number; device: string; inode: string;
@@ -225,7 +225,15 @@ type Snapshot = {
   indexedMetadata?: string[];
 };
 type SessionRow = { snapshot: Snapshot; state: LegacyImportSession['state']; revision: number; created_at: Date; updated_at: Date };
-const failureMessage = (error: unknown) => error instanceof IntakeError ? error.message : 'Files could not be prepared. Check storage access and retry; the original library is unchanged.';
+function storageFailure(error: unknown) {
+  if (error instanceof IntakeError) return error.message;
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  if (code === 'ENOSPC' || code === 'EDQUOT') return 'Storage is full or over quota. Free space on the approved mount before retrying.';
+  if (code === 'EROFS' || code === 'EACCES' || code === 'EPERM') return 'Storage access was denied. Check mount mode and service permissions before retrying.';
+  if (code === 'EIO' || code === 'ESTALE' || code === 'ENODEV' || code === 'ENOTCONN') return 'Storage is unavailable. Restore the approved mounts before retrying.';
+}
+const failureMessage = (error: unknown) => storageFailure(error) ??
+  'Files could not be prepared. Check storage access and retry; the original library is unchanged.';
 const uuidPattern = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 
 async function storageIdentities(paths: string[]) {
@@ -264,24 +272,37 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
     if (roots.sourceRoot !== snapshot.sourceRoot || roots.intakeRoot !== snapshot.intakeRoot || roots.managedRoot !== snapshot.managedRoot) {
       throw new IntakeError('Storage configuration changed. Restore the original folders or start a new import.', 409);
     }
-    await validateStorage({ intakeRoot: roots.intakeRoot, managedRoot: roots.managedRoot }, roots.sourceRoot);
-    const identities = await storageIdentities([roots.sourceRoot, roots.intakeRoot, roots.managedRoot]);
+    const identities = await storageIdentities([roots.sourceRoot, roots.intakeRoot, roots.managedRoot]).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && ['ENOENT', 'ENOTDIR', 'EIO', 'ESTALE', 'ENODEV', 'ENOTCONN'].includes(String(error.code))) {
+        throw new IntakeError('Storage is unavailable. Restore the approved mounts before retrying.', 503);
+      }
+      throw error;
+    });
     if (JSON.stringify(identities) !== JSON.stringify(snapshot.identities)) throw new IntakeError('A storage mount was replaced. Restore it or start a new import.', 409);
   }
-  async function operation<T>(id: string, revision: number | undefined, work: (client: PoolClient, snapshot: Snapshot) => Promise<T>) {
+  async function withSessionLock<T>(id: string, work: (client: PoolClient, snapshot: Snapshot) => Promise<T>) {
     const client = await pool.connect();
     let locked = false;
     try {
       locked = (await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(hashtextextended($1,78221)) AS locked', [id])).rows[0].locked;
       if (!locked) throw new IntakeError('This import is busy. Try again shortly.', 409);
-      const snapshot = await read(client, id);
+      return await work(client, await read(client, id));
+    } finally {
+      let unlocked = !locked;
+      try {
+        if (locked) await client.query('SELECT pg_advisory_unlock(hashtextextended($1,78221))', [id]);
+        unlocked = true;
+      } finally {
+        client.release(!unlocked);
+      }
+    }
+  }
+  async function operation<T>(id: string, revision: number | undefined, work: (client: PoolClient, snapshot: Snapshot) => Promise<T>) {
+    return withSessionLock(id, async (client, snapshot) => {
       if (revision !== undefined && snapshot.session.revision !== revision) throw new IntakeError('This import changed. Refresh before continuing.', 409);
       await checkStorage(snapshot);
-      return await work(client, snapshot);
-    } finally {
-      if (locked) await client.query('SELECT pg_advisory_unlock(hashtextextended($1,78221))', [id]);
-      client.release();
-    }
+      return work(client, snapshot);
+    });
   }
   async function freshProject(snapshot: Snapshot, project: LegacyImportProject) {
     const current = await discoverLegacyLibrary(snapshot.sourceRoot, options.ignoredDirectories, project.sourcePath, new Set(snapshot.indexedMetadata));
@@ -325,6 +346,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         : await verifyRollback(snapshot, session.id, project, item, preserve);
       if (publish) await verifyOriginals(snapshot, project, item);
       await freshProject(snapshot, project);
+      await checkStorage(snapshot);
       await client.query('BEGIN');
       try {
         await switchCatalog(client, project, item, publish, stats);
@@ -584,18 +606,28 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         ORDER BY updated_at,id LIMIT 1`)).rows[0];
       if (!next) return;
       try {
-        await operation(next.id, undefined, async (client, snapshot) => {
+        await withSessionLock(next.id, async (client, snapshot) => {
           const publication = snapshot.session.publication?.state;
           if (publication === 'publishing' || publication === 'rolling_back') {
-            try { await publicationStep(client, snapshot); }
+            try {
+              await checkStorage(snapshot);
+              await publicationStep(client, snapshot);
+            }
             catch (error) {
               if (error instanceof IntakeError && error.message.startsWith('The catalog is busy.')) return;
-              throw error;
+              // Re-read the committed snapshot: the failed transaction may have modified its in-memory copy.
+              const current = await read(client, next.id);
+              if (current.session.publication?.state !== publication) throw error;
+              current.session.publication.state = publication === 'publishing' ? 'publication_failed' : 'rollback_failed';
+              current.session.publication.error = storageFailure(error) ??
+                'Could not verify or switch catalog locations. Check storage and retry. No original files were removed.';
+              await save(client, current);
             }
             return;
           }
           if (snapshot.session.state !== 'organizing') return;
           try {
+            await checkStorage(snapshot);
             const project = snapshot.session.projects.find((item) => item.status !== 'organized');
             if (!project) { snapshot.session.state = 'organized'; await save(client, snapshot); return; }
             await freshProject(snapshot, project);
@@ -622,28 +654,28 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
               finally { await original.handle.close(); }
             }
             if (snapshot.session.layout === 'preserve') {
-              for (const directory of project.directories) await safeDirectory(snapshot.intakeRoot, `${base}/organized/${project.key}/${directory}`);
+              for (const directory of project.directories) {
+                const path = `${base}/organized/${project.key}/${directory}`;
+                await safeDirectory(snapshot.intakeRoot, path);
+                await syncDirectoryChain(snapshot.intakeRoot, path);
+              }
             }
             await freshProject(snapshot, project);
+            await checkStorage(snapshot);
             project.status = 'organized';
             if (snapshot.session.projects.every((item) => item.status === 'organized')) snapshot.session.state = 'organized';
             await save(client, snapshot);
           } catch (error) {
-            snapshot.session.state = 'failed';
-            snapshot.session.lastError = failureMessage(error);
-            await save(client, snapshot);
+            const current = await read(client, next.id);
+            if (current.session.state !== 'organizing') throw error;
+            current.session.state = 'failed';
+            current.session.lastError = failureMessage(error);
+            await save(client, current);
           }
         });
       } catch (error) {
         if (error instanceof IntakeError && error.message === 'This import is busy. Try again shortly.') return;
-        await pool.query(`UPDATE legacy_import_sessions SET state='failed',revision=revision+1,
-          snapshot=jsonb_set(snapshot,'{session,lastError}',to_jsonb($2::text)),updated_at=now() WHERE id=$1 AND state='organizing'`, [next.id, failureMessage(error)]);
-        await pool.query(`UPDATE legacy_import_sessions SET revision=revision+1,
-          snapshot=jsonb_set(jsonb_set(snapshot,'{session,publication,error}',to_jsonb($2::text)),
-            '{session,publication,state}',to_jsonb(CASE WHEN snapshot #>> '{session,publication,state}'='publishing'
-              THEN 'publication_failed'::text ELSE 'rollback_failed'::text END)), updated_at=now()
-          WHERE id=$1 AND snapshot #>> '{session,publication,state}' IN ('publishing','rolling_back')`,
-        [next.id, error instanceof IntakeError ? error.message : 'Could not verify or switch catalog locations. Check storage and retry. No original files were removed.']);
+        throw error;
       }
     },
   };

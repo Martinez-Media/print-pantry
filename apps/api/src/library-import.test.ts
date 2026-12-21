@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import * as fs from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +12,9 @@ import { buildServer } from './server.js';
 import { hashPassword } from './auth.js';
 import { createAiSettingsService } from './ai-settings.js';
 import { validateOrganization } from './ai-organization.js';
+import { openManagedFile } from './files.js';
+
+vi.mock(import('node:fs/promises'), { spy: true });
 
 const roots: string[] = [];
 async function fixture(files: Record<string, string>) {
@@ -263,6 +267,9 @@ describe('saved operator library imports', () => {
     const session = await command(await create(), 'selection', { roots: ['Home/Holder'], layout: 'standardize' });
     return command(session, 'plan');
   }
+  function restart() {
+    return createLegacyImportService(pool, { root: source, importStorage: { intakeRoot: intake, managedRoot: managed } });
+  }
 
   it('protects linked CAD dependencies from manual and AI changes', async () => {
     await writeFile(join(source, 'Home/Holder/Assembly.CATProduct'), 'files/Shaft.CATPart');
@@ -488,6 +495,50 @@ describe('saved operator library imports', () => {
     expect((await service.get(session.id)).state).toBe('organized');
   });
 
+  it('resumes prepare after ENOSPC leaves a durable partial organized copy', async () => {
+    const queued = await command(await plan(), 'organize');
+    const project = queued.projects[0];
+    const directory = join(intake, 'legacy-imports', queued.id, 'organized', project.key);
+    const { link } = await vi.importActual<typeof fs>('node:fs/promises');
+    const fault = vi.spyOn(fs, 'link').mockImplementation(async (from, to) => {
+      if (to === join(directory, project.files[1].path)) throw Object.assign(new Error('synthetic disk full'), { code: 'ENOSPC' });
+      return link(from, to);
+    });
+    try { await service.tick(); } finally { fault.mockRestore(); }
+    const resumed = restart();
+    const failed = await resumed.get(queued.id);
+    expect(failed).toMatchObject({ state: 'failed', lastError: expect.stringContaining('full or over quota') });
+    const first = join(directory, project.files[0].path);
+    const { ino } = await fs.stat(first);
+    await expect(fs.stat(join(directory, project.files[1].path))).rejects.toMatchObject({ code: 'ENOENT' });
+    await resumed.organize(failed.id, failed.revision);
+    await resumed.tick();
+    expect((await resumed.get(failed.id)).state).toBe('organized');
+    expect((await fs.stat(first)).ino).toBe(ino);
+    expect(await readFile(join(directory, project.files[1].path), 'utf8'))
+      .toBe(await readFile(join(source, project.sourcePath, project.files[1].originalPath), 'utf8'));
+  });
+
+  it('does not recreate a disconnected root and rejects a replacement at the same path', async () => {
+    const queued = await command(await plan(), 'organize');
+    const holder = await fixture({});
+    const approved = join(holder, 'approved');
+    await rename(intake, approved);
+    await restart().tick();
+    const failed = await service.get(queued.id);
+    expect(failed).toMatchObject({ state: 'failed', lastError: expect.stringContaining('Restore the approved mounts') });
+    await expect(fs.lstat(intake)).rejects.toMatchObject({ code: 'ENOENT' });
+    await mkdir(intake);
+    await expect(restart().organize(failed.id, failed.revision)).rejects.toThrow('mount was replaced');
+    expect(await readdir(intake)).toEqual([]);
+    await fs.rmdir(intake);
+    await rename(approved, intake);
+    const resumed = restart();
+    await resumed.organize(failed.id, failed.revision);
+    await resumed.tick();
+    expect((await resumed.get(failed.id)).state).toBe('organized');
+  });
+
   it('publishes indexed and unindexed folders with true paths, verifies after a rescan, and rolls both back', async () => {
     const suffix = randomUUID().slice(0, 8);
     await rm(join(source, 'Home/Holder'), { recursive: true });
@@ -622,11 +673,51 @@ describe('saved operator library imports', () => {
       expect(session.publication?.state).toBe('publication_failed');
       expect(await readFile(join(destination, 'project.json'), 'utf8')).toContain(reserved.projectId);
       await writeFile(staged, 'retry model');
+      const { link } = await vi.importActual<typeof fs>('node:fs/promises');
+      const readOnly = vi.spyOn(fs, 'link').mockImplementation(async (from, to) => {
+        if (to === file) throw Object.assign(new Error('synthetic read-only mount'), { code: 'EROFS' });
+        return link(from, to);
+      });
       await command(session, 'publish');
-      await service.tick();
-      session = await service.get(session.id);
+      try { await service.tick(); } finally { readOnly.mockRestore(); }
+      const resumed = restart();
+      session = await resumed.get(session.id);
+      expect(session.publication).toMatchObject({ state: 'publication_failed', projects: [], error: expect.stringContaining('mount mode') });
+      expect((await pool.query('SELECT id FROM projects WHERE id=$1', [reserved.projectId])).rows).toEqual([]);
+      await resumed.publish(session.id, session.revision);
+      await resumed.tick();
+      session = await resumed.get(session.id);
       expect(session.publication).toMatchObject({ state: 'published', projects: [{ projectId: reserved.projectId }] });
       expect(await readFile(file, 'utf8')).toBe('retry model');
+
+      const backup = await fixture({});
+      const replacement = await fixture({});
+      await cp(managed, backup, { recursive: true, preserveTimestamps: true });
+      await cp(backup, replacement, { recursive: true, preserveTimestamps: true });
+      const asset = (await pool.query<Parameters<typeof openManagedFile>[1]>(
+        'SELECT relative_path,size_bytes,mtime_ms,content_hash FROM assets WHERE project_id=$1', [reserved.projectId])).rows[0];
+      const restored = await openManagedFile(replacement, asset);
+      try { expect(await restored.readFile('utf8')).toBe('retry model'); } finally { await restored.close(); }
+      const restoredPath = join(replacement, asset.relative_path);
+      const restoredMtime = (await fs.stat(restoredPath)).mtime;
+      await writeFile(restoredPath, 'wrong model');
+      await fs.utimes(restoredPath, restoredMtime, restoredMtime);
+      await expect(openManagedFile(replacement, asset)).rejects.toThrow('content changed');
+      await cp(backup, replacement, { recursive: true, preserveTimestamps: true });
+      const replaced = createLegacyImportService(pool, { root: source, importStorage: { intakeRoot: intake, managedRoot: replacement } });
+      await expect(replaced.rollback(session.id, session.revision)).rejects.toThrow('configuration changed');
+      const savedManaged = join(backup, 'approved-mount');
+      await rename(managed, savedManaged);
+      await rename(replacement, managed);
+      try {
+        await expect(restart().rollback(session.id, session.revision)).rejects.toThrow('mount was replaced');
+        await expect(restart().reconciliation(session.id)).rejects.toThrow('mount was replaced');
+      } finally {
+        await rename(managed, replacement);
+        await rename(savedManaged, managed);
+      }
+      expect(await resumed.get(session.id)).toEqual(session);
+
       await writeFile(originalPath, 'original changed');
       await command(session, 'rollback');
       await service.tick();

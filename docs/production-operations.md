@@ -396,6 +396,33 @@ for run recovery, partial-result exit codes, password handling, and storage
 configuration. Legacy scans are deferred during active/reviewable bulk runs;
 cancel abandoned runs rather than leaving them awaiting approval indefinitely.
 
+For an interrupted legacy import prepare or publication, keep the journal,
+originals, intake copies, and managed destination together. Free space or
+quota on the approved volume if it is full. For a disconnected or read-only
+volume, stop the writers and fix the mount or service permissions before
+retrying; legacy storage should remain read-only. Check the mounts from
+inside the service environment before restarting. Refresh progress, then
+retry the failed step from its latest revision. Do not remove a partial
+destination or edit its `project.json` to make the retry succeed.
+
+If a mount was replaced, the saved journal must not resume on the replacement,
+even at the same path and with identical bytes. To resume, reconnect the
+original storage at the approved identity. If it is lost, preserve the
+journal and backups for incident review; do not edit the recorded root
+identities or try to republish in the production catalog as a workaround.
+Rehearse with the matching database backup and independently restored managed
+tree on an isolated instance. Preserve relative paths, file modification
+times, and `project.json` manifests. Keep the tree read-only for verification
+and leave the workers stopped; compare paths, sizes and SHA-256 digests with
+the trusted backup inventory or restored catalog, **not** solely with the
+manifest on the replacement. For an optional end-to-end download check,
+start the API only against a disposable restored database with no pending
+worker jobs and read-only library mounts. Managed downloads verify the
+catalog's size, modification time and SHA-256 before serving bytes. This
+check is not a journal rebind, full-tree verification, or approval to resume
+production writes. If the restored catalog or bytes disagree, keep the
+replacement isolated and investigate which backup set is complete.
+
 Refuse a restore target unless it is positively identified as the disposable
 verification instance. Do not automate broad deletes, volume removal, or a
 restore that cannot demonstrate that isolation.
