@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { createPool } from '@print-pantry/db';
 import { hashPassword } from './auth.js';
 
 async function promptPassword(): Promise<string> {
   if (!process.stdin.isTTY || !process.stdin.setRawMode) {
-    throw new Error('Account provisioning requires an interactive terminal; passwords are never accepted as command arguments');
+    throw new Error('Password entry requires an interactive terminal; passwords are never accepted as command arguments');
   }
   process.stdout.write('New password (minimum 12 characters): ');
   process.stdin.setRawMode(true);
@@ -34,33 +35,96 @@ async function promptPassword(): Promise<string> {
   }
 }
 
-const [usernameInput, role] = process.argv.slice(2);
-const username = usernameInput?.toLowerCase();
-if (!username || !/^[a-z][a-z0-9._-]{2,31}$/.test(username) ||
-    (role !== 'operator' && role !== 'requester')) {
-  throw new Error('Usage: npm run account:create -w @print-pantry/api -- <username> <operator|requester>');
+type AccountCommand = { action: 'create'; username: string; role: 'operator' | 'requester'; trusted: boolean }
+  | { action: 'disable' | 'enable' | 'reset-password' | 'revoke-sessions'; username: string };
+
+export function parseAccountCommand(args: string[]): AccountCommand {
+  const valid = (name?: string) => !!name && /^[a-z][a-z0-9._-]{2,31}$/i.test(name);
+  const [first, second] = args;
+  if (args.length === 2 && valid(second) &&
+      (first === 'disable' || first === 'enable' || first === 'reset-password' || first === 'revoke-sessions')) {
+    return { action: first, username: second.toLowerCase() };
+  }
+  const createArgs = first === 'create' && args.length >= 3 ? args.slice(1) : args;
+  const [username, role, flag] = createArgs;
+  if (valid(username) && (role === 'operator' || role === 'requester') &&
+      (createArgs.length === 2 || (createArgs.length === 3 && role === 'requester' && flag === '--trusted'))) {
+    return { action: 'create', username: username.toLowerCase(), role, trusted: flag === '--trusted' };
+  }
+  throw new Error('Usage: provision.js [create] <username> <operator|requester> [--trusted (requester only)]\n' +
+    '   or: provision.js <disable|enable|reset-password|revoke-sessions> <username>');
 }
-const pool = createPool(process.env.DATABASE_URL ?? '');
-try {
-  const passwordHash = await hashPassword(await promptPassword());
+
+export async function changeAccount(
+  pool: ReturnType<typeof createPool>, command: AccountCommand, readPassword = promptPassword,
+): Promise<string> {
+  const { action, username } = command;
+  const passwordHash = action === 'create' || action === 'reset-password' ? await hashPassword(await readPassword()) : null;
   const connection = await pool.connect();
   try {
     await connection.query('BEGIN');
     await connection.query("SELECT pg_advisory_xact_lock(hashtext('print_pantry_account_provision'))");
-    const existing = await connection.query('SELECT id FROM users LIMIT 1');
-    if (!existing.rows.length && role !== 'operator') throw new Error('The first account must be an operator');
-    await connection.query(
-      'INSERT INTO users (id, username, password_hash, role) VALUES ($1, $2, $3, $4)',
-      [randomUUID(), username, passwordHash, role],
+    if (action === 'create') {
+      if (command.role === 'requester' && !(await connection.query(
+        "SELECT 1 FROM users WHERE role = 'operator' AND disabled_at IS NULL LIMIT 1",
+      )).rows.length) {
+        throw new Error('Create or recover an active operator before creating a requester');
+      }
+      await connection.query(
+        'INSERT INTO users (id, username, password_hash, role, can_access_source_files) VALUES ($1, $2, $3, $4, $5)',
+        [randomUUID(), username, passwordHash, command.role, command.trusted],
+      );
+      await connection.query('COMMIT');
+      return `Created ${command.role} account ${username}.`;
+    }
+    const { rows: [account] } = await connection.query<{ id: string; role: string; disabled_at: Date | null }>(
+      'SELECT id, role, disabled_at FROM users WHERE username = $1 FOR UPDATE', [username],
     );
+    if (!account) throw new Error(`Account ${username} not found`);
+    if (action === 'disable' && account.role === 'operator' && !account.disabled_at &&
+        !(await connection.query(
+          "SELECT 1 FROM users WHERE role = 'operator' AND disabled_at IS NULL AND id <> $1 LIMIT 1", [account.id],
+        )).rows.length) {
+      throw new Error('Cannot disable the last active operator; create or recover another operator first');
+    }
+    if (action === 'disable') {
+      await connection.query(
+        'UPDATE users SET disabled_at = coalesce(disabled_at, now()), session_epoch = session_epoch + 1 WHERE id = $1',
+        [account.id],
+      );
+    } else if (action === 'enable') {
+      await connection.query(
+        'UPDATE users SET disabled_at = NULL, session_epoch = session_epoch + 1 WHERE id = $1', [account.id],
+      );
+    } else if (action === 'reset-password') {
+      await connection.query(
+        'UPDATE users SET password_hash = $2, session_epoch = session_epoch + 1 WHERE id = $1', [account.id, passwordHash],
+      );
+    } else {
+      await connection.query('UPDATE users SET session_epoch = session_epoch + 1 WHERE id = $1', [account.id]);
+    }
+    await connection.query('DELETE FROM sessions WHERE user_id = $1', [account.id]);
     await connection.query('COMMIT');
+    return `Completed ${action} for ${username}; existing sessions revoked.`;
   } catch (error) {
     await connection.query('ROLLBACK');
     throw error;
   } finally {
     connection.release();
   }
-  process.stdout.write(`Created ${role} account ${username}.\n`);
-} finally {
-  await pool.end();
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    const command = parseAccountCommand(process.argv.slice(2));
+    const pool = createPool(process.env.DATABASE_URL ?? '');
+    try {
+      process.stdout.write(`${await changeAccount(pool, command)}\n`);
+    } finally {
+      await pool.end();
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : 'Account operation failed');
+    process.exitCode = 1;
+  }
 }

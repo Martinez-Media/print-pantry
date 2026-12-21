@@ -54,7 +54,7 @@ beforeAll(async () => {
   disabled = buildServer(pool, options);
   const hash = await hashPassword('synthetic manual import password');
   for (const user of users) {
-    await pool.query('INSERT INTO users (id,username,password_hash,role) VALUES ($1,$2,$3,$4)',
+    await pool.query('INSERT INTO users (id,username,password_hash,role,can_access_source_files) VALUES ($1,$2,$3,$4,true)',
       [user.id, user.name, hash, user.role]);
   }
   cookies = [];

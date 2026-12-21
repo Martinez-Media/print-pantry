@@ -10,8 +10,8 @@ const loginWindowMs = 5 * 60 * 1000;
 const dummyPasswordHash = 'scrypt$9ca703e5f83d84dbb8f03d85ed2a9967$c420a9cda08680492fe28590083c99620db4dd437dbffae543da4ac6e4eeaddd';
 
 type Pool = ReturnType<typeof createPool>;
-export type User = { id: string; username: string; role: 'operator' | 'requester' };
-type Account = User & { password_hash: string };
+export type User = { id: string; username: string; role: 'operator' | 'requester'; canAccessSourceFiles: boolean };
+type Account = User & { password_hash: string; session_epoch: number };
 
 function tokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -58,9 +58,10 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
       return;
     }
     const result = await pool.query<User>(
-      `SELECT u.id, u.username, u.role FROM sessions s
+      `SELECT u.id, u.username, u.role,
+         (u.role = 'operator' OR u.can_access_source_files) AS "canAccessSourceFiles" FROM sessions s
        JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = $1 AND s.expires_at > now()`,
+       WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`,
       [tokenHash(token)],
     );
     const user = result.rows[0];
@@ -69,6 +70,7 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
       return;
     }
     loggedIn.set(request, user);
+    reply.header('Cache-Control', 'private, no-store');
   }
 
   function currentUser(request: FastifyRequest): User {
@@ -81,6 +83,13 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
     await authenticate(request, reply);
     if (!reply.sent && currentUser(request).role !== 'operator') {
       await reply.code(403).send({ error: 'Operator access required' });
+    }
+  }
+
+  async function sourceFilesOnly(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+    await authenticate(request, reply);
+    if (!reply.sent && !currentUser(request).canAccessSourceFiles) {
+      await reply.code(403).send({ error: 'Trusted source file access required' });
     }
   }
 
@@ -107,22 +116,29 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
     });
     const username = request.body.username.trim().toLowerCase();
     const result = await pool.query<Account>(
-      'SELECT id, username, role, password_hash FROM users WHERE username = $1', [username],
+      `SELECT id, username, role, password_hash, session_epoch,
+         (role = 'operator' OR can_access_source_files) AS "canAccessSourceFiles"
+       FROM users WHERE username = $1 AND disabled_at IS NULL`, [username],
     );
     const account = result.rows[0];
     const valid = await verifyPassword(request.body.password, account?.password_hash ?? dummyPasswordHash);
     if (!account || !valid) {
       return reply.code(401).send({ error: 'Invalid username or password' });
     }
-    loginAttempts.delete(address);
-
     const token = randomBytes(32).toString('base64url');
-    await pool.query(
-      'INSERT INTO sessions (id, token_hash, user_id, expires_at) VALUES ($1, $2, $3, $4)',
-      [randomUUID(), tokenHash(token), account.id, new Date(Date.now() + sessionLifetimeMs)],
+    // Serialize issuance against CLI revocation without holding a row lock during scrypt.
+    const session = await pool.query(
+      `INSERT INTO sessions (id, token_hash, user_id, expires_at)
+       SELECT $1, $2, id, $3 FROM users
+       WHERE id = $4 AND session_epoch = $5 AND disabled_at IS NULL FOR UPDATE`,
+      [randomUUID(), tokenHash(token), new Date(Date.now() + sessionLifetimeMs), account.id, account.session_epoch],
     );
-    reply.header('Set-Cookie', sessionCookie(token, secureCookie));
-    return { user: { id: account.id, username: account.username, role: account.role } };
+    if (session.rowCount !== 1) return reply.code(401).send({ error: 'Invalid username or password' });
+    loginAttempts.delete(address);
+    reply.header('Cache-Control', 'private, no-store').header('Set-Cookie', sessionCookie(token, secureCookie));
+    return { user: {
+      id: account.id, username: account.username, role: account.role, canAccessSourceFiles: account.canAccessSourceFiles,
+    } };
   });
 
   server.get('/auth/me', { preHandler: authenticate }, async (request) => ({ user: currentUser(request) }));
@@ -133,5 +149,5 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
     return reply.code(204).send();
   });
 
-  return { authenticate, operatorOnly, currentUser };
+  return { authenticate, operatorOnly, sourceFilesOnly, currentUser };
 }

@@ -274,14 +274,14 @@ export interface CatalogFile {
   id: string;
   versionId: string | null;
   name: string;
-  relativePath: string;
+  relativePath: string | null;
   variant: string | null;
   fileType: 'mesh' | 'source' | 'image' | 'document' | 'print' | 'other';
   extension: string;
   size: number;
   available: boolean;
   clientPath: string | null;
-  downloadUrl: string;
+  downloadUrl: string | null;
   previewUrl: string | null;
   geometryUrl?: string | null;
 }

@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { FileHandle } from 'node:fs/promises';
 import type { createPool } from '@print-pantry/db';
 import { Invalid3mfError } from '@print-pantry/indexer';
+import sharp from 'sharp';
 import { clientPath, InvalidLibraryPathError, LibraryUnavailableError, ManagedFileChangedError,
   openLibraryFile, openManagedFile, validateRelativePath } from './files.js';
 import {
@@ -62,10 +63,9 @@ const previewable = `a.current_version_id IS NOT NULL AND
   NOT EXISTS (SELECT 1 FROM asset_versions v WHERE v.id = a.current_version_id AND v.validation_error IS NOT NULL)
   AND ((a.kind = 'image' AND lower(a.extension) IN ('.png','.jpg','.jpeg','.gif','.webp'))
   OR (a.kind = 'mesh' AND lower(a.extension) IN ('.stl','.3mf')))`;
-const searchableProject = `to_tsvector('simple', coalesce(p.name,'') || ' ' || coalesce(p.description,'') ||
+const searchableProject = `coalesce(p.name,'') || ' ' || coalesce(p.description,'') ||
   ' ' || coalesce(print_pantry_tags_text(p.tags),'') || ' ' || coalesce(p.designer,'') ||
-  ' ' || coalesce(p.source_url,'') || ' ' || coalesce(p.license,'') || ' ' ||
-  coalesce(p.notes,''))`;
+  ' ' || coalesce(p.source_url,'') || ' ' || coalesce(p.license,'')`;
 const searchableCategory = `to_tsvector('simple', coalesce(c.name,'') || ' ' || coalesce(c.relative_path,''))`;
 
 function safeSource(source: string | null): string | null {
@@ -143,22 +143,25 @@ async function assetById(pool: Pool, id: string): Promise<AssetRow | undefined> 
   return result.rows[0];
 }
 
-function assetResponse(row: AssetRow, mount?: string) {
+function assetResponse(row: AssetRow, sourceAccess: boolean, mount?: string) {
   const folders = row.project_relative_path.split('/').slice(0, -1);
   const variantFolders = folders.filter((folder) =>
     !['files', 'stl', '3mf', 'obj', 'models', 'docs', 'exports', 'images', 'source', 'sources'].includes(folder.toLowerCase()));
   return {
     id: row.id, versionId: row.current_version_id, name: row.name,
-    relativePath: row.project_relative_path, variant: variantFolders.join('/') || null,
+    relativePath: sourceAccess ? row.project_relative_path : null,
+    variant: sourceAccess ? variantFolders.join('/') || null : null,
     fileType: row.kind, extension: row.extension, size: Number(row.size_bytes),
     available: !row.missing_at && !!row.current_version_id,
-    clientPath: clientPath(mount, row.relative_path),
-    downloadUrl: `/api/catalog/assets/${row.id}/download${row.current_version_id ? `?versionId=${row.current_version_id}` : ''}`,
+    clientPath: sourceAccess ? clientPath(mount, row.relative_path) : null,
+    downloadUrl: sourceAccess
+      ? `/api/catalog/assets/${row.id}/download${row.current_version_id ? `?versionId=${row.current_version_id}` : ''}`
+      : null,
     previewUrl: !row.missing_at && !row.validation_error && !!row.current_version_id && ((row.kind === 'image' &&
       ['.png', '.jpg', '.jpeg', '.gif', '.webp'].includes(row.extension.toLowerCase())) ||
       (row.kind === 'mesh' && ['.stl', '.3mf'].includes(row.extension.toLowerCase()))) ?
       `/api/catalog/assets/${row.id}/preview?renderer=3` : null,
-    geometryUrl: !row.missing_at && !row.validation_error && row.kind === 'mesh' &&
+    geometryUrl: sourceAccess && !row.missing_at && !row.validation_error && row.kind === 'mesh' &&
       ['.stl', '.3mf'].includes(row.extension.toLowerCase()) ?
       `/api/catalog/assets/${row.id}/geometry` : null,
   };
@@ -242,13 +245,16 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         },
       } },
     }, async (request) => {
+      const user = auth.currentUser(request);
       const { q = '', category, fileType } = request.query;
       const page = Math.min(Number(request.query.page ?? 1), 100000);
       const pageSize = Math.min(Number(request.query.pageSize ?? 24), 50);
-      const where = `p.storage_kind = 'managed' AND ($1 = '' OR ${searchableProject} @@ plainto_tsquery('simple', $1)
+      const where = `p.storage_kind = 'managed' AND ($1 = '' OR
+        to_tsvector('simple', ${searchableProject}${user.role === 'operator' ? " || ' ' || coalesce(p.notes,'')" : ''})
+          @@ plainto_tsquery('simple', $1)
         OR ${searchableCategory} @@ plainto_tsquery('simple', $1)
         OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id = p.id AND
-          to_tsvector('simple', coalesce(a.name,'') || ' ' || coalesce(a.project_relative_path,''))
+          to_tsvector('simple', coalesce(a.name,'')${user.canAccessSourceFiles ? " || ' ' || coalesce(a.project_relative_path,'')" : ''})
           @@ plainto_tsquery('simple', $1)))
         AND ($2::text IS NULL OR split_part(c.relative_path, '/', 1) = $2)
         AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id = p.id
@@ -277,7 +283,8 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         "SELECT DISTINCT split_part(c.relative_path, '/', 1) AS category FROM categories c JOIN projects p ON p.category_id = c.id WHERE p.storage_kind = 'managed' ORDER BY category",
       );
       return {
-        items: rows.rows.map((row) => summary(row, options.managedClientMountPrefix)), total: Number(count.rows[0].total),
+        items: rows.rows.map((row) => summary(row, user.canAccessSourceFiles ? options.managedClientMountPrefix : undefined)),
+        total: Number(count.rows[0].total),
         page, pageSize, categories: categories.rows.map((row) => row.category),
         fileTypes: ['mesh', 'source', 'image', 'document', 'print', 'other'],
       };
@@ -287,6 +294,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   server.get<{ Params: { id: string } }>('/catalog/projects/:id', {
     preHandler: auth.authenticate, schema: { params: projectParams },
   }, async (request, reply) => {
+    const user = auth.currentUser(request);
     const row = await projectById(pool, request.params.id);
     if (!row) return reply.code(404).send({ error: 'Project not found' });
     const assets = await pool.query<AssetRow>(
@@ -297,11 +305,12 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       [row.id],
     );
     return { project: {
-      ...summary(row, options.managedClientMountPrefix), designer: row.designer, sourceUrl: safeSource(row.source_url),
-      license: row.license, notes: row.notes, isBoundary: row.is_boundary,
+      ...summary(row, user.canAccessSourceFiles ? options.managedClientMountPrefix : undefined),
+      designer: row.designer, sourceUrl: safeSource(row.source_url),
+      license: row.license, notes: user.role === 'operator' ? row.notes : null, isBoundary: row.is_boundary,
       files: assets.rows.sort((a, b) =>
         a.sort_order - b.sort_order || natural.compare(a.project_relative_path, b.project_relative_path))
-        .map((asset) => assetResponse(asset, options.managedClientMountPrefix)),
+        .map((asset) => assetResponse(asset, user.canAccessSourceFiles, options.managedClientMountPrefix)),
     } };
   });
 
@@ -418,7 +427,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   });
 
   server.get<{ Params: { id: string }; Querystring: { versionId?: string } }>('/catalog/assets/:id/download', {
-    preHandler: auth.authenticate,
+    preHandler: auth.sourceFilesOnly,
     schema: {
       params: idParams, querystring: {
         type: 'object', additionalProperties: false,
@@ -447,7 +456,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     }
   });
 
-  async function servePreview(asset: AssetRow, reply: FastifyReply) {
+  async function servePreview(asset: AssetRow, reply: FastifyReply, sourceAccess: boolean) {
     if (asset.missing_at || !asset.current_version_id) return reply.code(410).send({ error: 'Preview source is unavailable' });
     if (asset.validation_error) return reply.code(422).send({ error: 'Indexed preview is invalid; inspect scan status' });
     try {
@@ -475,10 +484,19 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
           bytes = thumbnail.bytes;
           mimeType = thumbnail.mimeType;
         } else return reply.code(415).send({ error: 'Preview is not supported for this file type' });
+        if (!sourceAccess && mimeType !== 'image/svg+xml') {
+          try {
+            bytes = await sharp(bytes, { limitInputPixels: 16_000_000 }).rotate()
+              .resize(640, 640, { fit: 'inside', withoutEnlargement: true }).png().toBuffer();
+            mimeType = 'image/png';
+          } catch (error) {
+            reply.log.warn({ err: error, assetId: asset.id }, 'Could not generate a restricted image preview');
+            return reply.code(422).send({ error: 'Image cannot be rendered as a preview' });
+          }
+        }
         reply.header('Content-Type', mimeType);
         reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
         reply.header('X-Content-Type-Options', 'nosniff');
-        reply.header('Cache-Control', 'private, max-age=300');
         return reply.send(bytes);
       } finally {
         await handle.close();
@@ -494,14 +512,14 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     const asset = await assetById(pool, request.params.id);
     if (!asset) return reply.code(404).send({ error: 'Asset not found' });
     try {
-      return await preview(() => servePreview(asset, reply));
+      return await preview(() => servePreview(asset, reply, auth.currentUser(request).canAccessSourceFiles));
     } catch (error) {
       return libraryError(reply, error);
     }
   });
 
   server.get<{ Params: { id: string } }>('/catalog/assets/:id/geometry', {
-    preHandler: auth.authenticate, schema: { params: idParams },
+    preHandler: auth.sourceFilesOnly, schema: { params: idParams },
   }, async (request, reply) => {
     const asset = await assetById(pool, request.params.id);
     if (!asset) return reply.code(404).send({ error: 'Asset not found' });
@@ -528,7 +546,6 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
               const triangles = await readStlTriangles(handle, stats.size, interactivePreviewTriangles);
               return { triangles, sampled: triangles.length >= interactivePreviewTriangles };
             })();
-          reply.header('Cache-Control', 'private, max-age=300');
           return geometry;
         } finally {
           await handle.close();
@@ -548,7 +565,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     const asset = await assetById(pool, project.preview_asset_id);
     if (!asset) return reply.code(404).send({ error: 'Preview asset not found' });
     try {
-      return await preview(() => servePreview(asset, reply));
+      return await preview(() => servePreview(asset, reply, auth.currentUser(request).canAccessSourceFiles));
     } catch (error) {
       return libraryError(reply, error);
     }

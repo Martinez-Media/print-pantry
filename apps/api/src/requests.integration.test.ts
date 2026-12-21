@@ -114,6 +114,8 @@ beforeAll(async () => {
     [randomUUID(), operatorName, randomUUID(), requesterName, randomUUID(), otherName, hash],
   );
   server = buildServer(pool, { pool, root, managedRoot: root, indexer, secureCookie: false });
+  await pool.query('UPDATE users SET can_access_source_files = true WHERE username IN ($1, $2)',
+    [requesterName, otherName]);
   operatorCookie = await login(operatorName);
   requesterCookie = await login(requesterName);
   otherCookie = await login(otherName);
