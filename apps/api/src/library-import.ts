@@ -1,16 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, lstat, readdir, realpath, rm, statfs } from 'node:fs/promises';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { lstat, readdir, realpath, statfs } from 'node:fs/promises';
+import { basename, extname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
-import type { createPool } from '@print-pantry/db';
+import { libraryMutationLock, type createPool } from '@print-pantry/db';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
-import type { LegacyImportEntry, LegacyImportProject, LegacyImportSession, LegacyImportSessions } from '@print-pantry/contracts';
+import type { LegacyImportEntry, LegacyImportProgress, LegacyImportProject, LegacyImportSession, LegacyImportSessions, LegacyPublicationReport } from '@print-pantry/contracts';
 export type { LegacyImportEntry } from '@print-pantry/contracts';
-import { hashStoredFile, IntakeError, isArchiveOrBackup, normalizeImportPath, organizeFiles, portablePath, safeDirectory, storeStream, validatePlanPaths, validateStorage, type ImportStorage } from './import-storage.js';
+import { IntakeError, isArchiveOrBackup, normalizeImportPath, organizeFiles, portablePath, safeDirectory, validatePlanPaths, validateStorage, type ImportStorage } from './import-storage.js';
 import { isOsMetadata } from './os-metadata.js';
-import { openLibraryFile } from './files.js';
+import { openLibraryFile, validateRelativePath } from './files.js';
 import type { createAuth } from './auth.js';
 import type { GeometryReader } from './catalog.js';
 import type { AiSettingsService } from './ai-settings.js';
@@ -19,6 +20,8 @@ import { AiError } from './ai-secrets.js';
 import { organizationImages, organizationInstructions, organizationSchema, validateOrganization, type RenderAttachment } from './ai-organization.js';
 import { interactivePreviewTriangles, readStlTriangles } from './mesh-preview.js';
 import { createPreviewLimiter, PreviewBusyError } from './preview-limit.js';
+import { inspectLegacyEvidence, matchLegacyParts } from './library-import-evidence.js';
+import { checkRetainedSource, prepareManaged, putVerifiedFile, reconcilePublication, refreshReservation, reservation, switchCatalog, verifyOriginals, verifyPublicationTarget, verifyRollback, type PublicationItem } from './library-publication.js';
 
 export type LegacyImportFile = {
   path: string; size: number; mtime: number; device: string; inode: string;
@@ -49,6 +52,7 @@ export function validateLegacySelection(discovery: LegacyImportDiscovery, roots:
   }
   const directories = new Map(legacyEntries(discovery.tree).filter((entry) => entry.kind === 'directory').map((entry) => [entry.path, entry]));
   for (const root of roots) {
+    if (!root) throw new IntakeError('Choose individual folders rather than importing the entire library as one project');
     if (!directories.has(root) || !directories.get(root)!.fileCount) throw new IntakeError('Choose nonempty folders from this library');
     if (roots.some((other) => other !== root && containsPath(other, root))) {
       throw new IntakeError('Choose either a parent project or its child projects, not both');
@@ -110,6 +114,17 @@ export function planLegacySelection(
       }),
       warnings: linked ? ['Linked resources stay together with unchanged relative names.'] : [], blockers: [],
     };
+    project.partMatches = matchLegacyParts(project);
+    if (layout === 'standardize' && !linked) {
+      const destinations = new Map(project.files.map((file) => [file.originalPath, file]));
+      for (const match of project.partMatches.filter((item) => item.status === 'paired')) {
+        for (const original of match.paths) {
+          const file = destinations.get(original)!;
+          const extension = extname(file.path);
+          file.path = normalizeImportPath(`${file.path.slice(0, file.path.lastIndexOf('/') + 1)}${match.label}${extension}`);
+        }
+      }
+    }
     const descendants = entries.filter((entry) => entry.kind === 'directory' && entry.path !== root && containsPath(root, entry.path));
     if (descendants.some((entry) => entry.evidence.includes('Project documentation') && entry.modelCount > 0 && !groupFolders.test(entry.name))) {
       project.warnings.push('This folder may contain separate projects. Check its nested folders.');
@@ -122,13 +137,19 @@ export function planLegacySelection(
   });
 }
 
-export async function discoverLegacyLibrary(root: string, ignoredDirectories: string[] = []): Promise<LegacyImportDiscovery> {
+export async function discoverLegacyLibrary(root: string, ignoredDirectories: string[] = [], scope = '', indexedMetadata: ReadonlySet<string> = new Set()): Promise<LegacyImportDiscovery> {
   const canonical = await realpath(root);
   if (canonical !== resolve(root) || !(await lstat(root)).isDirectory()) {
     throw new IntakeError('Legacy storage must be a real directory without symlink components', 409);
   }
+  try { if (scope) validateRelativePath(scope); }
+  catch { throw new IntakeError('Choose a relative folder inside the legacy library'); }
   const ignored = new Set(ignoredDirectories.map((name) => name.toLowerCase()));
+  if (scope.split('/').some((part) => ignored.has(part.toLowerCase()) || isOsMetadata(part))) {
+    throw new IntakeError('Choose a folder that is not excluded from library discovery');
+  }
   const files: LegacyImportFile[] = [];
+  const retainedParents = new Set([...indexedMetadata].flatMap((path) => path.split('/').map((_, index, parts) => parts.slice(0, index + 1).join('/'))));
   const issues: LegacyImportDiscovery['issues'] = [];
   const identities: unknown[] = [];
   let visited = 0;
@@ -146,7 +167,7 @@ export async function discoverLegacyLibrary(root: string, ignoredDirectories: st
     for (const entry of entries.sort((left, right) => natural.compare(left.name, right.name) || left.name.localeCompare(right.name))) {
       if (++visited > legacyImportLimits.entries) throw new IntakeError('This library exceeds the 20,000-entry discovery limit. Choose a smaller source library.', 413);
       const childPath = path ? `${path}/${entry.name}` : entry.name;
-      if (isOsMetadata(childPath) || (entry.isDirectory() && ignored.has(entry.name.toLowerCase()))) continue;
+      if ((isOsMetadata(childPath) && !retainedParents.has(childPath)) || (entry.isDirectory() && ignored.has(entry.name.toLowerCase()))) continue;
       const stat = await lstat(join(root, childPath));
       if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) || [...entry.name].some((character) => character.charCodeAt(0) < 32 || character === '\\')) {
         issues.push({ path: childPath, message: 'This entry cannot be imported safely.' });
@@ -186,7 +207,7 @@ export async function discoverLegacyLibrary(root: string, ignoredDirectories: st
     }
     return node;
   }
-  const tree = await walk('', 0);
+  const tree = await walk(scope, 0);
   return { tree, files, issues, fingerprint: createHash('sha256').update(JSON.stringify({ root: canonical, identities, files, issues })).digest('hex') };
 }
 
@@ -203,6 +224,8 @@ type Snapshot = {
   identities: string[];
   catalogMetadata: unknown[];
   aiRequests?: string[];
+  publicationItems?: Record<string, PublicationItem>;
+  indexedMetadata?: string[];
 };
 type SessionRow = { snapshot: Snapshot; state: LegacyImportSession['state']; revision: number; created_at: Date; updated_at: Date };
 const failureMessage = (error: unknown) => error instanceof IntakeError ? error.message : 'Files could not be prepared. Check storage access and retry; the original library is unchanged.';
@@ -215,20 +238,6 @@ async function storageIdentities(paths: string[]) {
     if (!stat.isDirectory()) throw new IntakeError('Storage is not a directory', 409);
     return `${stat.dev}:${stat.ino}`;
   }));
-}
-
-async function putImportFile(root: string, destination: string, stream: Readable, size: number, expectedHash?: string | null) {
-  const temporary = `legacy-imports/.temporary/${randomUUID()}`;
-  try {
-    const stored = await storeStream(stream, root, temporary, size);
-    if (stored.size !== size || (expectedHash && stored.hash !== expectedHash)) throw new IntakeError('File contents changed. Nothing will be overwritten; review the source before retrying.', 409);
-    await safeDirectory(root, dirname(destination));
-    try { await link(join(root, temporary), join(root, destination)); }
-    catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error; }
-    const verified = await hashStoredFile(root, destination);
-    if (verified.hash !== stored.hash || verified.size !== stored.size) throw new IntakeError('A recovery or organized copy has changed. It will not be overwritten.', 409);
-    return stored.hash;
-  } finally { await rm(join(root, temporary), { force: true }); }
 }
 
 export function createLegacyImportService(pool: Pool, options: LegacyImportOptions) {
@@ -277,9 +286,64 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
       client.release();
     }
   }
-  async function freshDiscovery(snapshot: Snapshot) {
-    const current = await discoverLegacyLibrary(snapshot.sourceRoot, options.ignoredDirectories);
-    if (current.fingerprint !== snapshot.discovery.fingerprint) throw new IntakeError('The legacy library changed. Start a new import to review the current files.', 409);
+  async function freshProject(snapshot: Snapshot, project: LegacyImportProject) {
+    const current = await discoverLegacyLibrary(snapshot.sourceRoot, options.ignoredDirectories, project.sourcePath, new Set(snapshot.indexedMetadata));
+    const expected = snapshot.discovery.files.filter((file) => containsPath(project.sourcePath, file.path));
+    const originalDirectories = [...project.directories].sort();
+    const foundDirectories = legacyEntries(current.tree).filter((entry) => entry.kind === 'directory' && entry.path !== project.sourcePath)
+      .map((entry) => project.sourcePath ? entry.path.slice(project.sourcePath.length + 1) : entry.path).sort();
+    if (current.issues.length || !isDeepStrictEqual(current.files, expected) || !isDeepStrictEqual(foundDirectories, originalDirectories)) {
+      throw new IntakeError(`Selected source changed: ${project.sourcePath || 'legacy library'}. Start a new import to review current files.`, 409);
+    }
+  }
+  async function withCatalogLock<T>(client: PoolClient, work: () => Promise<T>) {
+    const locked = (await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1) AS locked', [libraryMutationLock])).rows[0].locked;
+    if (!locked) throw new IntakeError('The catalog is busy. Retry after its current operation finishes.', 409);
+    try { return await work(); }
+    finally { await client.query('SELECT pg_advisory_unlock($1)', [libraryMutationLock]); }
+  }
+  async function publicationStep(client: PoolClient, snapshot: Snapshot) {
+    const { session, publicationItems } = snapshot;
+    const publication = session.publication!;
+    const publish = publication.state === 'publishing';
+    const nextStatus = publish ? 'pending' : 'published';
+    const complete = publish ? 'published' : 'rolled_back';
+    const project = session.projects.find((item) => publicationItems?.[item.key]?.status === nextStatus);
+    if (!project) { publication.state = complete; await save(client, snapshot); return; }
+    await withCatalogLock(client, async () => {
+      let item = publicationItems![project.key];
+      const preserve = session.layout === 'preserve';
+      await checkRetainedSource(client, snapshot, session.id, project.sourcePath);
+      await freshProject(snapshot, project);
+      if (publish) {
+        const refreshed = await refreshReservation(client, snapshot, session.id, project, item);
+        if (refreshed !== item) {
+          item = publicationItems![project.key] = refreshed;
+          await save(client, snapshot);
+        }
+        await verifyPublicationTarget(client, project, item);
+      }
+      const stats = publish
+        ? await prepareManaged(snapshot, session.id, project, item, preserve)
+        : await verifyRollback(snapshot, session.id, project, item, preserve);
+      if (publish) await verifyOriginals(snapshot, project, item);
+      await freshProject(snapshot, project);
+      await client.query('BEGIN');
+      try {
+        await switchCatalog(client, project, item, publish, stats);
+        publication.projects = session.projects.flatMap((candidate) => {
+          const registered = publicationItems![candidate.key];
+          return registered.status === 'pending' ? [] : [{ key: candidate.key, projectId: registered.projectId,
+            managedPath: registered.managedPath, sourcePath: candidate.sourcePath, fileCount: registered.files.length, status: registered.status }];
+        });
+        if (!session.projects.some((candidate) => publicationItems![candidate.key].status === nextStatus)) publication.state = complete;
+        await save(client, snapshot);
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      }
+    });
   }
   const service = {
     async list(): Promise<LegacyImportSessions> {
@@ -291,14 +355,30 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
       })) };
     },
     async get(id: string) { return (await read(pool, id)).session; },
-    async create(id: string, actor: string) {
+    async progress(id: string): Promise<LegacyImportProgress> {
+      const { rows } = await pool.query<LegacyImportProgress>(`SELECT id,revision,state,
+        snapshot #>> '{session,lastError}' AS "lastError",
+        jsonb_array_length(snapshot #> '{session,projects}') AS total,
+        jsonb_array_length(jsonb_path_query_array(snapshot, '$.session.projects[*] ? (@.status == "organized")')) AS prepared,
+        snapshot #>> '{session,publication,state}' AS "publicationState",
+        jsonb_array_length(jsonb_path_query_array(snapshot, '$.session.publication.projects[*] ? (@.status == "published")')) AS published
+        FROM legacy_import_sessions WHERE id=$1`, [id]);
+      if (!rows.length) throw new IntakeError('Library import not found', 404);
+      return rows[0];
+    },
+    async create(id: string, actor: string, scope = '') {
       const previous = await pool.query('SELECT id FROM legacy_import_sessions WHERE id=$1', [id]);
       if (previous.rowCount) return service.get(id);
       const roots = configuration();
       await validateStorage({ intakeRoot: roots.intakeRoot, managedRoot: roots.managedRoot }, roots.sourceRoot);
-      const discovery = await discoverLegacyLibrary(roots.sourceRoot, options.ignoredDirectories);
+      const { rows } = await pool.query<{ relative_path: string }>(`SELECT relative_path FROM assets WHERE storage_kind='legacy' AND missing_at IS NULL AND
+        ($1='' OR starts_with(relative_path,$1||'/')) AND
+        (lower(relative_path) ~ '(^|/)(\\._[^/]*|\\.ds_store|thumbs\\.db|ehthumbs(_vista)?\\.db|desktop\\.ini|\\.directory|\\.apdisk|\\.lsoverride|\\.volumeicon\\.icns)$'
+          OR lower(relative_path) ~ '(^|/)(__macosx|\\.appledouble|\\.spotlight-v100|\\.trashes|\\.fseventsd|\\.temporaryitems|\\$recycle\\.bin|system volume information|\\.trash(-[0-9]+)?)(/|$)')`, [scope]);
+      const indexedMetadata = rows.map((row) => row.relative_path).filter(isOsMetadata);
+      const discovery = await discoverLegacyLibrary(roots.sourceRoot, options.ignoredDirectories, scope, new Set(indexedMetadata));
       const now = new Date().toISOString();
-      const snapshot: Snapshot = { ...roots, discovery, identities: await storageIdentities([roots.sourceRoot, roots.intakeRoot, roots.managedRoot]), catalogMetadata: [],
+      const snapshot: Snapshot = { ...roots, discovery, indexedMetadata, identities: await storageIdentities([roots.sourceRoot, roots.intakeRoot, roots.managedRoot]), catalogMetadata: [],
         session: { id, revision: 0, state: 'selecting', createdAt: now, updatedAt: now, tree: discovery.tree,
           selectedRoots: [], layout: 'standardize', projects: [], issues: discovery.issues, lastError: null } };
       await pool.query(`INSERT INTO legacy_import_sessions(id,created_by,snapshot) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING`, [id, actor, JSON.stringify(snapshot)]);
@@ -316,17 +396,20 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
     async plan(id: string, revision: number) {
       return operation(id, revision, async (client, snapshot) => {
         if (snapshot.session.state !== 'selecting') throw new IntakeError('Return to project selection before creating another plan', 409);
-        await freshDiscovery(snapshot);
         snapshot.session.projects = planLegacySelection(snapshot.discovery, snapshot.session.selectedRoots, snapshot.session.layout);
         const bytes = snapshot.session.projects.flatMap((project) => project.files).reduce((total, file) => total + file.size, 0);
         if (bytes > legacyImportLimits.bytes) throw new IntakeError('Select at most 20 GB per import batch', 413);
+        for (const project of snapshot.session.projects) {
+          await freshProject(snapshot, project);
+          project.evidence = await inspectLegacyEvidence(snapshot.sourceRoot, project);
+        }
         snapshot.catalogMetadata = (await client.query(`SELECT p.* FROM projects p WHERE p.storage_kind='legacy'
           AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS selected(path) WHERE selected.path='' OR p.relative_path=selected.path OR starts_with(p.relative_path,selected.path || '/'))`, [snapshot.session.selectedRoots])).rows;
         snapshot.session.state = 'planned';
         return save(client, snapshot);
       });
     },
-    async edit(id: string, revision: number, key: string, name: string, category: string | null, paths: Array<{ id: string; path: string }>) {
+    async edit(id: string, revision: number, key: string, name: string, category: string | null, paths: Array<{ id: string; path: string }>, matchesReviewed?: boolean) {
       return operation(id, revision, async (client, snapshot) => {
         if (snapshot.session.state !== 'planned') throw new IntakeError('Only an unprepared organization plan can be edited', 409);
         const project = snapshot.session.projects.find((item) => item.key === key);
@@ -334,11 +417,14 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         if (!name.trim() || (category && category.split('/').some((part) => !part.trim() || ['.', '..'].includes(part.trim())))) throw new IntakeError('Enter a title and valid category names');
         project.name = name.trim();
         project.category = category?.split('/').map((part) => part.trim()).join('/') || null;
+        if (matchesReviewed !== undefined) project.matchesReviewed = matchesReviewed;
         if (new Set(paths.map((item) => item.id)).size !== paths.length) throw new IntakeError('File edits must be unique');
         for (const changed of paths) {
           const file = project.files.find((item) => item.id === changed.id);
           if (!file) throw new IntakeError('File not found in this project');
           if (project.linked && file.path !== changed.path) throw new IntakeError('Linked resources must keep their relative names and layout');
+          if (snapshot.session.layout === 'preserve' && file.path !== changed.path) throw new IntakeError('Keep-layout imports must preserve file destinations');
+          if (extname(file.originalPath).toLowerCase() !== extname(changed.path).toLowerCase()) throw new IntakeError('Keep the original file format when editing a path');
           file.path = changed.path;
         }
         checkLegacyProject(project, snapshot.session.layout === 'preserve');
@@ -398,6 +484,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           for (const file of project.files) {
             if (!selection || selection.fileIds.includes(file.id)) file.path = changed.paths.find((item) => item.id === file.id)!.path;
           }
+          if (project.partMatches?.some((match) => match.status === 'review')) project.matchesReviewed = false;
           checkLegacyProject(project, snapshot.session.layout === 'preserve');
           if (project.blockers.length) throw new AiError('The AI proposal conflicts with the current organization.');
         }
@@ -434,8 +521,11 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         for (const project of snapshot.session.projects) {
           checkLegacyProject(project, snapshot.session.layout === 'preserve');
           if (project.blockers.length) throw new IntakeError('Resolve the file organization problems before preparing files', 409);
+          if (project.partMatches?.some((match) => match.status === 'review') && !project.matchesReviewed) {
+            throw new IntakeError(`Review ambiguous part matches in ${project.name} before preparing files.`, 409);
+          }
         }
-        await freshDiscovery(snapshot);
+        for (const project of snapshot.session.projects) await freshProject(snapshot, project);
         const disk = await statfs(snapshot.intakeRoot, { bigint: true });
         const bytes = snapshot.session.projects.flatMap((project) => project.files).reduce((total, file) => total + BigInt(file.size), 0n);
         if (disk.bavail * disk.bsize <= bytes * 2n + 16n * 1024n * 1024n) throw new IntakeError('Not enough intake space for recovery and organized copies', 409);
@@ -444,24 +534,83 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         return save(client, snapshot);
       });
     },
+    async publish(id: string, revision: number) {
+      return operation(id, revision, async (client, snapshot) => {
+        const { session } = snapshot;
+        if (['publishing', 'published'].includes(session.publication?.state ?? '')) return session;
+        if (session.state !== 'organized' || (session.publication && session.publication.state !== 'publication_failed')) {
+          throw new IntakeError('Publication requires a prepared import that has not been restored.', 409);
+        }
+        if (!snapshot.publicationItems) {
+          await withCatalogLock(client, async () => {
+            const items: Record<string, PublicationItem> = {};
+            for (const project of session.projects) items[project.key] = await reservation(client, snapshot, session.id, project);
+            snapshot.publicationItems = items;
+            session.publication = { state: 'publishing', projects: [], error: null };
+            await save(client, snapshot);
+          });
+          return session;
+        }
+        session.publication!.state = 'publishing';
+        session.publication!.error = null;
+        return save(client, snapshot);
+      });
+    },
+    async rollback(id: string, revision: number) {
+      return operation(id, revision, async (client, snapshot) => {
+        const { publication } = snapshot.session;
+        if (publication?.state === 'rolling_back' || publication?.state === 'rolled_back') return snapshot.session;
+        if (!publication?.projects.some((project) => project.status === 'published') ||
+          !['published', 'publication_failed', 'rollback_failed'].includes(publication.state)) {
+          throw new IntakeError('There are no published projects to restore.', 409);
+        }
+        publication.state = 'rolling_back';
+        publication.error = null;
+        return save(client, snapshot);
+      });
+    },
+    async reconciliation(id: string): Promise<LegacyPublicationReport> {
+      return operation(id, undefined, async (client, snapshot) => withCatalogLock(client, async () => {
+        const projects: LegacyPublicationReport['projects'] = [];
+        for (const project of snapshot.session.projects) {
+          const item = snapshot.publicationItems?.[project.key];
+          if (item && item.status !== 'pending') {
+            projects.push(await reconcilePublication(client, snapshot, id, project, item, snapshot.session.layout === 'preserve'));
+          }
+        }
+        return { projects };
+      }));
+    },
     async tick() {
-      const next = (await pool.query<{ id: string }>("SELECT id FROM legacy_import_sessions WHERE state='organizing' ORDER BY updated_at,id LIMIT 1")).rows[0];
+      const next = (await pool.query<{ id: string }>(`SELECT id FROM legacy_import_sessions
+        WHERE state='organizing' OR snapshot #>> '{session,publication,state}' IN ('publishing','rolling_back')
+        ORDER BY updated_at,id LIMIT 1`)).rows[0];
       if (!next) return;
       try {
         await operation(next.id, undefined, async (client, snapshot) => {
+          const publication = snapshot.session.publication?.state;
+          if (publication === 'publishing' || publication === 'rolling_back') {
+            try { await publicationStep(client, snapshot); }
+            catch (error) {
+              if (error instanceof IntakeError && error.message.startsWith('The catalog is busy.')) return;
+              throw error;
+            }
+            return;
+          }
           if (snapshot.session.state !== 'organizing') return;
           try {
-            await freshDiscovery(snapshot);
             const project = snapshot.session.projects.find((item) => item.status !== 'organized');
             if (!project) { snapshot.session.state = 'organized'; await save(client, snapshot); return; }
+            await freshProject(snapshot, project);
             const base = `legacy-imports/${snapshot.session.id}`;
+            const sourceFiles = new Map(snapshot.discovery.files.map((item) => [item.path, item]));
             for (const file of project.files) {
               const sourcePath = project.sourcePath ? `${project.sourcePath}/${file.originalPath}` : file.originalPath;
-              const expected = snapshot.discovery.files.find((item) => item.path === sourcePath)!;
+              const expected = sourceFiles.get(sourcePath)!;
               const source = await openLibraryFile(snapshot.sourceRoot, sourcePath);
               try {
                 if (source.stats.size !== expected.size || source.stats.mtimeMs !== expected.mtime || String(source.stats.dev) !== expected.device || String(source.stats.ino) !== expected.inode) throw new IntakeError('A source file changed. Start a new import before proceeding.', 409);
-                file.hash = await putImportFile(snapshot.intakeRoot, `${base}/originals/${project.key}/${file.id}`, source.handle.createReadStream({ autoClose: false }), file.size, file.hash);
+                file.hash = await putVerifiedFile(snapshot.intakeRoot, `${base}/originals/${project.key}/${file.id}`, source.handle.createReadStream({ autoClose: false }), file.size, file.hash);
                 const after = await source.handle.stat();
                 if (after.mtimeMs !== expected.mtime || after.size !== expected.size) throw new IntakeError('A source file changed while copying. Start a new import.', 409);
               } finally { await source.handle.close(); }
@@ -469,16 +618,16 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
             await save(client, snapshot);
             const recovery = Buffer.from(JSON.stringify({ schemaVersion: 1, sessionId: snapshot.session.id, project,
               sourceFingerprint: snapshot.discovery.fingerprint, layout: snapshot.session.layout, catalogMetadata: snapshot.catalogMetadata }, null, 2) + '\n');
-            await putImportFile(snapshot.intakeRoot, `${base}/recovery/${project.key}.json`, Readable.from(recovery), recovery.length);
+            await putVerifiedFile(snapshot.intakeRoot, `${base}/recovery/${project.key}.json`, Readable.from(recovery), recovery.length);
             for (const file of project.files) {
               const original = await openLibraryFile(snapshot.intakeRoot, `${base}/originals/${project.key}/${file.id}`);
-              try { await putImportFile(snapshot.intakeRoot, `${base}/organized/${project.key}/${file.path}`, original.handle.createReadStream({ autoClose: false }), file.size, file.hash); }
+              try { await putVerifiedFile(snapshot.intakeRoot, `${base}/organized/${project.key}/${file.path}`, original.handle.createReadStream({ autoClose: false }), file.size, file.hash); }
               finally { await original.handle.close(); }
             }
             if (snapshot.session.layout === 'preserve') {
               for (const directory of project.directories) await safeDirectory(snapshot.intakeRoot, `${base}/organized/${project.key}/${directory}`);
             }
-            await freshDiscovery(snapshot);
+            await freshProject(snapshot, project);
             project.status = 'organized';
             if (snapshot.session.projects.every((item) => item.status === 'organized')) snapshot.session.state = 'organized';
             await save(client, snapshot);
@@ -492,6 +641,12 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         if (error instanceof IntakeError && error.message === 'This import is busy. Try again shortly.') return;
         await pool.query(`UPDATE legacy_import_sessions SET state='failed',revision=revision+1,
           snapshot=jsonb_set(snapshot,'{session,lastError}',to_jsonb($2::text)),updated_at=now() WHERE id=$1 AND state='organizing'`, [next.id, failureMessage(error)]);
+        await pool.query(`UPDATE legacy_import_sessions SET revision=revision+1,
+          snapshot=jsonb_set(jsonb_set(snapshot,'{session,publication,error}',to_jsonb($2::text)),
+            '{session,publication,state}',to_jsonb(CASE WHEN snapshot #>> '{session,publication,state}'='publishing'
+              THEN 'publication_failed'::text ELSE 'rollback_failed'::text END)), updated_at=now()
+          WHERE id=$1 AND snapshot #>> '{session,publication,state}' IN ('publishing','rolling_back')`,
+        [next.id, error instanceof IntakeError ? error.message : 'Could not verify or switch catalog locations. Check storage and retry. No original files were removed.']);
       }
     },
   };
@@ -556,31 +711,42 @@ export function registerLegacyImports(server: FastifyInstance, pool: Pool, auth:
     try { return await service.get(request.params.id); }
     catch (error) { return reply.code(error instanceof IntakeError ? error.status : 500).send({ error: failureMessage(error) }); }
   });
-  server.post<{ Body: { id: string } }>('/library/imports', { preHandler: auth.operatorOnly, schema: { body: {
-    type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string', pattern: uuidPattern } },
+  for (const [path, read] of [['progress', service.progress], ['reconciliation', service.reconciliation]] as const) {
+    server.get<{ Params: { id: string } }>(`/library/imports/:id/${path}`, { preHandler: auth.operatorOnly, schema: { params } }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      try { return await read(request.params.id); }
+      catch (error) { return reply.code(error instanceof IntakeError ? error.status : 500).send({ error: failureMessage(error) }); }
+    });
+  }
+  server.post<{ Body: { id: string; scope?: string } }>('/library/imports', { preHandler: auth.operatorOnly, schema: { body: {
+    type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string', pattern: uuidPattern }, scope: { type: 'string', maxLength: 4096 } },
   } } }, async (request, reply) => {
-    try { return await service.create(request.body.id, auth.currentUser(request).id); }
+    try { return await service.create(request.body.id, auth.currentUser(request).id, request.body.scope); }
     catch (error) { server.log.error({ err: error }, 'Legacy discovery failed'); return reply.code(error instanceof IntakeError ? error.status : 500).send({ error: failureMessage(error) }); }
   });
-  type Command = { expectedRevision: number; roots?: string[]; layout?: LegacyImportSession['layout']; key?: string; name?: string; category?: string | null; paths?: Array<{ id: string; path: string }> };
+  type Command = { expectedRevision: number; roots?: string[]; layout?: LegacyImportSession['layout']; key?: string; name?: string; category?: string | null; paths?: Array<{ id: string; path: string }>; matchesReviewed?: boolean };
   const definitions = {
     selection: { roots: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', maxLength: 4096 } }, layout: { enum: ['standardize', 'preserve'] } },
     plan: {},
     edit: { key: { type: 'string', pattern: uuidPattern }, name: { type: 'string', minLength: 1, maxLength: 256 }, category: { type: ['string', 'null'], maxLength: 2000 },
-      paths: { type: 'array', maxItems: 10000, items: { type: 'object', additionalProperties: false, required: ['id', 'path'], properties: { id: { type: 'string', pattern: uuidPattern }, path: { type: 'string', minLength: 1, maxLength: 700 } } } } },
+      matchesReviewed: { type: 'boolean' }, paths: { type: 'array', maxItems: 10000, items: { type: 'object', additionalProperties: false, required: ['id', 'path'], properties: { id: { type: 'string', pattern: uuidPattern }, path: { type: 'string', minLength: 1, maxLength: 700 } } } } },
     organize: {},
+    publish: {},
+    rollback: {},
   } as const;
   for (const [action, properties] of Object.entries(definitions)) {
     server.post<{ Params: { id: string }; Body: Command }>(`/library/imports/:id/${action}`, {
       preHandler: auth.operatorOnly, bodyLimit: 8 * 1024 * 1024,
       schema: { params, body: { type: 'object', additionalProperties: false,
-        required: ['expectedRevision', ...Object.keys(properties)], properties: { expectedRevision: revisionProperty, ...properties } } },
+        required: ['expectedRevision', ...Object.keys(properties).filter((key) => key !== 'matchesReviewed')], properties: { expectedRevision: revisionProperty, ...properties } } },
     }, async (request, reply) => {
       try {
         const body = request.body;
         if (action === 'selection') return await service.select(request.params.id, body.expectedRevision, body.roots!, body.layout!);
         if (action === 'plan') return await service.plan(request.params.id, body.expectedRevision);
-        if (action === 'edit') return await service.edit(request.params.id, body.expectedRevision, body.key!, body.name!, body.category!, body.paths!);
+        if (action === 'edit') return await service.edit(request.params.id, body.expectedRevision, body.key!, body.name!, body.category!, body.paths!, body.matchesReviewed);
+        if (action === 'publish') return await service.publish(request.params.id, body.expectedRevision);
+        if (action === 'rollback') return await service.rollback(request.params.id, body.expectedRevision);
         return await service.organize(request.params.id, body.expectedRevision);
       } catch (error) { return reply.code(error instanceof IntakeError ? error.status : 500).send({ error: failureMessage(error) }); }
     });

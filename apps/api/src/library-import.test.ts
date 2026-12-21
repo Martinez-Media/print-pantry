@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPool, runMigrations } from '@print-pantry/db';
+import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
+import { createLibraryIndexer } from '@print-pantry/indexer';
 import type { LegacyImportSession } from '@print-pantry/contracts';
 import { createLegacyImportService, discoverLegacyLibrary, planLegacySelection, type LegacyImportEntry } from './library-import.js';
 import { buildServer } from './server.js';
@@ -77,6 +78,31 @@ it('captures ancestor categories and sanitizes independent files without losing 
   expect(plan.files.map((file) => file.path).sort()).toEqual([
     'README.md', 'images/photo.png', 'models/Large/Part 10.step', 'models/Small/Part 02.stl',
   ]);
+});
+
+it('pairs only unique cross-format matches without collapsing dimensions or variants', async () => {
+  const root = await fixture({
+      'Project/Small/stl/Body-v2.STL': 'mesh', 'Project/Small/steps/body_v2.step': 'source',
+      'Project/Large/Body-v2.STL': 'other variant', 'Project/Large/body_v3.step': 'other revision',
+      'Project/Body_2mm.STL': 'two', 'Project/Body_20mm.step': 'twenty',
+      'Project/parts/lid.stl': 'a', 'Project/stls/LID.STL': 'b', 'Project/Lid.step': 'c',
+  });
+  const [plan] = planLegacySelection(await discoverLegacyLibrary(root), ['Project'], 'standardize');
+  expect(plan.partMatches).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'paired', paths: expect.arrayContaining(['Small/stl/Body-v2.STL', 'Small/steps/body_v2.step']) }),
+      expect.objectContaining({ status: 'review', paths: expect.arrayContaining(['parts/lid.stl', 'stls/LID.STL', 'Lid.step']) }),
+  ]));
+  expect(plan.partMatches).toHaveLength(2);
+  expect(plan.files.filter((file) => file.originalPath.startsWith('Small/')).map((file) => file.path.split('/').at(-1)).sort()).toEqual(['body v2.step', 'body v2.stl']);
+});
+
+it('applies discovery depth limits inside the requested scope, not unrelated folders', async () => {
+  const root = await fixture({ 'Small/part.stl': 'mesh', [`Unrelated/${'nested/'.repeat(30)}part.stl`]: 'deep' });
+  await expect(discoverLegacyLibrary(root)).rejects.toThrow('24-level');
+  expect((await discoverLegacyLibrary(root, [], 'Small')).files.map((file) => file.path)).toEqual(['Small/part.stl']);
+  await expect(discoverLegacyLibrary(root, [], '../elsewhere')).rejects.toThrow('relative folder');
+  await symlink(join(root, 'Small'), join(root, 'alias'));
+  await expect(discoverLegacyLibrary(root, [], 'alias')).rejects.toThrow('changed during discovery');
 });
 
 it('standardizes ZIPs and explicit backups into the same bucket without changing source bytes', async () => {
@@ -423,5 +449,136 @@ describe('saved operator library imports', () => {
     session = await command(session, 'organize');
     await service.tick();
     expect((await service.get(session.id)).state).toBe('organized');
+  });
+
+  it('publishes indexed and unindexed folders with true paths, verifies after a rescan, and rolls both back', async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const indexedPath = `Workshop-${suffix}/Holder`;
+    const newPath = `Unindexed-${suffix}`;
+    const indexer = createLibraryIndexer({ db: createDatabase(pool), root: source });
+    await mkdir(join(source, indexedPath, 'files'), { recursive: true });
+    await writeFile(join(source, indexedPath, 'files/Body-v2.STL'), 'indexed mesh');
+    await writeFile(join(source, indexedPath, 'files/body_v2.step'), 'indexed source');
+    await writeFile(join(source, indexedPath, 'Thumbs.db'), 'previously indexed system metadata');
+    expect((await indexer.rescan()).status).toBe('succeeded');
+    const indexedId = (await pool.query<{ id: string }>('SELECT id FROM projects WHERE relative_path=$1', [indexedPath])).rows[0].id;
+    const identity = async (id: string) => (await pool.query('SELECT id,current_version_id FROM assets WHERE project_id=$1 ORDER BY id', [id])).rows;
+    const indexedAssets = await identity(indexedId);
+    await mkdir(join(source, newPath, 'parts'), { recursive: true });
+    await writeFile(join(source, newPath, 'parts/model.OBJ'), 'mtllib model.mtl');
+    await writeFile(join(source, newPath, 'parts/model.mtl'), 'newmtl test');
+    await writeFile(join(source, newPath, 'README.md'), 'Author: Synthetic Maker\nSource: https://example.org/model\n');
+    const ids = [indexedId];
+    try {
+      let session = await command(await create(), 'selection', { roots: [indexedPath, newPath], layout: 'standardize' });
+      session = await command(session, 'plan');
+      expect(session.projects[1].evidence).toMatchObject({ author: [{ name: 'Synthetic Maker', path: 'README.md' }],
+        source: [{ url: 'https://example.org/model', path: 'README.md' }] });
+      session = await command(session, 'organize');
+      await writeFile(join(source, 'Home/Holder/README.md'), 'Unselected change');
+      await service.tick();
+      await service.tick();
+      session = await command(await service.get(session.id), 'publish');
+      expect(session.publication?.state).toBe('publishing');
+      await service.tick();
+      const progress = await server.inject({ url: `/library/imports/${session.id}/progress`, headers: { cookie } });
+      expect(progress.json()).toMatchObject({ prepared: 2, total: 2, published: 1, publicationState: 'publishing' });
+      expect(progress.json()).not.toHaveProperty('tree');
+      const resumed = createLegacyImportService(pool, { root: source, importStorage: { intakeRoot: intake, managedRoot: managed } });
+      await resumed.tick();
+      session = await resumed.get(session.id);
+      expect(session.publication?.state).toBe('published');
+      const [existing, added] = session.publication!.projects;
+      ids.push(added.projectId);
+      expect(existing.projectId).toBe(indexedId);
+      expect(await identity(indexedId)).toEqual(indexedAssets);
+      const addedAssets = await identity(added.projectId);
+      const detail = await server.inject({ url: `/catalog/projects/${indexedId}`, headers: { cookie: requesterCookie } });
+      expect(detail.json().project.files.map((file: { name: string }) => file.name).sort()).toEqual(['Thumbs.db', 'body v2.step', 'body v2.stl']);
+      const mesh = detail.json().project.files.find((file: { name: string }) => file.name === 'body v2.stl');
+      const download = await server.inject({ url: `/catalog/assets/${mesh.id}/download?versionId=${mesh.versionId}`, headers: { cookie: requesterCookie } });
+      expect(download.statusCode, download.body).toBe(200);
+      expect(download.body).toBe('indexed mesh');
+      expect(download.headers['content-disposition']).toContain('body v2.stl');
+      expect(await readFile(join(managed, added.managedPath, 'models/parts/model.mtl'), 'utf8')).toBe('newmtl test');
+      expect((await resumed.reconciliation(session.id)).projects.every((project) => project.verified)).toBe(true);
+      await indexer.rescan();
+      expect((await pool.query('SELECT id FROM projects WHERE storage_kind=$1 AND relative_path=ANY($2)', ['legacy', [indexedPath, newPath]])).rowCount).toBe(0);
+      const repeat = await command(session, 'publish');
+      expect(repeat.revision).toBe(session.revision);
+      let duplicate = await command(await create(), 'selection', { roots: [newPath], layout: 'preserve' });
+      duplicate = await command(await command(duplicate, 'plan'), 'organize');
+      await resumed.tick();
+      duplicate = await resumed.get(duplicate.id);
+      await expect(resumed.publish(duplicate.id, duplicate.revision)).rejects.toThrow('already overlaps');
+      session = await command(session, 'rollback');
+      await resumed.tick();
+      await resumed.tick();
+      session = await resumed.get(session.id);
+      expect(session.publication?.state).toBe('rolled_back');
+      expect((await server.inject({ url: `/catalog/projects/${indexedId}`, headers: { cookie } })).statusCode).toBe(404);
+      expect((await resumed.reconciliation(session.id)).projects.map(({ status, verified }) => [status, verified])).toEqual([['restored', true], ['restored', true]]);
+      await indexer.rescan();
+      expect(await identity(indexedId)).toEqual(indexedAssets);
+      expect(await identity(added.projectId)).toEqual(addedAssets);
+      expect(await readFile(join(source, indexedPath, 'files/Body-v2.STL'), 'utf8')).toBe('indexed mesh');
+    } finally {
+      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=ANY($1::bigint[])', [ids]);
+      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=ANY($1::bigint[]))', [ids]);
+      await pool.query('DELETE FROM assets WHERE project_id=ANY($1::bigint[])', [ids]);
+      await pool.query('DELETE FROM projects WHERE id=ANY($1::bigint[])', [ids]);
+    }
+  });
+
+  it('resumes an interrupted copy without replacing foreign bytes and blocks rollback after originals change', async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const sourcePath = `Retry-${suffix}`;
+    const originalPath = join(source, sourcePath, 'Holder.stl');
+    await mkdir(dirname(originalPath));
+    await writeFile(originalPath, 'retry model');
+    let session = await command(await create(), 'selection', { roots: [sourcePath], layout: 'preserve' });
+    session = await command(await command(session, 'plan'), 'organize');
+    await service.tick();
+    session = await command(await service.get(session.id), 'publish');
+    const key = session.projects[0].key;
+    const reserved = (await pool.query<{ item: { projectId: string; managedPath: string } }>(
+      `SELECT snapshot->'publicationItems'->$2 AS item FROM legacy_import_sessions WHERE id=$1`, [session.id, key])).rows[0].item;
+    const destination = join(managed, reserved.managedPath);
+    const file = join(destination, 'Holder.stl');
+    const staged = join(intake, 'legacy-imports', session.id, 'organized', key, 'Holder.stl');
+    try {
+      await mkdir(destination, { recursive: true });
+      await writeFile(file, 'foreign');
+      await service.tick();
+      session = await service.get(session.id);
+      expect(session.publication).toMatchObject({ state: 'publication_failed', projects: [] });
+      expect(await readFile(file, 'utf8')).toBe('foreign');
+      await rm(file);
+      await writeFile(staged, 'corrupt');
+      await command(session, 'publish');
+      await service.tick();
+      session = await service.get(session.id);
+      expect(session.publication?.state).toBe('publication_failed');
+      expect(await readFile(join(destination, 'project.json'), 'utf8')).toContain(reserved.projectId);
+      await writeFile(staged, 'retry model');
+      await command(session, 'publish');
+      await service.tick();
+      session = await service.get(session.id);
+      expect(session.publication).toMatchObject({ state: 'published', projects: [{ projectId: reserved.projectId }] });
+      expect(await readFile(file, 'utf8')).toBe('retry model');
+      await writeFile(originalPath, 'original changed');
+      await command(session, 'rollback');
+      await service.tick();
+      session = await service.get(session.id);
+      expect(session.publication).toMatchObject({ state: 'rollback_failed', projects: [{ status: 'published' }] });
+      expect((await server.inject({ url: `/catalog/projects/${reserved.projectId}`, headers: { cookie } })).statusCode).toBe(200);
+      await writeFile(file, 'tampered managed copy');
+      expect((await service.reconciliation(session.id)).projects[0]).toMatchObject({ verified: false });
+    } finally {
+      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=$1', [reserved.projectId]);
+      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=$1)', [reserved.projectId]);
+      await pool.query('DELETE FROM assets WHERE project_id=$1', [reserved.projectId]);
+      await pool.query('DELETE FROM projects WHERE id=$1', [reserved.projectId]);
+    }
   });
 });

@@ -161,6 +161,9 @@ export interface LibraryAdoptionItems {
   nextCursor: string | null;
 }
 
+export type { LegacyImportEvidence, LegacyPartMatch, LegacyPublication, LegacyPublicationProject, LegacyPublicationReport } from './library-publication.js';
+import type { LegacyImportEvidence, LegacyPartMatch, LegacyPublication } from './library-publication.js';
+
 export interface LegacyImportEntry {
   path: string;
   name: string;
@@ -184,6 +187,9 @@ export interface LegacyImportProject {
   files: Array<{ id: string; originalPath: string; path: string; size: number; hash: string | null }>;
   warnings: string[];
   blockers: string[];
+  partMatches?: LegacyPartMatch[];
+  matchesReviewed?: boolean;
+  evidence?: LegacyImportEvidence;
 }
 
 export interface LegacyImportSession {
@@ -198,6 +204,7 @@ export interface LegacyImportSession {
   projects: LegacyImportProject[];
   issues: Array<{ path: string; message: string }>;
   lastError: string | null;
+  publication?: LegacyPublication;
   aiProposal?: {
     requestId: string;
     status: 'pending' | 'ready' | 'failed' | 'applied';
@@ -209,6 +216,13 @@ export interface LegacyImportSession {
     projects: Array<{ key: string; name: string; category: string | null; paths: Array<{ id: string; path: string }> }>;
   } | null;
 }
+
+export type LegacyImportProgress = Pick<LegacyImportSession, 'id' | 'revision' | 'state' | 'lastError'> & {
+  prepared: number;
+  total: number;
+  publicationState: LegacyPublication['state'] | null;
+  published: number;
+};
 
 export interface LegacyImportSessions {
   configured: boolean;
