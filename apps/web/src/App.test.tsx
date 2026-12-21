@@ -143,7 +143,7 @@ function listResponse(page = 1, items = [project], total = 1) {
   return { items, total, page, pageSize: 12, categories: ['Home', 'Toys'], fileTypes: ['mesh', 'source'], scan };
 }
 
-function mockApi(role: 'operator' | 'requester' = 'requester', options: { restricted?: boolean; recommended?: boolean; queueConflict?: boolean; sourceUnavailable?: boolean; storageKind?: 'managed' | 'legacy'; isBoundary?: boolean } = {}) {
+function mockApi(role: 'operator' | 'requester' = 'requester', options: { legacyQueue?: boolean; restricted?: boolean; recommended?: boolean; queueConflict?: boolean; sourceUnavailable?: boolean; storageKind?: 'managed' | 'legacy'; isBoundary?: boolean } = {}) {
   const calls: Array<{ path: string; init?: RequestInit }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
@@ -190,11 +190,13 @@ function mockApi(role: 'operator' | 'requester' = 'requester', options: { restri
         ...printRequest,
         selected: [{ ...printRequest.selected[0], available: false, unavailableReason: 'asset_missing', downloadUrl: null }],
       } : printRequest;
-      return jsonResponse({ items: role === 'operator' ? [request, ...queuedRequests] : [request] });
+      const queued = options.legacyQueue ? [{...queuedRequests[0], selected: [{...request.selected[0], available: false, unavailableReason: 'not_printable'}]}] : queuedRequests;
+      return jsonResponse({ items: role === 'operator' ? [request, ...queued] : [request] });
     }
     if (path === '/api/requests/queue') {
       if (method === 'PUT' && options.queueConflict) return jsonResponse({ message: 'Queue changed' }, 409);
-      return jsonResponse({ items: queuedRequests, revision: 4, selectedNextId: 'queue-1' });
+      const queued = options.legacyQueue ? [{...queuedRequests[0], selected: [{...printRequest.selected[0], available: false, unavailableReason: 'not_printable'}]}] : queuedRequests;
+      return jsonResponse({ items: queued, revision: 4, selectedNextId: 'queue-1' });
     }
     if (path === '/api/requests/queue/next' && method === 'POST') return jsonResponse({ items: queuedRequests, revision: 5, selectedNextId: 'queue-2' });
     if (path === '/api/requests/request-1' && method === 'GET') return jsonResponse({ request: printRequestDetail });
@@ -497,6 +499,16 @@ it('loads detail-only request history when its disclosure opens', async () => {
   expect(screen.getByText('Ready for the next batch.')).toBeTruthy();
   expect(screen.getByText('Moved in queue from 2 to 1')).toBeTruthy();
   expect(calls.some(({ path, init }) => path === '/api/requests/request-1' && (init?.method || 'GET') === 'GET')).toBe(true);
+});
+
+it('offers a confirmed decline rather than starting an unprintable legacy queue entry', async () => {
+  const { calls } = await signIn('operator', { legacyQueue: true });
+  fireEvent.click(screen.getByRole('link', { name: 'Queue' }));
+  const blocked = within(await screen.findByRole('region', {name: 'Blocked'}));
+  expect(blocked.queryByRole('button', {name: 'Mark printing'})).toBeNull();
+  fireEvent.click(blocked.getByRole('button', {name: 'Decline'}));
+  fireEvent.click(blocked.getByRole('button', {name: 'Confirm decline'}));
+  await waitFor(() => expect(calls.find(c => c.path === '/api/requests/queue-1' && c.init?.method === 'PATCH')?.init?.body).toBe(JSON.stringify({action: 'decline', expectedRevision: 4})));
 });
 
 it('preserves an unsaved queue draft until it is saved', async () => {

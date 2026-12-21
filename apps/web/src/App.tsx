@@ -84,6 +84,7 @@ function unavailableSourceMessage(reason?: string | null): string {
     version_missing: 'The selected file version is no longer available.',
     version_not_current: 'The selected file version is no longer current or available.',
     migration_required: 'This project is not active in the managed library. Ask an operator to migrate and activate it.',
+    not_printable: 'This older request contains a file that cannot be printed. Close the request and select a printable file.',
     library_offline: 'Library storage is offline; the source cannot be checked right now.',
   };
   return messages[reason ?? ''] ?? 'One or more requested source files are no longer available.';
@@ -512,6 +513,7 @@ function RequestCard({
   const status = request.status.toLowerCase();
   const canCancel = !isOperator && ['requested', 'queued', 'failed'].includes(status);
   const canReview = isOperator && status === 'requested';
+  const legacySelection = request.selected.some(s => s.unavailableReason === 'not_printable');
   const canStart = isOperator && status === 'queued' && selectedNextId === request.id;
   const canComplete = isOperator && status === 'printing';
   const requestDate = formatDate(request.createdAt || request.updatedAt);
@@ -577,14 +579,14 @@ function RequestCard({
       </ul>}
       {request.selected.some((selection) => selection.available === false) && (
         <div className="source-warning" role="status"><p>{unavailableSourceMessage(request.selected.find((selection) => selection.unavailableReason)?.unavailableReason)}</p>
-          <p>Restore the original managed files, then refresh. To use different files, close this request and <Link to={`/projects/${request.projectId}`}>choose a new selection</Link>.</p></div>
+          <p>{!legacySelection && 'Restore the original managed files, then refresh. '}To use different files, close this request and <Link to={`/projects/${request.projectId}`}>choose a new selection</Link>.</p></div>
       )}
       {isOperator && (canReview || status === 'queued' || status === 'printing' || status === 'failed') && (
         <label className="operator-note">Operator note
           <input disabled={busy} maxLength={2000} onChange={(event) => setNote(event.target.value)} placeholder="Optional note for this request" value={note} />
         </label>
       )}
-      {isOperator && status === 'queued' && <div className="printer-assignment">
+      {isOperator && status === 'queued' && !legacySelection && <div className="printer-assignment">
         <label>Printer<select aria-label="Printer" value={printer ?? request.printer?.id ?? ''} onChange={e => setPrinter(e.target.value)}><option value="">Unassigned</option>{printers.filter(p => p.available || p.id === request.printer?.id).map(p => <option key={p.id} value={p.id} disabled={!p.available}>{p.name}</option>)}</select></label>
         <button className="button button-outline" disabled={busy} onClick={() => void act('assign')}>Assign printer</button></div>}
       {confirm ? <div className="request-actions" role="group" aria-label="Confirm decision">
@@ -596,8 +598,9 @@ function RequestCard({
           <button className="button button-primary" disabled={busy} onClick={() => void act('approve')} type="button">Approve and queue</button>
           <button className="button button-outline" disabled={busy} onClick={() => void act('decline')} type="button">Decline</button>
         </>}
-        {isOperator && status === 'queued' && selectedNextId !== request.id && <button className="button button-outline" disabled={busy} onClick={() => void onSelectNext(request.id)} type="button">Choose next</button>}
-        {canStart && <button className="button button-primary" disabled={busy} onClick={() => void act('start')} type="button">Mark printing</button>}
+        {isOperator && status === 'queued' && legacySelection && <button className="button button-outline" disabled={busy} onClick={() => void act('decline')}>Decline</button>}
+        {isOperator && status === 'queued' && !legacySelection && selectedNextId !== request.id && <button className="button button-outline" disabled={busy} onClick={() => void onSelectNext(request.id)} type="button">Choose next</button>}
+        {canStart && !legacySelection && <button className="button button-primary" disabled={busy} onClick={() => void act('start')} type="button">Mark printing</button>}
         {canComplete && <button className="button button-primary" disabled={busy} onClick={() => void act('complete')} type="button">Mark completed</button>}
         {canComplete && <button className="button button-outline" disabled={busy || !note.trim()} onClick={() => void act('fail')}>Record failure</button>}
         {canComplete && <small>To record a failure, enter a reason in the operator note.</small>}
