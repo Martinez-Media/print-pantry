@@ -1,0 +1,130 @@
+// Run against a new database and disposable stores; never reuse an application's DATABASE_URL.
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import process from 'node:process';
+import { URL } from 'node:url';
+import console from 'node:console';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createPool, runMigrations } from '@print-pantry/db';
+import { hashPassword } from '../apps/api/dist/auth.js';
+import { runLibraryCli } from '../apps/api/dist/library-cli.js';
+import { createServer } from 'vite';
+
+const adminUrl = new URL(process.env.PANTRY_E2E_ADMIN_URL);
+assert.equal(adminUrl.pathname, '/postgres', 'Use the postgres maintenance DB on a dedicated PostgreSQL instance');
+assert.equal(adminUrl.search, '', 'Use an explicit admin connection without query overrides');
+const dbName = `print_pantry_e2e_${randomBytes(8).toString('hex')}`;
+const admin = createPool(adminUrl.href);
+const url = new URL(adminUrl);
+url.pathname = `/${dbName}`;
+const root = await mkdtemp(join(tmpdir(), 'print-pantry-e2e-'));
+const managed = join(root, 'managed');
+const legacy = join(root, 'legacy');
+const password = randomUUID();
+const webPort = Number(process.env.PANTRY_E2E_WEB_PORT ?? 5173);
+const apiPort = Number(process.env.PANTRY_E2E_API_PORT ?? 3000);
+const baseURL = `http://127.0.0.1:${webPort}`;
+const apiURL = `http://127.0.0.1:${apiPort}`;
+const env = { ...process.env, DATABASE_URL: url.href, NODE_ENV: 'development',
+  LEGACY_LIBRARY_ROOT: legacy, IMPORT_STORAGE_ROOT: join(root, 'intake'), MANAGED_LIBRARY_ROOT: managed,
+  MANAGED_CLIENT_MOUNT_PREFIX: '/synthetic-managed', AI_SETTINGS_KEY_FILE: join(root, 'ai.key'),
+  COOKIE_SECURE: 'false', API_PORT: String(apiPort), WEB_PORT: String(webPort),
+  PANTRY_E2E_BASE_URL: baseURL, PANTRY_E2E_SYNTHETIC: '1', PANTRY_E2E_PASSWORD: password,
+  PANTRY_E2E_SYNTHETIC_LIBRARY_ROOT: managed };
+const children = [];
+const stop = new globalThis.AbortController();
+process.once('SIGINT', () => stop.abort());
+process.once('SIGTERM', () => stop.abort());
+function start(args, cwd) {
+  stop.signal.throwIfAborted();
+  const child = spawn(process.execPath, args, { cwd, env, stdio: 'inherit' });
+  children.push(child);
+  return child;
+}
+async function ready(child, endpoint) {
+  for (let i = 0; i < 100; i++) {
+    assert.equal(child.exitCode, null, `Server exited before ${endpoint} became ready`);
+    try {
+      if ((await globalThis.fetch(endpoint, { signal: globalThis.AbortSignal.timeout(1000) })).ok) {
+        await delay(100);
+        assert.equal(child.exitCode, null);
+        return;
+      }
+    } catch (error) { if (!(error instanceof TypeError)) throw error; }
+    await delay(100);
+  }
+  throw new Error(`Server did not become ready: ${endpoint}`);
+}
+async function library(...args) {
+  stop.signal.throwIfAborted();
+  let json;
+  const code = await runLibraryCli([...args, '--url', apiURL, '--username', 'syntheticoperator',
+    '--password-stdin', '--wait', '--json'], { password: async () => password, out: value => { json = JSON.parse(value); } });
+  assert.equal(code, 0, `Adoption stage failed: ${args[0]}`);
+  return json;
+}
+let created = false;
+let web;
+try {
+  await admin.query(`CREATE DATABASE ${dbName} TEMPLATE template0`);
+  created = true;
+  await runMigrations(url.href);
+  const db = createPool(url.href);
+  try {
+    const hash = await hashPassword(password);
+    for (const role of ['operator', 'requester']) {
+      await db.query('INSERT INTO users (username,password_hash,role) VALUES ($1,$2,$3)', [`synthetic${role}`, hash, role]);
+    }
+    const trusted = await db.query("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='can_access_source_files'");
+    if (trusted.rowCount) await db.query("UPDATE users SET can_access_source_files=true WHERE username='syntheticrequester'");
+  } finally { await db.end(); }
+  for (const [name, files] of [['Desk Tray', ['part 01.stl', 'part 02.stl']], ['Cable Clip', ['clip.stl']]]) {
+    const dir = join(legacy, 'Household', name);
+    await mkdir(dir, { recursive: true });
+    for (const file of files) {
+      const solid = file === 'part 01.stl' ? 'tray one' : file === 'part 02.stl' ? 'tray two' : 'clip';
+      await writeFile(join(dir, file), `solid ${solid}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid ${solid}\n`);
+    }
+  }
+  await mkdir(managed);
+  await mkdir(env.IMPORT_STORAGE_ROOT);
+  await ready(start(['apps/api/dist/index.js']), `${apiURL}/ready`);
+  await library('index');
+  const plan = await library('plan');
+  assert.equal(plan.total, 2);
+  await library('copy', plan.id, '--fingerprint', plan.fingerprint, '--confirm-retained-copies', '--acknowledge-warnings');
+  const activated = await library('activate', plan.id, '--fingerprint', plan.fingerprint, '--confirm-activation');
+  assert.equal(activated.counts.activated, 2);
+  web = await createServer({ root: 'apps/web', mode: 'synthetic', envDir: false,
+    server: { port: webPort, strictPort: true, host: process.env.PANTRY_E2E_WEB_BIND ?? '127.0.0.1',
+      proxy: { '/api': { target: apiURL, rewrite: path => path.replace(/^\/api/, '') } } } });
+  await web.listen();
+  if (process.argv.includes('--serve')) {
+    // Separate host browser: expose only generated fixture parameters, in the private fixture directory.
+    await writeFile(join(root, 'browser.json'), JSON.stringify({ password, managed }), { mode: 0o600 });
+    console.log(`Synthetic fixture ready: ${root}/browser.json`);
+    if (!stop.signal.aborted) await once(stop.signal, 'abort');
+  } else {
+    const [code] = await once(start(['node_modules/@playwright/test/cli.js', 'test', 'tests/browser', '--workers=1']), 'exit', { signal: stop.signal });
+    assert.equal(code, 0, 'Browser journeys failed');
+  }
+} finally {
+  if (web) await web.close();
+  for (const child of children.reverse()) {
+    if (child.exitCode === null && child.signalCode === null) {
+      const stopped = once(child, 'exit');
+      child.kill('SIGTERM');
+      await stopped;
+    }
+  }
+  try {
+    if (created) await admin.query(`DROP DATABASE ${dbName}`);
+  } finally {
+    await Promise.all([admin.end(), rm(root, { recursive: true })]);
+  }
+}

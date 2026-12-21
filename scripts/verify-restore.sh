@@ -54,17 +54,23 @@ admin_identity="$(query_admin "SELECT coalesce(inet_server_addr()::text, 'local'
 [[ "$(query_admin "SELECT count(*) FROM pg_database WHERE datname = '$RESTORE_DATABASE_NAME'")" == 0 ]] ||
   fail "Restore target already exists; choose a new name. Nothing was modified."
 
-tables=(app_metadata categories projects project_boundary_overrides assets asset_versions
-  scan_runs scan_errors users sessions print_requests print_request_files
-  print_request_history request_queue_state import_requests import_submissions
-  import_events project_sources import_intakes import_uploads import_files source_discovery_previews
-  library_reorganization_plans library_migrations library_migration_projects
-  library_adoption_runs library_adoption_items)
+# Use the versioned application schema, never the source DB, as the authority.
+meta="$(dirname "${BASH_SOURCE[0]}")/../packages/db/drizzle/meta"
+inventory="$(perl -MJSON::PP -e '
+  sub read_json { open my $f, "<", $_[0] or die "$_[0]: $!"; local $/; decode_json(<$f>) }
+  my $dir = shift;
+  my $idx = read_json("$dir/_journal.json")->{entries}[-1]{idx};
+  defined($idx) && $idx =~ /^\d+$/ or die "Invalid migration journal";
+  my $tables = read_json(sprintf("%s/%04d_snapshot.json", $dir, $idx))->{tables};
+  exists $tables->{"public.app_metadata"} or die "Missing Print Pantry metadata";
+  for (sort keys %$tables) { /^public\.([a-z_][a-z0-9_]*)$/ or die "Unsupported table name"; print "$1\n" }
+' "$meta")" || fail "Cannot read table inventory from this release's Drizzle snapshot (Perl JSON::PP required)."
+mapfile -t tables <<< "$inventory"
 for table in "${tables[@]}"; do
   [[ "$(query_source "SELECT to_regclass('public.$table') IS NOT NULL")" == t ]] ||
     fail "Source is missing public.$table; apply application migrations before backing up."
 done
-[[ "$(query_source "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public', 'information_schema', 'drizzle') AND nspname NOT LIKE 'pg_%'")" == 0 ]] ||
+[[ "$(query_source "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public', 'information_schema', 'drizzle') AND nspname !~ '^pg_'")" == 0 ]] ||
   fail "Source has unrelated schemas; refuse to export another application's data."
 printf -v quoted_tables "'%s'," "${tables[@]}"
 quoted_tables="${quoted_tables%,}"
