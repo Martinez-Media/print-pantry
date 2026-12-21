@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { eq, inArray, like } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDatabase, createPool, runMigrations, schema } from '@print-pantry/db';
+import sharp from 'sharp';
 import { classifyLibraryExtension, createLibraryIndexer, inspectThreeMfKind, Invalid3mfError, read3mfGeometryFromHandle, read3mfThumbnail, read3mfThumbnailFromHandle,
-  ScanInProgressError } from './index.js';
+  readThreeMfThumbnail, ScanInProgressError } from './index.js';
+import { inspectThreeMf } from './preview.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url) throw new Error('TEST_DATABASE_URL must point to an isolated test database');
@@ -52,6 +54,10 @@ function zipFixture(files: Record<string, Buffer> | [string, Buffer][]): Buffer 
   end.writeUInt32LE(centralSize, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...local, ...central, end]);
+}
+
+function thumbnailFixture() {
+  return sharp({ create: { width: 3, height: 2, channels: 3, background: '#ff5522' } }).png().toBuffer();
 }
 
 async function fixture(path: string, content: string | Buffer = 'solid fixture'): Promise<void> {
@@ -109,6 +115,99 @@ afterEach(async () => {
 });
 
 describe('read-only catalog reconciliation', () => {
+  it('chooses 3MF thumbnails by primary, plate number, full size and format', async () => {
+    const png = await thumbnailFixture();
+    const jpeg = await sharp(png).jpeg().toBuffer();
+    const file = join(root, 'plates.3mf');
+    const write = (images: Record<string, Buffer>) => writeFile(file, zipFixture({
+      '[Content_Types].xml': Buffer.from('<Types/>'), '3D/3dmodel.model': Buffer.from('<model/>'),
+      '3D/Textures/thumbnail.png': png, 'Metadata/top_1.png': png, 'Metadata/pick_1.png': png,
+      '3D/Textures/plate_1.png': png, ...images,
+    }));
+    await write({});
+    expect(await inspectThreeMf(file)).toBeNull();
+    const small = { 'Metadata/plate_10.png': png, 'Metadata/PLATE_2_SMALL.PNG': png };
+    const dim = { ...small, 'Metadata/plate_no_light_2.png': png };
+    const full = { ...dim, 'Metadata/plate_2.jpeg': jpeg };
+    for (const [images, expected] of [
+      [small, 'Metadata/PLATE_2_SMALL.PNG'],
+      [dim, 'Metadata/plate_no_light_2.png'],
+      [full, 'Metadata/plate_2.jpeg'],
+      [{ ...full, 'Metadata/plate_2.png': png }, 'Metadata/plate_2.png'],
+      [{ ...full, 'Metadata/thumbnail.jpg': jpeg }, 'Metadata/thumbnail.jpg'],
+    ] as const) {
+      await write(images);
+      expect(await inspectThreeMf(file)).toBe(expected);
+    }
+    await write(full);
+    expect(await readThreeMfThumbnail(file, 'Metadata/plate_2.jpeg')).toEqual({ contentType: 'image/jpeg', bytes: jpeg });
+    await expect(readThreeMfThumbnail(file, '3D/Textures/thumbnail.png')).rejects.toThrow('thumbnail not found');
+  });
+
+  it('rejects invalid 3MF plate images within the recognized filenames', async () => {
+    const png = await thumbnailFixture();
+    const file = join(root, 'plates.3mf');
+    for (const [name, bytes, error] of [
+      ['plate_1.png', png.subarray(0, 32), 'Invalid 3MF thumbnail'],
+      ['plate_1.jpg', png, 'Invalid 3MF thumbnail'],
+      ['plate_1.png', Buffer.alloc(4 * 1024 * 1024 + 1), 'thumbnail exceeds size limit'],
+    ] as const) {
+      await writeFile(file, zipFixture({
+        '[Content_Types].xml': Buffer.from('<Types/>'), '3D/3dmodel.model': Buffer.from('<model/>'),
+        [`Metadata/${name}`]: bytes, 'Metadata/plate_2.png': png,
+      }));
+      await expect(read3mfThumbnail(file)).rejects.toThrow(error);
+    }
+  });
+
+  it('streams and deterministically samples a multipart build larger than 16 MiB', async () => {
+    const faceCount = 300_000;
+    const face = '<triangle v1="0" v2="1" v3="2" pid="1" p1="123456789" p2="1" p3="1"/>';
+    const xml = `<model><resources><object id="1"><mesh><vertices>
+      <vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="2" z="0"/>
+      </vertices><triangles>${face.repeat(faceCount)}</triangles></mesh></object></resources></model>`;
+    expect(Buffer.byteLength(xml)).toBeGreaterThan(16 * 1024 * 1024);
+    const file = join(root, 'large.3mf');
+    await writeFile(file, zipFixture({
+      '3D/Objects/part.model': Buffer.from(xml),
+      '3D/3dmodel.model': Buffer.from(`<model xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+        <resources><object id="2"><components>
+        <component p:path="/3D/Objects/part.model" objectid="1" transform="2 0 0 0 2 0 0 0 1 4 0 0"/>
+        </components></object></resources><build>
+        <item objectid="2" transform="0 1 0 -1 0 0 0 0 1 10 1 0"/>
+        <item objectid="2" transform="1 0 0 0 1 0 0 0 1 20 0 0"/>
+        </build></model>`),
+    }));
+    const handle = await open(file);
+    try {
+      const { sampled, triangles } = await read3mfGeometryFromHandle(handle);
+      expect(sampled).toBe(true);
+      expect(triangles).toHaveLength(75_000);
+      expect(triangles[37_499]).toEqual([[10, 5, 0], [10, 7, 0], [6, 5, 0]]);
+      expect(triangles[37_500]).toEqual([[24, 0, 0], [26, 0, 0], [24, 4, 0]]);
+    } finally { await handle.close(); }
+  });
+
+  it('rejects oversized XML sections, invalid geometry and overexpanded component builds', async () => {
+    const mesh = `<object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/></vertices>
+      <triangles><triangle v1="0" v2="0" v3="0"/></triangles></mesh></object>`;
+    const componentTree = Array.from({ length: 18 }, (_, i) =>
+      `<object id="${i + 2}"><components>${`<component objectid="${i + 1}"/>`.repeat(2)}</components></object>`).join('');
+    const file = join(root, 'unsupported.3mf');
+    for (const [xml, error] of [
+      [`<model><!--${'a'.repeat(256 * 1024)}--></model>`, 'XML section exceeds size limit'],
+      [`<model><resources>${mesh.replace('v3="0"', 'v3="1"')}</resources></model>`, 'invalid vertex'],
+      ['<!DOCTYPE model><model/>', 'cannot contain a doctype'],
+      ['<model><resources><object id="1"><components><component objectid="1"/></components></object></resources><build><item objectid="1"/></build></model>', 'component cycle'],
+      [`<model><resources>${mesh}${componentTree}</resources><build><item objectid="19"/></build></model>`, 'component expansion exceeds limit'],
+    ]) {
+      await writeFile(file, zipFixture({ '3D/3dmodel.model': Buffer.from(xml) }));
+      const handle = await open(file);
+      try { await expect(read3mfGeometryFromHandle(handle)).rejects.toThrow(error); }
+      finally { await handle.close(); }
+    }
+  });
+
   it('exports the shared, case-insensitive library extension classifier', () => {
     expect(['.STL', '.step', '.png', '.webloc', '.gcode', '.unknown'].map(classifyLibraryExtension))
       .toEqual(['mesh', 'source', 'image', 'document', 'print', 'other']);
@@ -519,10 +618,7 @@ describe('read-only catalog reconciliation', () => {
     const errors = await db.select().from(schema.scanErrors).where(eq(schema.scanErrors.runId, result.id));
     expect(errors.map((error) => error.code)).toContain('INVALID_PREVIEW');
     expect(await readFile(join(root, prefix, 'Category/Sub/Project/broken.3mf'), 'utf8')).toBe('not a zip');
-    const png = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==',
-      'base64',
-    );
+    const png = await thumbnailFixture();
     const valid = join(root, prefix, 'Category/Sub/Project/valid.3mf');
     await writeFile(valid, zipFixture({
       '[Content_Types].xml': Buffer.from('<Types/>'),
@@ -557,10 +653,7 @@ describe('read-only catalog reconciliation', () => {
     } finally {
       await invalidHandle.close();
     }
-    const png = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==',
-      'base64',
-    );
+    const png = await thumbnailFixture();
     const file = join(root, prefix, 'Category/Sub/Project/valid.3mf');
     await writeFile(file, zipFixture({
       '[Content_Types].xml': Buffer.from('<Types/>'),

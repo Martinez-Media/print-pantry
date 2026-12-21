@@ -2,10 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
-import { createLibraryIndexer, read3mfThumbnailFromHandle } from '@print-pantry/indexer';
+import { createLibraryIndexer, read3mfGeometryFromHandle, read3mfThumbnailFromHandle } from '@print-pantry/indexer';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from './auth.js';
+import { fixtureZip } from './import-fixture.js';
 import { buildServer } from './server.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -64,6 +65,16 @@ beforeAll(async () => {
   await sharp({ create: { width: 800, height: 640, channels: 3, background: '#458844' } })
     .withExif({ IFD0: { ImageDescription: 'Private synthetic image metadata' } }).png()
     .toFile(path.join(projectFolder, 'cover.png'));
+  const plate = await sharp({ create: { width: 800, height: 640, channels: 3, background: '#884488' } })
+    .withExif({ IFD0: { ImageDescription: 'Private plate metadata' } }).jpeg().toBuffer();
+  await writeFile(path.join(projectFolder, 'files', 'slicer.3mf'), fixtureZip([
+    { name: '[Content_Types].xml', bytes: Buffer.from('<Types/>') },
+    { name: '3D/3dmodel.model', bytes: Buffer.from(`<model><resources><object id="1"><mesh><vertices>
+      <vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/>
+      </vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources>
+      <build><item objectid="1"/></build></model>`) },
+    { name: 'Metadata/plate_1.jpg', bytes: plate, compressed: true },
+  ]));
   await writeFile(path.join(outside, 'private.stl'), 'outside the library');
   indexer = createLibraryIndexer({ db: createDatabase(pool), root, hashConcurrency: 2 });
   const scan = await scanLibrary();
@@ -75,7 +86,7 @@ beforeAll(async () => {
     [username, requesterName, restrictedName, passwordHash],
   );
   server = buildServer(pool, {
-    pool, root, indexer, read3mfThumbnail: read3mfThumbnailFromHandle, secureCookie: false,
+    pool, root, indexer, read3mfThumbnail: read3mfThumbnailFromHandle, read3mfGeometry: read3mfGeometryFromHandle, secureCookie: false,
     managedRoot: root, managedClientMountPrefix: '/Volumes/Synthetic Library',
     importStorage: { managedRoot: root, intakeRoot: intake },
   });
@@ -216,6 +227,24 @@ describe('authenticated catalog and local files', () => {
       expect(await sharp(restrictedImage.rawPayload).metadata()).toMatchObject({ width: 640, height: 512 });
       expect((await sharp(restrictedImage.rawPayload).metadata()).exif).toBeUndefined();
       expect((await sharp(originalImage.rawPayload).metadata()).exif).toBeDefined();
+      const slicer = project.files.find((file: { name: string }) => file.name === 'slicer.3mf');
+      expect(slicer).toMatchObject({ downloadUrl: null, geometryUrl: null });
+      const plateUrl = `/catalog/assets/${slicer.id}/preview`;
+      const restrictedPlate = await server.inject({ url: plateUrl, headers });
+      expect(restrictedPlate.statusCode).toBe(200);
+      expect(restrictedPlate.headers['content-type']).toBe('image/png');
+      expect(await sharp(restrictedPlate.rawPayload).metadata()).toMatchObject({ width: 640, height: 512 });
+      expect((await sharp(restrictedPlate.rawPayload).metadata()).exif).toBeUndefined();
+      const sourceHeaders = { cookie: operatorCookie };
+      const sourcePlate = await server.inject({ url: plateUrl, headers: sourceHeaders });
+      expect(sourcePlate.statusCode).toBe(200);
+      expect(sourcePlate.headers['content-type']).toBe('image/jpeg');
+      expect((await sharp(sourcePlate.rawPayload).metadata()).exif).toBeDefined();
+      const geometryUrl = `/catalog/assets/${slicer.id}/geometry`;
+      expect((await server.inject({ url: geometryUrl, headers })).statusCode).toBe(403);
+      expect((await server.inject({ url: geometryUrl, headers: sourceHeaders })).json()).toEqual({
+        triangles: [[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], sampled: false,
+      });
       for (const action of ['download', 'geometry']) {
         expect((await server.inject({ url: `/catalog/assets/${part.id}/${action}`, headers })).statusCode).toBe(403);
       }
@@ -255,7 +284,7 @@ describe('authenticated catalog and local files', () => {
     const project = detail.json().project;
     expect(project.isBoundary).toBe(false);
     expect(project.files.map((file: { name: string }) => file.name))
-      .toEqual(['cover.png', 'part 02.stl', 'part 10.stl']);
+      .toEqual(['cover.png', 'part 02.stl', 'part 10.stl', 'slicer.3mf']);
     const part = project.files.find((file: { name: string }) => file.name === 'part 02.stl');
     expect(part.relativePath).toBe('files/part 02.stl');
     expect(part.clientPath).toContain('files/part 02.stl');
