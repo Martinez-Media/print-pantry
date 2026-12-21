@@ -209,6 +209,11 @@ describe('authenticated catalog and local files', () => {
     expect(page.items[0].clientPath).toBeNull();
     const id = page.items[0].id;
     await pool.query('UPDATE projects SET notes = $2 WHERE id = $1', [id, term]);
+    const stalePlate = await pool.query<{ id: string }>(
+      `UPDATE asset_versions SET validation_error = 'Stale embedded thumbnail validation'
+       WHERE id = (SELECT current_version_id FROM assets WHERE project_id = $1 AND name = 'slicer.3mf') RETURNING id`, [id],
+    );
+    expect(stalePlate.rowCount).toBe(1);
     try {
       const detail = await server.inject({ url: `/catalog/projects/${id}`, headers });
       expect(detail.statusCode).toBe(200);
@@ -228,8 +233,8 @@ describe('authenticated catalog and local files', () => {
       expect((await sharp(restrictedImage.rawPayload).metadata()).exif).toBeUndefined();
       expect((await sharp(originalImage.rawPayload).metadata()).exif).toBeDefined();
       const slicer = project.files.find((file: { name: string }) => file.name === 'slicer.3mf');
-      expect(slicer).toMatchObject({ downloadUrl: null, geometryUrl: null });
-      const plateUrl = `/catalog/assets/${slicer.id}/preview`;
+      expect(slicer).toMatchObject({ downloadUrl: null, geometryUrl: null, previewUrl: expect.any(String) });
+      const plateUrl = slicer.previewUrl.replace('/api/', '/');
       const restrictedPlate = await server.inject({ url: plateUrl, headers });
       expect(restrictedPlate.statusCode).toBe(200);
       expect(restrictedPlate.headers['content-type']).toBe('image/png');
@@ -251,6 +256,7 @@ describe('authenticated catalog and local files', () => {
       expect((await server.inject({ url: `/catalog/projects?q=${term}`, headers })).json().total).toBe(0);
       expect((await server.inject({ url: `/catalog/projects?q=${term}`, headers: { cookie: operatorCookie } })).json().total).toBe(1);
     } finally {
+      await pool.query('UPDATE asset_versions SET validation_error = NULL WHERE id = $1', [stalePlate.rows[0].id]);
       await pool.query('UPDATE projects SET notes = NULL WHERE id = $1', [id]);
     }
   });

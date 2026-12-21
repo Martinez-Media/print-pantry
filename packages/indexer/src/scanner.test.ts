@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdtemp, mkdir, open, readFile, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { eq, inArray, like } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDatabase, createPool, runMigrations, schema } from '@print-pantry/db';
@@ -21,30 +22,36 @@ let prefix = '';
 let offlineRoot = '';
 const runIds: string[] = [];
 
-function zipFixture(files: Record<string, Buffer> | [string, Buffer][]): Buffer {
+function zipFixture(files: Record<string, Buffer> | [string, Buffer][], compressed = false): Buffer {
   const entries = Array.isArray(files) ? files : Object.entries(files);
   const local: Buffer[] = [];
   const central: Buffer[] = [];
   let offset = 0;
   for (const [name, content] of entries) {
     const filename = Buffer.from(name);
+    const stored = compressed ? deflateRawSync(content) : content;
+    const checksum = crc32(content);
     const header = Buffer.alloc(30);
     header.writeUInt32LE(0x04034b50, 0);
     header.writeUInt16LE(20, 4);
-    header.writeUInt32LE(content.length, 18);
+    header.writeUInt16LE(compressed ? 8 : 0, 8);
+    header.writeUInt32LE(checksum, 14);
+    header.writeUInt32LE(stored.length, 18);
     header.writeUInt32LE(content.length, 22);
     header.writeUInt16LE(filename.length, 26);
-    local.push(header, filename, content);
+    local.push(header, filename, stored);
     const directory = Buffer.alloc(46);
     directory.writeUInt32LE(0x02014b50, 0);
     directory.writeUInt16LE(20, 4);
     directory.writeUInt16LE(20, 6);
-    directory.writeUInt32LE(content.length, 20);
+    directory.writeUInt16LE(compressed ? 8 : 0, 10);
+    directory.writeUInt32LE(checksum, 16);
+    directory.writeUInt32LE(stored.length, 20);
     directory.writeUInt32LE(content.length, 24);
     directory.writeUInt16LE(filename.length, 28);
     directory.writeUInt32LE(offset, 42);
     central.push(directory, filename);
-    offset += header.length + filename.length + content.length;
+    offset += header.length + filename.length + stored.length;
   }
   const centralSize = central.reduce((size, chunk) => size + chunk.length, 0);
   const end = Buffer.alloc(22);
@@ -150,6 +157,7 @@ describe('read-only catalog reconciliation', () => {
     for (const [name, bytes, error] of [
       ['plate_1.png', png.subarray(0, 32), 'Invalid 3MF thumbnail'],
       ['plate_1.jpg', png, 'Invalid 3MF thumbnail'],
+      ['plate_1.png', await sharp({ create: { width: 4001, height: 4000, channels: 3, background: '#112233' } }).png().toBuffer(), 'Invalid 3MF thumbnail'],
       ['plate_1.png', Buffer.alloc(4 * 1024 * 1024 + 1), 'thumbnail exceeds size limit'],
     ] as const) {
       await writeFile(file, zipFixture({
@@ -161,9 +169,10 @@ describe('read-only catalog reconciliation', () => {
   });
 
   it('streams and deterministically samples a multipart build larger than 16 MiB', async () => {
-    const faceCount = 300_000;
-    const face = '<triangle v1="0" v2="1" v3="2" pid="1" p1="123456789" p2="1" p3="1"/>';
+    const faceCount = 256_000;
+    const face = '<triangle v1="125000" v2="125001" v3="125002" pid="1" p1="1"/>';
     const xml = `<model><resources><object id="1"><mesh><vertices>
+      ${'<vertex x="0" y="0" z="0"/>'.repeat(125_000)}
       <vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="2" z="0"/>
       </vertices><triangles>${face.repeat(faceCount)}</triangles></mesh></object></resources></model>`;
     expect(Buffer.byteLength(xml)).toBeGreaterThan(16 * 1024 * 1024);
@@ -177,15 +186,36 @@ describe('read-only catalog reconciliation', () => {
         <item objectid="2" transform="0 1 0 -1 0 0 0 0 1 10 1 0"/>
         <item objectid="2" transform="1 0 0 0 1 0 0 0 1 20 0 0"/>
         </build></model>`),
-    }));
+    }, true));
     const handle = await open(file);
+    let turns = 0;
+    const timer = setInterval(() => { turns++; }, 10);
     try {
       const { sampled, triangles } = await read3mfGeometryFromHandle(handle);
       expect(sampled).toBe(true);
       expect(triangles).toHaveLength(75_000);
       expect(triangles[37_499]).toEqual([[10, 5, 0], [10, 7, 0], [6, 5, 0]]);
       expect(triangles[37_500]).toEqual([[24, 0, 0], [26, 0, 0], [24, 4, 0]]);
-    } finally { await handle.close(); }
+      expect(turns).toBeGreaterThan(1);
+    } finally {
+      clearInterval(timer);
+      await handle.close();
+    }
+  });
+
+  it('caps aggregate 3MF part bytes and mesh records independently', async () => {
+    const file = join(root, 'aggregate.3mf');
+    const part = Buffer.alloc(16 * 1024 * 1024 + 1, ' ');
+    await writeFile(file, zipFixture({ '3D/3dmodel.model': part, '3D/part.model': part }, true));
+    const bytes = await open(file);
+    try { await expect(read3mfGeometryFromHandle(bytes)).rejects.toThrow('model exceeds size limit'); }
+    finally { await bytes.close(); }
+    const vertex = '<vertex x="0" y="0" z="0"/>';
+    const xml = Buffer.from(`<model><resources><object id="1"><mesh><vertices>${vertex.repeat(375_001)}</vertices></mesh></object></resources></model>`);
+    await writeFile(file, zipFixture({ '3D/3dmodel.model': xml, '3D/part.model': xml }, true));
+    const records = await open(file);
+    try { await expect(read3mfGeometryFromHandle(records)).rejects.toThrow('mesh exceeds record limit'); }
+    finally { await records.close(); }
   });
 
   it('rejects oversized XML sections, invalid geometry and overexpanded component builds', async () => {

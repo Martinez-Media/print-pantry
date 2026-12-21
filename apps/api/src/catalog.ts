@@ -60,7 +60,8 @@ const idParams = { type: 'object', required: ['id'], properties: { id: { type: '
 const projectParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: projectIdPattern } } } as const;
 const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const previewable = `a.current_version_id IS NOT NULL AND
-  NOT EXISTS (SELECT 1 FROM asset_versions v WHERE v.id = a.current_version_id AND v.validation_error IS NOT NULL)
+  (lower(a.extension) = '.3mf' OR
+    NOT EXISTS (SELECT 1 FROM asset_versions v WHERE v.id = a.current_version_id AND v.validation_error IS NOT NULL))
   AND ((a.kind = 'image' AND lower(a.extension) IN ('.png','.jpg','.jpeg','.gif','.webp'))
   OR (a.kind = 'mesh' AND lower(a.extension) IN ('.stl','.3mf')))`;
 const searchableProject = `coalesce(p.name,'') || ' ' || coalesce(p.description,'') ||
@@ -147,6 +148,8 @@ function assetResponse(row: AssetRow, sourceAccess: boolean, mount?: string) {
   const folders = row.project_relative_path.split('/').slice(0, -1);
   const variantFolders = folders.filter((folder) =>
     !['files', 'stl', '3mf', 'obj', 'models', 'docs', 'exports', 'images', 'source', 'sources'].includes(folder.toLowerCase()));
+  const extension = row.extension.toLowerCase();
+  const previewEligible = !row.missing_at && (!row.validation_error || extension === '.3mf');
   return {
     id: row.id, versionId: row.current_version_id, name: row.name,
     relativePath: sourceAccess ? row.project_relative_path : null,
@@ -157,12 +160,11 @@ function assetResponse(row: AssetRow, sourceAccess: boolean, mount?: string) {
     downloadUrl: sourceAccess
       ? `/api/catalog/assets/${row.id}/download${row.current_version_id ? `?versionId=${row.current_version_id}` : ''}`
       : null,
-    previewUrl: !row.missing_at && !row.validation_error && !!row.current_version_id && ((row.kind === 'image' &&
-      ['.png', '.jpg', '.jpeg', '.gif', '.webp'].includes(row.extension.toLowerCase())) ||
-      (row.kind === 'mesh' && ['.stl', '.3mf'].includes(row.extension.toLowerCase()))) ?
+    previewUrl: previewEligible && !!row.current_version_id && ((row.kind === 'image' &&
+      ['.png', '.jpg', '.jpeg', '.gif', '.webp'].includes(extension)) ||
+      (row.kind === 'mesh' && ['.stl', '.3mf'].includes(extension))) ?
       `/api/catalog/assets/${row.id}/preview?renderer=3` : null,
-    geometryUrl: sourceAccess && !row.missing_at && !row.validation_error && row.kind === 'mesh' &&
-      ['.stl', '.3mf'].includes(row.extension.toLowerCase()) ?
+    geometryUrl: sourceAccess && previewEligible && row.kind === 'mesh' && ['.stl', '.3mf'].includes(extension) ?
       `/api/catalog/assets/${row.id}/geometry` : null,
   };
 }
@@ -458,7 +460,10 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
 
   async function servePreview(asset: AssetRow, reply: FastifyReply, sourceAccess: boolean) {
     if (asset.missing_at || !asset.current_version_id) return reply.code(410).send({ error: 'Preview source is unavailable' });
-    if (asset.validation_error) return reply.code(422).send({ error: 'Indexed preview is invalid; inspect scan status' });
+    // 3MF readers validate the current archive, independently of prior thumbnail selection rules.
+    if (asset.validation_error && asset.extension.toLowerCase() !== '.3mf') {
+      return reply.code(422).send({ error: 'Indexed preview is invalid; inspect scan status' });
+    }
     try {
       const { handle, stats } = await openLibraryFile(managedRoot(), asset.relative_path);
       try {
