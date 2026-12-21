@@ -326,6 +326,9 @@ export const users = pgTable('users', {
   username: text('username').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
   role: text('role', { enum: ['operator', 'requester'] }).notNull(),
+  canAccessSourceFiles: boolean('can_access_source_files').notNull().default(false),
+  disabledAt: timestamp('disabled_at', { withTimezone: true }),
+  sessionEpoch: integer('session_epoch').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 

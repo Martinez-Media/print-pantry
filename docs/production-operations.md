@@ -152,7 +152,8 @@ The frontend origin is intended for a private HTTPS reverse proxy, not direct
 public internet exposure. At that boundary:
 
 1. Terminate HTTPS at the private reverse proxy and preserve its original
-   `Host` header. The internal nginx-to-Fastify hop uses HTTP; Fastify does
+   `Host` header (including any non-default port) and the browser's `Origin`
+   header. The internal nginx-to-Fastify hop uses HTTP; Fastify does
    not trust forwarded headers to decide the public origin.
 2. Use an origin allowed by the application; do not relax CORS merely to make a
    new proxy work.
@@ -186,15 +187,62 @@ docker compose -p <composeproject> -f compose.prod.yml exec -it api \
 
 This command prompts for a password on a TTY and never accepts it as an
 argument. The first account must be an operator. Replace the final role with
-`requester` for later requester accounts. Do not paste passwords into shell
+`requester` to create a request-only account: it can browse static previews
+and submit and follow its own requests, but cannot select arbitrary source
+files, view protected paths or geometry, or download source files. Image
+previews for these accounts are resized to at most 640 pixels on the longest
+side and stripped of embedded metadata. Add
+`--trusted` after `requester` only for someone who needs source file access.
+Requester accounts created before migration `0017_account_access` keep their
+source access. Project notes are operator-only.
+
+For account maintenance, use the same `exec -it api sh deploy/entrypoint.sh
+node apps/api/dist/provision.js` prefix with these arguments:
+
+| Arguments | Effect |
+| --- | --- |
+| `disable <username>` | Blocks sign-in and revokes every existing session. Cannot disable the last active operator. |
+| `revoke-sessions <username>` | Signs the account out everywhere without changing its password or access. |
+| `reset-password <username>` | Prompts for a replacement password and revokes all sessions; does not enable a disabled account. |
+| `enable <username>` | Restores sign-in without restoring previously issued sessions. |
+
+Recover a lost operator password from the deployment host using
+`reset-password`. If the operator is disabled, reset the password before
+running `enable`. For planned operator offboarding, verify a second operator
+can sign in before disabling the first. This CLI is a host recovery tool:
+restrict shell, container, and database access to trusted administrators.
+Do not paste passwords into shell
 history, Compose environment files, or automation. The entrypoint loads the
 secret-derived `DATABASE_URL` for the exec process; it is required for the
 internal password-file mode and is safe to use as the shared command for the
 external-database mode. The migration `run` commands already invoke this
 entrypoint automatically.
 
-Finally, sign in through the private HTTPS origin, confirm API readiness, and
-perform an operator rescan. A healthy empty library is only authoritative when
+Finally, sign in through the private HTTPS origin and verify that the login
+sets an `HttpOnly`, `Secure`, `SameSite=Strict` session cookie, a same-origin
+mutation succeeds, and a mutation sent with another `Origin` is rejected.
+Verify the origin is unreachable from outside the intended private network
+and only the private reverse proxy can reach the web listener.
+
+### Liveness, database readiness, and storage
+
+- `GET /api/health` reports only whether the API process responds.
+- `GET /api/ready` checks PostgreSQL and the required production schema.
+  Compose uses readiness, not NAS access, for container health.
+- `GET /api/storage-health` requires an operator session. From the signed-in
+  browser, open this URL to see separate `intake`, `managed`, and optional
+  `legacy` results. A failed root returns HTTP 503 with no paths in the
+  response; the API log identifies the failing root. The probe lists the
+  directories and creates and removes a small temporary file in each writable
+  root. It never writes to the legacy source or creates missing roots.
+
+Storage health is a point-in-time check of the mounted directories, not a
+test of mount identity, free capacity, backups, or tree completeness. On
+the NAS, verify managed storage is the intended mounted share and writable by
+UID 1000; a writable fallback directory may otherwise appear healthy. Do not
+route public traffic to the deployment or use the storage endpoint as a
+restart trigger. After mounting a legacy migration source, perform an operator
+rescan. A healthy empty library is only authoritative when
 `LEGACY_LIBRARY_ALLOW_EMPTY=true` is intentionally set. Otherwise an empty,
 unavailable, or partial mount must not mark an existing catalog as missing.
 

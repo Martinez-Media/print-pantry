@@ -34,7 +34,7 @@ describe('service health', () => {
     const server = buildServer({ query }, undefined, 'https://pantry.example.test');
     const readiness = await server.inject('/ready');
     expect(readiness.statusCode).toBe(200);
-    expect(query).toHaveBeenCalledWith('SELECT 1 FROM users, print_requests, request_queue_state LIMIT 1');
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('users.session_epoch'));
     for (const headers of [
       { host: 'pantry.example.test', origin: 'https://other.example.test' },
       { host: 'other.example.test', origin: 'https://pantry.example.test' },

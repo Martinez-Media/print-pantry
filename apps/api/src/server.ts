@@ -13,6 +13,7 @@ import { registerLibraryAdoption } from './library-adoption.js';
 import { registerLegacyImports } from './library-import.js';
 import { createAiSettingsService, registerAiSettings, type AiSettingsOptions } from './ai-settings.js';
 import { listAiModels } from './ai-providers.js';
+import { createStorageHealth } from './storage-health.js';
 
 export function buildServer(
   pool: { query(sql: string): Promise<unknown> },
@@ -35,7 +36,7 @@ export function buildServer(
   server.get<{ Reply: ReadinessResponse }>('/ready', async (_request, reply) => {
     try {
       await pool.query(publicOrigin
-        ? 'SELECT 1 FROM users, print_requests, request_queue_state LIMIT 1'
+        ? 'SELECT users.session_epoch, users.disabled_at, users.can_access_source_files FROM users, print_requests, request_queue_state LIMIT 1'
         : 'SELECT 1');
       return { status: 'ready' };
     } catch (error) {
@@ -46,6 +47,18 @@ export function buildServer(
 
   if (catalog) {
     const auth = createAuth(server, catalog.pool, catalog.secureCookie);
+    if (catalog.importStorage) {
+      const checkStorage = createStorageHealth(catalog.importStorage, catalog.root);
+      server.get('/storage-health', { preHandler: auth.operatorOnly }, async (_request, reply) => {
+        const checks = await checkStorage();
+        for (const [storage, result] of Object.entries(checks)) {
+          if (result.status === 'unavailable') server.log.warn({ err: result.error, storage }, 'Storage probe failed');
+        }
+        const roots = { intake: checks.intake.status, managed: checks.managed.status, legacy: checks.legacy.status };
+        const available = Object.values(roots).every((status) => status !== 'unavailable');
+        return reply.code(available ? 200 : 503).send({ status: available ? 'ready' : 'unavailable', roots });
+      });
+    }
     const ai = createAiSettingsService(catalog.pool, { listModels: listAiModels, ...catalog.ai });
     registerAiSettings(server, ai, auth);
     registerCatalog(server, catalog, auth);
