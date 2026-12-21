@@ -124,11 +124,20 @@ describe('household import intake and operator queue', () => {
     });
     expect(JSON.stringify(match.json())).not.toContain('Private requester');
     const secondUrl = `https://makerworld.com/en/models/${modelId}-different#profileId-19`;
-    const second = await submit(secondUrl, 2, 'Private requester two notes');
+    const second = await server.inject({
+      method: 'POST', url: '/imports', headers: headers(2), payload: {
+        url: secondUrl, submissionKey: randomUUID(), intent: 'print', notes: 'Private requester two notes',
+        print: { quantity: 3, preference: { kind: 'special', description: 'Pale blue' } },
+      },
+    });
     expect(second.json()).toMatchObject({ joined: true, request: { id } });
     expect(second.json().request.submissions).toHaveLength(1);
     expect(second.json().request.submissions[0].sourceUrl).toBe(secondUrl);
     expect(JSON.stringify(second.json())).not.toContain('Private requester one notes');
+    expect(JSON.stringify(second.json())).not.toContain('3048005');
+    const own = await server.inject({ url: `/imports/${id}`, headers: headers() });
+    expect(JSON.stringify(own.json())).not.toContain('Pale blue');
+    expect(own.json().request.submissions).toMatchObject([{ intent: 'save', profileId: '3048005', print: null }]);
     const admin = await server.inject({ url: `/imports/${id}`, headers: headers(0) });
     expect(admin.json().request.submissions).toHaveLength(2);
     expect(admin.json().request.submissions.map((s: { notes: string }) => s.notes).sort())

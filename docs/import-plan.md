@@ -113,7 +113,8 @@ action. Internal worker phases may be more detailed than these user-facing state
 
 URL-only submissions are not printable catalog projects. Import requests and
 file-backed print requests remain distinct: once imported, the requester can
-select actual files, quantity, and preferences using the existing print flow.
+select actual files or a named option. For explicit print submissions, an
+operator confirms the exact files for each individual after publication.
 Later adapters automate file acquisition without replacing this workflow.
 
 Add an operator **Manage library** area for metadata editing, category/tag and

@@ -1,28 +1,34 @@
 import { randomUUID } from 'node:crypto';
-import { isProjectId, projectIdPattern } from '@print-pantry/contracts';
-import type { FastifyInstance, FastifyReply } from 'fastify';
-import type { createPool } from '@print-pantry/db';
+import { projectIdPattern } from '@print-pantry/contracts';
+import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
 import type {
   PrintRequestAction, PrintRequestDetail, PrintRequestEvent, PrintRequestFile,
-  PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, SubmitPrintRequest,
+  PrintAttempt, Printer, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSwatch, SubmitPrintRequest,
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
+import { type Pool, type Connection, RequestError, errorReply, fileAccess, idParams, idSchema, noteSchema,
+  preferenceSchema, quantitySchema, readQueue, revisionSchema, selectionSchema, swatchFor, text, uuid,
+  withQueueMutation } from './print-core.js';
+import { assertUnchanged, optionFor, preflight, projectName, requestFiles, selectionFiles } from './print-files.js';
+import { availablePrinter, registerPrintSettings } from './print-settings.js';
+import { registerFulfillments } from './fulfillments.js';
 
-type Pool = ReturnType<typeof createPool>;
 type Client = PoolClient;
-type Connection = Pool | Client;
 type Auth = ReturnType<typeof createAuth>;
 type RequestRow = {
   id: string; project_id: string; project_name: string; requester_id: string;
   username: string; role: User['role']; status: PrintRequestStatus; quantity: number;
   material: string | null; color: string | null; notes: string | null;
+  preference: PrintRequestSummary['preference']; swatch: PrintSwatch | null;
+  option_name: string | null; variant_note: string | null; submission_id: string | null;
+  profile_id: string | null; printer: Printer | null;
   queue_position: number | null; created_at: Date; updated_at: Date;
 };
 type FileRow = {
   storage_kind: 'legacy' | 'managed';
   project_storage_kind: 'legacy' | 'managed';
-  request_id: string; asset_id: string; version_id: string; name: string;
+  request_id: string; asset_id: string; version_id: string; name: string; count: number;
   relative_path: string; file_type: PrintRequestFile['fileType']; extension: string;
   size_bytes: string; content_hash: string; project_missing: boolean;
   asset_missing: boolean; version_missing: boolean; current_version_id: string | null;
@@ -34,85 +40,12 @@ type HistoryRow = {
   to_position: number | null; note: string | null; created_at: Date;
 };
 type QueueState = { revision: number; selected_next_id: string | null };
-type AvailableFile = {
-  storage_kind: 'legacy' | 'managed';
-  id: string; name: string; project_relative_path: string;
-  kind: PrintRequestFile['fileType']; extension: string; current_version_id: string | null;
-  asset_missing: boolean; project_missing: boolean; version_id: string | null;
-  version_missing: boolean; size_bytes: string; content_hash: string | null;
-};
-
-const uuid = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
-const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: uuid } } } as const;
-const revisionSchema = { type: 'integer', minimum: 0 } as const;
-const noteSchema = { type: ['string', 'null'], maxLength: 2000 } as const;
-
-class RequestError extends Error {
-  constructor(readonly status: number, message: string, readonly currentRevision?: number) {
-    super(message);
-  }
-}
-
-function errorReply(reply: FastifyReply, error: unknown) {
-  if (!(error instanceof RequestError)) throw error;
-  return reply.code(error.status).send({
-    error: error.message,
-    ...(error.currentRevision === undefined ? {} : { currentRevision: error.currentRevision }),
-  });
-}
-
-function text(value: string | null | undefined): string | null {
-  return value?.trim() || null;
-}
 
 function variant(relativePath: string): string | null {
   const folders = relativePath.split('/').slice(0, -1);
   return folders.filter((folder) =>
     !['files', 'stl', '3mf', 'obj', 'models', 'docs', 'exports', 'images', 'source', 'sources'].includes(folder.toLowerCase()))
     .join('/') || null;
-}
-
-async function withQueueMutation<T>(
-  pool: Pool, expectedRevision: number | undefined, work: (client: Client, state: QueueState) => Promise<T>,
-): Promise<{ value: T; revision: number }> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const locked = await client.query<QueueState>(
-      'SELECT revision, selected_next_id FROM request_queue_state WHERE id = 1 FOR UPDATE',
-    );
-    const state = locked.rows[0];
-    if (!state) throw new Error('Request queue state is missing; apply database migrations');
-    if (expectedRevision !== undefined && state.revision !== expectedRevision) {
-      throw new RequestError(409, 'Queue changed; refresh it and retry with the current revision', state.revision);
-    }
-    const value = await work(client, state);
-    const updated = await client.query<QueueState>(
-      'UPDATE request_queue_state SET revision = revision + 1 WHERE id = 1 RETURNING revision',
-    );
-    await client.query('COMMIT');
-    return { value, revision: updated.rows[0].revision };
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
-async function readQueue<T>(pool: Pool, work: (client: Client) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const result = await work(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
 }
 
 async function history(
@@ -128,16 +61,22 @@ async function history(
   );
 }
 
-async function requestRows(client: Connection, user: User, id?: string): Promise<RequestRow[]> {
+const requestQuery = `SELECT r.*, u.username, u.role, s.profile_id
+  FROM print_requests r JOIN users u ON u.id = r.requester_id
+  LEFT JOIN import_submissions s ON s.id = r.submission_id`;
+type RequestFilter = { scope?: 'active' | 'history'; page?: number; pageSize?: number };
+const historyStatuses = ['completed', 'declined', 'canceled'];
+
+async function requestRows(client: Connection, user: User, id?: string, filter: RequestFilter = {}): Promise<RequestRow[]> {
+  const { scope, page = 1, pageSize = 20 } = filter;
   const result = await client.query<RequestRow>(
-    `SELECT r.id, r.project_id, r.project_name, r.requester_id, u.username, u.role,
-            r.status, r.quantity, r.material, r.color, r.notes, r.queue_position,
-            r.created_at, r.updated_at
-     FROM print_requests r JOIN users u ON u.id = r.requester_id
+    `${requestQuery}
      WHERE ($1::uuid IS NULL OR r.id = $1)
        AND ($2::uuid IS NULL OR r.requester_id = $2)
-     ORDER BY r.created_at DESC, r.id DESC`,
-    [id ?? null, user.role === 'operator' ? null : user.id],
+       AND ($3::boolean IS NULL OR (r.status = ANY($4)) = $3)
+     ORDER BY r.created_at DESC, r.id DESC LIMIT $5 OFFSET $6`,
+    [id ?? null, user.role === 'operator' ? null : user.id, scope ? scope === 'history' : null,
+      historyStatuses, scope === 'history' ? pageSize : null, scope === 'history' ? (page - 1) * pageSize : 0],
   );
   return result.rows;
 }
@@ -145,7 +84,7 @@ async function requestRows(client: Connection, user: User, id?: string): Promise
 async function fileRows(client: Connection, ids: string[]): Promise<Map<string, PrintRequestFile[]>> {
   if (!ids.length) return new Map();
   const result = await client.query<FileRow>(
-    `SELECT f.request_id, f.asset_id, f.version_id, f.name, f.relative_path,
+    `SELECT f.request_id, f.asset_id, f.version_id, f.name, f.relative_path, f.count,
             f.file_type, f.extension, f.size_bytes, f.content_hash,
             (p.missing_at IS NOT NULL) AS project_missing,
             (a.missing_at IS NOT NULL OR a.project_id <> r.project_id) AS asset_missing,
@@ -170,7 +109,7 @@ async function fileRows(client: Connection, ids: string[]): Promise<Map<string, 
       : row.current_version_id !== row.version_id ? 'version_not_current'
       : null;
     const item: PrintRequestFile = {
-      assetId: row.asset_id, versionId: row.version_id, name: row.name,
+      assetId: row.asset_id, versionId: row.version_id, name: row.name, count: row.count,
       relativePath: row.relative_path, variant: variant(row.relative_path),
       fileType: row.file_type, extension: row.extension, size: Number(row.size_bytes),
       contentHash: row.content_hash, available: unavailableReason === null,
@@ -185,22 +124,30 @@ async function fileRows(client: Connection, ids: string[]): Promise<Map<string, 
   return files;
 }
 
-async function summaries(client: Connection, rows: RequestRow[]): Promise<PrintRequestSummary[]> {
-  const files = await fileRows(client, rows.map((row) => row.id));
+async function summaries(client: Connection, rows: RequestRow[], user: User): Promise<PrintRequestSummary[]> {
+  const files = await fileRows(client, fileAccess(user) ? rows.map((row) => row.id) : []);
   return rows.map((row) => ({
     id: row.id, projectId: row.project_id, projectName: row.project_name,
     requester: { id: row.requester_id, username: row.username, role: row.role },
     status: row.status, quantity: row.quantity, material: row.material,
+    preference: row.preference, swatch: row.swatch, optionName: row.option_name,
+    submissionId: row.submission_id, profileId: row.profile_id, printer: row.printer,
+    variantNote: fileAccess(user) ? row.variant_note : null,
     color: row.color, notes: row.notes, selected: files.get(row.id) ?? [],
     queuePosition: row.queue_position, createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   }));
 }
 
-async function detail(client: Connection, user: User, id: string): Promise<PrintRequestDetail> {
+export async function detail(client: Connection, user: User, id: string): Promise<PrintRequestDetail> {
   const rows = await requestRows(client, user, id);
   if (!rows.length) throw new RequestError(404, 'Request not found');
-  const [summary] = await summaries(client, rows);
+  const [summary] = await summaries(client, rows, user);
+  const attempts = await client.query<PrintAttempt>(
+    `SELECT id, printer, status, started_at AS "startedAt", ended_at AS "endedAt",
+            CASE WHEN $2 THEN reason END AS reason FROM print_attempts WHERE request_id=$1 ORDER BY started_at,id`,
+    [id, fileAccess(user)],
+  );
   const result = await client.query<HistoryRow>(
     `SELECT h.id, h.actor_id, u.username, u.role, h.action, h.from_status, h.to_status,
             h.from_position, h.to_position, h.note, h.created_at
@@ -209,12 +156,12 @@ async function detail(client: Connection, user: User, id: string): Promise<Print
     [id],
   );
   return {
-    ...summary,
+    ...summary, attempts: attempts.rows,
     history: result.rows.map((row) => ({
       id: row.id, actor: { id: row.actor_id, username: row.username, role: row.role },
       action: row.action, fromStatus: row.from_status, toStatus: row.to_status,
       fromPosition: row.from_position, toPosition: row.to_position,
-      note: row.note, createdAt: row.created_at.toISOString(),
+      note: fileAccess(user) ? row.note : null, createdAt: row.created_at.toISOString(),
     })),
   };
 }
@@ -237,43 +184,74 @@ async function reorder(client: Connection, orderedIds: string[], actorId: string
   }
 }
 
-async function queueView(client: Connection): Promise<PrintRequestQueue> {
+async function queueView(client: Connection, operator: User): Promise<PrintRequestQueue> {
   const state = await client.query<QueueState>('SELECT revision, selected_next_id FROM request_queue_state WHERE id = 1');
   if (!state.rows[0]) throw new Error('Request queue state is missing; apply database migrations');
   const rows = await client.query<RequestRow>(
-    `SELECT r.id, r.project_id, r.project_name, r.requester_id, u.username, u.role,
-            r.status, r.quantity, r.material, r.color, r.notes, r.queue_position,
-            r.created_at, r.updated_at
-     FROM print_requests r JOIN users u ON u.id = r.requester_id
-     WHERE r.status = 'queued' ORDER BY r.queue_position, r.id`,
+    `${requestQuery} WHERE r.status = 'queued' ORDER BY r.queue_position, r.id`,
   );
   return { revision: state.rows[0].revision, selectedNextId: state.rows[0].selected_next_id,
-    items: await summaries(client, rows.rows) };
+    items: await summaries(client, rows.rows, operator) };
 }
 
-// submit: (none)->requested; approve: requested->queued; decline: requested->declined;
-// start: selected queued->printing; complete: printing->completed;
-// cancel: own requested/queued->canceled. Terminal states never transition.
+export async function createRequest(
+  client: Client, user: User, input: SubmitPrintRequest,
+  fulfillment?: { id: string; requesterId: string; swatch: PrintSwatch | null; confirmation: object;
+    files: Awaited<ReturnType<typeof selectionFiles>> },
+) {
+  const name = await projectName(client, input.projectId, true);
+  const option = await optionFor(client, input.projectId, input.optionId, input.selected);
+  const selected = input.selected ?? option?.selected;
+  if (!selected) throw new RequestError(400, 'Choose exact files or a named option');
+  const files = await selectionFiles(client, input.projectId, selected, true);
+  if (fulfillment) assertUnchanged(fulfillment.files, files);
+  const swatch = fulfillment ? fulfillment.swatch : await swatchFor(client, input.preference);
+  const id = randomUUID();
+  await client.query(
+    `INSERT INTO print_requests
+       (id, project_id, project_name, requester_id, status, quantity, material, color, notes, preference,
+        swatch, variant_note, option_name, submission_id, confirmation)
+     VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+    [id, input.projectId, name, fulfillment?.requesterId ?? user.id, input.quantity,
+      swatch?.material ?? text(input.material), swatch?.color ?? text(input.color), text(input.notes),
+      input.preference ?? null, swatch, text(input.variantNote) ?? option?.variantNote ?? null,
+      option?.name ?? null, fulfillment?.id ?? null, fulfillment?.confirmation ?? null],
+  );
+  for (const file of files) {
+    await client.query(
+      `INSERT INTO print_request_files
+        (id, request_id, asset_id, version_id, name, relative_path, file_type, extension, size_bytes, content_hash, count)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [randomUUID(), id, file.id, file.version_id, file.name,
+        file.project_relative_path, file.kind, file.extension, file.size_bytes, file.content_hash, file.count],
+    );
+  }
+  await history(client, id, user.id, 'submit', null, 'requested', null, null);
+  return detail(client, user, id);
+}
+
 const transitions: Record<PrintRequestAction, { from: PrintRequestStatus[]; to: PrintRequestStatus }> = {
   approve: { from: ['requested'], to: 'queued' },
-  decline: { from: ['requested'], to: 'declined' },
+  decline: { from: ['requested', 'failed'], to: 'declined' },
+  assign: { from: ['queued'], to: 'queued' },
   start: { from: ['queued'], to: 'printing' },
+  fail: { from: ['printing'], to: 'failed' },
+  retry: { from: ['failed'], to: 'queued' },
   complete: { from: ['printing'], to: 'completed' },
-  cancel: { from: ['requested', 'queued'], to: 'canceled' },
+  cancel: { from: ['requested', 'queued', 'failed'], to: 'canceled' },
 };
 
-export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth) {
+export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth, root?: string) {
+  registerPrintSettings(server, pool, auth, root);
+  registerFulfillments(server, pool, auth, root, createRequest, detail);
   server.post<{ Body: SubmitPrintRequest }>('/requests', {
     preHandler: auth.authenticate,
     schema: { body: {
-      type: 'object', additionalProperties: false, required: ['projectId', 'selected', 'quantity'],
+      type: 'object', additionalProperties: false, required: ['projectId', 'quantity'],
       properties: {
         projectId: { type: 'string', pattern: projectIdPattern },
-        selected: { type: 'array', minItems: 1, items: {
-          type: 'object', additionalProperties: false, required: ['assetId', 'versionId'],
-          properties: { assetId: { type: 'string', pattern: uuid }, versionId: { type: 'string', pattern: uuid } },
-        } },
-        quantity: { type: 'integer', minimum: 1, maximum: 100 },
+        selected: selectionSchema, optionId: idSchema, variantNote: noteSchema,
+        preference: preferenceSchema, quantity: quantitySchema,
         material: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
         color: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
         notes: noteSchema,
@@ -281,85 +259,42 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
     } },
   }, async (request, reply) => {
     const input = request.body;
-    if (!isProjectId(input.projectId)) return reply.code(400).send({ error: 'Invalid project ID' });
-    if (new Set(input.selected.map((item) => item.assetId)).size !== input.selected.length ||
-      new Set(input.selected.map((item) => item.versionId)).size !== input.selected.length) {
-      return reply.code(400).send({ error: 'Select each asset and version only once' });
+    const user = auth.currentUser(request);
+    if (!fileAccess(user) && (input.selected || !input.optionId)) {
+      return reply.code(403).send({ error: 'Choose a named print option or ask the operator to select files' });
+    }
+    if (input.preference && (input.material || input.color)) {
+      return reply.code(400).send({ error: 'Choose one print preference instead of entering material or color' });
     }
     if ([input.material, input.color].some((value) => value !== null && value !== undefined && !value.trim())) {
       return reply.code(400).send({ error: 'Material and color must not be blank' });
     }
-    const user = auth.currentUser(request);
     try {
-      const { value, revision } = await withQueueMutation(pool, undefined, async (client) => {
-        const project = await client.query<{ name: string; missing_at: Date | null; storage_kind: 'legacy' | 'managed' }>(
-          'SELECT name, missing_at, storage_kind FROM projects WHERE id = $1', [input.projectId],
-        );
-        if (!project.rows[0]) throw new RequestError(404, 'Project not found');
-        if (project.rows[0].storage_kind !== 'managed') {
-          throw new RequestError(409, 'Project must be migrated and activated in managed storage before requesting a print');
-        }
-        if (project.rows[0].missing_at) throw new RequestError(410, 'Project is unavailable; refresh the catalog');
-        const files: AvailableFile[] = [];
-        for (const item of input.selected) {
-          const result = await client.query<AvailableFile>(
-            `SELECT a.id, a.name, a.storage_kind, a.project_relative_path, a.kind, a.extension,
-                    a.current_version_id, (a.missing_at IS NOT NULL) AS asset_missing,
-                    (p.missing_at IS NOT NULL) AS project_missing, v.id AS version_id,
-                    (v.missing_at IS NOT NULL) AS version_missing, v.size_bytes, v.content_hash
-             FROM assets a JOIN projects p ON p.id = a.project_id
-             LEFT JOIN asset_versions v ON v.id = $2 AND v.asset_id = a.id
-             WHERE a.id = $1 AND a.project_id = $3 FOR SHARE OF a`,
-            [item.assetId, item.versionId, input.projectId],
-          );
-          const file = result.rows[0];
-          if (!file) throw new RequestError(400, 'Every selected file must belong to the chosen project');
-          if (file.storage_kind !== 'managed') {
-            throw new RequestError(409, 'Selected file must be migrated to managed storage before requesting a print');
-          }
-          if (file.asset_missing || file.project_missing || !file.version_id ||
-            file.version_missing || file.current_version_id !== item.versionId) {
-            throw new RequestError(410, 'Selected version is unavailable; refresh the project and choose its current file');
-          }
-          const version = await client.query<{ id: string }>(
-            'SELECT id FROM asset_versions WHERE id = $1 AND asset_id = $2 AND missing_at IS NULL FOR SHARE',
-            [item.versionId, item.assetId],
-          );
-          if (!version.rows[0]) {
-            throw new RequestError(410, 'Selected version is unavailable; refresh the project and choose its current file');
-          }
-          files.push(file);
-        }
-        const id = randomUUID();
-        await client.query(
-          `INSERT INTO print_requests
-             (id, project_id, project_name, requester_id, status, quantity, material, color, notes)
-           VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,$8)`,
-          [id, input.projectId, project.rows[0].name, user.id, input.quantity,
-            text(input.material), text(input.color), text(input.notes)],
-        );
-        for (const [index, file] of files.entries()) {
-          await client.query(
-            `INSERT INTO print_request_files
-              (id, request_id, asset_id, version_id, name, relative_path, file_type, extension, size_bytes, content_hash)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-            [randomUUID(), id, file.id, input.selected[index].versionId, file.name,
-              file.project_relative_path, file.kind, file.extension, file.size_bytes, file.content_hash],
-          );
-        }
-        await history(client, id, user.id, 'submit', null, 'requested', null, null);
-        return detail(client, user, id);
-      });
+      const { value, revision } = await withQueueMutation(pool, undefined, (client) => createRequest(client, user, input));
       return reply.code(201).send({ request: value, revision });
     } catch (error) {
       return errorReply(reply, error);
     }
   });
 
-  server.get('/requests', { preHandler: auth.authenticate }, async (request) => {
+  server.get<{ Querystring: RequestFilter }>('/requests', { preHandler: auth.authenticate,
+    schema: { querystring: { type: 'object', properties: {
+      scope: { type: 'string', enum: ['active', 'history'] },
+      page: { type: 'integer', minimum: 1, maximum: 1000000 }, pageSize: { type: 'integer', minimum: 1, maximum: 50 },
+    } } },
+  }, async (request) => {
     const user = auth.currentUser(request);
-    return { items: await readQueue(pool, async (client) =>
-      summaries(client, await requestRows(client, user))) };
+    return readQueue(pool, async (client) => {
+      const items = await summaries(client, await requestRows(client, user, undefined, request.query), user);
+      const { scope, page = 1, pageSize = 20 } = request.query;
+      if (!scope) return { items };
+      if (scope === 'active') return { items, page: 1, pageSize: items.length, total: items.length };
+      const count = await client.query<{ total: number }>(
+        `SELECT count(*)::int AS total FROM print_requests WHERE status = ANY($1)
+          AND ($2::uuid IS NULL OR requester_id=$2)`, [historyStatuses, user.role === 'operator' ? null : user.id],
+      );
+      return { items, page, pageSize, total: count.rows[0].total };
+    });
   });
 
   server.get<{ Params: { id: string } }>('/requests/:id', {
@@ -373,32 +308,50 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
     }
   });
 
-  server.get('/requests/queue', { preHandler: auth.operatorOnly }, async () =>
-    readQueue(pool, (client) => queueView(client)));
+  server.get('/requests/queue', { preHandler: auth.operatorOnly }, async (request) =>
+    readQueue(pool, (client) => queueView(client, auth.currentUser(request))));
 
   server.patch<{ Params: { id: string }; Body: {
-    action: PrintRequestAction; note?: string | null; expectedRevision?: number;
+    action: PrintRequestAction; note?: string | null; expectedRevision?: number; printerId?: string | null;
   } }>('/requests/:id', {
     preHandler: auth.authenticate,
     schema: {
       params: idParams,
       body: { type: 'object', additionalProperties: false, required: ['action'], properties: {
-        action: { type: 'string', enum: ['approve', 'decline', 'start', 'complete', 'cancel'] },
+        action: { type: 'string', enum: Object.keys(transitions) },
+        printerId: { type: ['string', 'null'], pattern: uuid },
         note: noteSchema, expectedRevision: revisionSchema,
       } },
     },
   }, async (request, reply) => {
     const user = auth.currentUser(request);
-    const { action, expectedRevision } = request.body;
+    const { action, expectedRevision, printerId } = request.body;
+    const note = text(request.body.note);
     if ((action === 'cancel' && user.role !== 'requester') ||
       (action !== 'cancel' && user.role !== 'operator')) {
       return reply.code(403).send({ error: action === 'cancel'
         ? 'Only the requester can cancel their request' : 'Operator access required' });
     }
+    if ((action === 'assign' && printerId === undefined) ||
+      (printerId !== undefined && action !== 'start' && action !== 'assign') ||
+      (expectedRevision === undefined && (printerId !== undefined || action === 'fail' || action === 'retry'))) {
+      return reply.code(400).send({ error: 'Use the current queue revision and provide a printer only for assignment or start' });
+    }
+    if (action === 'fail' && !note) return reply.code(400).send({ error: 'Provide a failure reason' });
     try {
-      const { value, revision } = await withQueueMutation(pool, expectedRevision, async (client, state) => {
-        const result = await client.query<{ requester_id: string; status: PrintRequestStatus; queue_position: number | null }>(
-          'SELECT requester_id, status, queue_position FROM print_requests WHERE id = $1',
+      const checked = ['approve', 'start', 'retry'].includes(action)
+        ? await readQueue(pool, async (client) => {
+          const state = (await client.query<QueueState>('SELECT revision, selected_next_id FROM request_queue_state WHERE id=1')).rows[0];
+          if (expectedRevision !== undefined && state.revision !== expectedRevision) {
+            throw new RequestError(409, 'Queue changed; refresh before retrying', state.revision);
+          }
+          return { revision: state.revision, selection: await requestFiles(client, request.params.id, false) };
+        }) : null;
+      if (checked) await preflight(root, checked.selection.files);
+      const guard = expectedRevision ?? (action === 'start' ? checked?.revision : undefined);
+      const { value, revision } = await withQueueMutation(pool, guard, async (client, state) => {
+        const result = await client.query<Pick<RequestRow, 'requester_id' | 'status' | 'queue_position' | 'printer'>>(
+          'SELECT requester_id, status, queue_position, printer FROM print_requests WHERE id = $1 FOR UPDATE',
           [request.params.id],
         );
         const row = result.rows[0];
@@ -412,13 +365,35 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
         if (action === 'start' && state.selected_next_id !== request.params.id) {
           throw new RequestError(409, 'Select this queued request as next before starting it', state.revision);
         }
-        const before = row.status === 'queued' ? await queued(client) : [];
-        const position = action === 'approve' ? (await queued(client)).length + 1 : null;
+        if (checked) assertUnchanged(checked.selection, await requestFiles(client, request.params.id, true));
+        const leavingQueue = row.status === 'queued' && action !== 'assign';
+        const before = leavingQueue ? await queued(client) : [];
+        const position = action === 'assign' ? row.queue_position
+          : transition.to === 'queued' ? (await queued(client)).length + 1 : null;
+        let printer = row.printer;
+        if (action === 'start' || action === 'assign') {
+          printer = await availablePrinter(client, printerId === undefined ? row.printer?.id ?? null : printerId);
+        }
+        if (action === 'start') {
+          const attempt = await client.query(
+            `INSERT INTO print_attempts (request_id, printer_id, printer, status)
+             VALUES ($1,$2,$3,'printing') ON CONFLICT DO NOTHING`,
+            [request.params.id, printer?.id ?? null, printer],
+          );
+          if (!attempt.rowCount) throw new RequestError(409, 'Printer or request already has a running attempt');
+        } else if (action === 'fail' || action === 'complete') {
+          const attempt = await client.query(
+            `UPDATE print_attempts SET status=$2, ended_at=clock_timestamp(), reason=$3
+             WHERE request_id=$1 AND status='printing'`,
+            [request.params.id, transition.to, action === 'fail' ? note : null],
+          );
+          if (!attempt.rowCount) throw new RequestError(409, 'No running attempt; refresh and retry');
+        }
         await client.query(
-          `UPDATE print_requests SET status = $2, queue_position = $3, updated_at = now() WHERE id = $1`,
-          [request.params.id, transition.to, position],
+          `UPDATE print_requests SET status = $2, queue_position = $3, printer=$4, updated_at = now() WHERE id = $1`,
+          [request.params.id, transition.to, position, printer],
         );
-        if (row.status === 'queued') {
+        if (leavingQueue) {
           if (state.selected_next_id === request.params.id) {
             await client.query('UPDATE request_queue_state SET selected_next_id = NULL WHERE id = 1');
             await history(client, request.params.id, user.id,
@@ -427,7 +402,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
           await reorder(client, before.filter((item) => item.id !== request.params.id).map((item) => item.id), user.id);
         }
         await history(client, request.params.id, user.id, action, row.status, transition.to,
-          row.queue_position, position, text(request.body.note));
+          row.queue_position, position, action === 'assign' ? printer?.name ?? 'Unassigned' : note);
         return detail(client, user, request.params.id);
       });
       return { request: value, revision };
@@ -453,7 +428,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
           throw new RequestError(409, 'Queue membership changed; refresh and submit every queued ID exactly once', state.revision);
         }
         await reorder(client, request.body.orderedIds, auth.currentUser(request).id);
-        return queueView(client);
+        return queueView(client, auth.currentUser(request));
       });
       return { ...value, revision };
     } catch (error) {
@@ -469,11 +444,23 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
       } } },
   }, async (request, reply) => {
     try {
+      const checked = await readQueue(pool, async (client) => {
+        const { rows } = await client.query<{ revision: number; queued: boolean }>(
+          `SELECT revision, EXISTS (SELECT 1 FROM print_requests WHERE id=$1 AND status='queued') AS queued
+           FROM request_queue_state WHERE id=1`, [request.body.requestId],
+        );
+        if (!rows[0].queued || rows[0].revision !== request.body.expectedRevision) {
+          throw new RequestError(409, 'Queue changed; refresh before selecting next', rows[0].revision);
+        }
+        return requestFiles(client, request.body.requestId, false);
+      });
+      await preflight(root, checked.files);
       const { value, revision } = await withQueueMutation(pool, request.body.expectedRevision, async (client, state) => {
         const members = await queued(client);
         if (!members.some((item) => item.id === request.body.requestId)) {
           throw new RequestError(409, 'Selected request is no longer queued; refresh the queue', state.revision);
         }
+        assertUnchanged(checked, await requestFiles(client, request.body.requestId, true));
         if (state.selected_next_id !== request.body.requestId) {
           if (state.selected_next_id) {
             await history(client, state.selected_next_id, auth.currentUser(request).id,
@@ -483,7 +470,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
           await history(client, request.body.requestId, auth.currentUser(request).id,
             'select_next', 'queued', 'queued', null, null, 'Selected as next');
         }
-        return queueView(client);
+        return queueView(client, auth.currentUser(request));
       });
       return { ...value, revision };
     } catch (error) {

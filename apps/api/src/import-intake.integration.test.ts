@@ -154,6 +154,50 @@ describe('operator manual import lifecycle', () => {
       headers: { ...headers(false), 'content-type': 'application/octet-stream' }, payload: stl })).statusCode).toBe(403);
   });
 
+  it('shares acquisition but fulfills only explicit print submissions, including later source matches', async () => {
+    const source = `https://makerworld.com/en/models/${Date.now()}-fixture`;
+    const id = await accepted(`${source}#profileId-17`);
+    const submit = (profile: number, key: string, quantity = 2) => server.inject({
+      method: 'POST', url: '/imports', headers: headers(false),
+      payload: { url: `${source}#profileId-${profile}`, submissionKey: key, notes: 'Private details',
+        intent: 'print', print: { quantity, preference: { kind: 'special', description: 'Pearl' }, variantNote: 'Tall' } },
+    });
+    const key = randomUUID();
+    const joined = await submit(23, key);
+    expect(joined.json()).toMatchObject({ joined: true, request: { id } });
+    expect((await submit(23, key)).statusCode).toBe(200);
+    expect((await submit(23, key, 4)).statusCode).toBe(409);
+    const pending = async () => (await server.inject({ url: '/fulfillments', headers: headers(false) })).json().items;
+    expect(await pending()).toEqual([]);
+    await prepare(id);
+    await upload(id, 'part.stl', stl);
+    await plan(id);
+    const published = await publish(id);
+    expect(published.statusCode).toBe(200);
+    const { projectId, intake } = published.json<ImportIntakeResult>();
+    const manifest = await readFile(join(managedRoot, intake.publishedPath!, 'project.json'), 'utf8');
+    expect(manifest).not.toMatch(/profileId-|Private details|Pearl/);
+    const items = await pending();
+    expect(items).toMatchObject([{ importId: id, projectId, profileId: '23', print: { quantity: 2, variantNote: 'Tall' } }]);
+    const files = (await server.inject({ url: `/catalog/projects/${projectId}`, headers: headers() })).json().project.files;
+    const confirm = (file: { id: string; versionId: string }) => server.inject({
+      method: 'POST', url: `/fulfillments/${items[0].id}`, headers: headers(),
+      payload: { projectId, expectedRevision: revision, selected: [{ assetId: file.id, versionId: file.versionId }] },
+    });
+    const revision = (await server.inject({ url: '/requests/queue', headers: headers() })).json().revision;
+    expect((await confirm(files.find((file: { fileType: string }) => file.fileType === 'document'))).statusCode).toBe(400);
+    const confirmed = await confirm(files.find((file: { fileType: string }) => file.fileType === 'mesh'));
+    expect(confirmed.json().request).toMatchObject({ status: 'requested', profileId: '23', notes: 'Private details',
+      requester: { id: users[1].id }, preference: { kind: 'special', description: 'Pearl' } });
+    expect(await pending()).toEqual([]);
+    const linked = (await submit(23, key)).json().request;
+    expect(linked.submissions).toContainEqual(expect.objectContaining({ printRequestId: confirmed.json().request.id }));
+    const matched = (await submit(42, randomUUID())).json().request;
+    requestIds.push(matched.id);
+    expect(matched).toMatchObject({ projectId, status: 'imported' });
+    expect(await pending()).toMatchObject([{ importId: matched.id, projectId, profileId: '42' }]);
+  });
+
   it('retains ZIP originals, reviews paths, publishes and serves the managed project without legacy storage', async () => {
     const id = await accepted();
     await prepare(id);
