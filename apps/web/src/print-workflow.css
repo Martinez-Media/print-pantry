@@ -9,8 +9,8 @@
 .project-category, .project-description, .project-card-foot, .catalog-load-more small,
 .project-card .image-placeholder small, .request-date { color: var(--muted); }
 .project-card-foot { flex-wrap: wrap; }
-.project-card-foot .tag-list { gap: .25rem; }
-.project-card-foot .tag { overflow-wrap: anywhere; }
+.card-tags { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0 .85rem .75rem; }
+.card-tags .tag { border: 1px solid var(--control-line); color: var(--green-dark); padding: .3rem .55rem; overflow-wrap: anywhere; text-align: left; cursor: pointer; }
 .operation-panel { padding: 1.15rem 0; border-block-start: 1px solid var(--line); }
 .operation-panel h2, .operation-panel h3 { font-family: var(--serif); }
 .app-shell summary { color: var(--green-dark); font-weight: 650; cursor: pointer; padding-block: .65rem; }

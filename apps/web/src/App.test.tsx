@@ -236,6 +236,9 @@ it('signs in and shows the authenticated image-first catalog', async () => {
   const initialQuery = new URL(calls.find(({ path }) => path.startsWith('/api/catalog/projects?'))!.path, 'http://localhost').searchParams;
   expect(initialQuery.has('category')).toBe(false);
   expect(initialQuery.has('fileType')).toBe(false);
+  fireEvent.click(screen.getAllByRole('button', {name: 'Search for tag organizer'})[0]);
+  await screen.findByRole('button', {name: 'Open Search result'});
+  expect(calls.some(({path}) => path.includes('q=organizer'))).toBe(true);
 });
 
 it('offers library management to operators and routes there without loading the catalog', async () => {

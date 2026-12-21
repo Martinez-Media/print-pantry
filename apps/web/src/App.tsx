@@ -242,7 +242,7 @@ function ProjectPreview({ url, alt }: { url: string | null; alt: string }) {
     : <span className="image-placeholder"><span aria-hidden="true">✳</span><small>No preview available</small></span>;
 }
 
-function ProjectCard({ project, onOpen }: { project: CatalogProjectSummary; onOpen: () => void }) {
+function ProjectCard({ project, onOpen, onTag }: { project: CatalogProjectSummary; onOpen: () => void; onTag: (tag: string) => void }) {
   return (
     <article className="project-card">
       <button className="project-card-button" onClick={onOpen} type="button" aria-label={`Open ${project.name}`}>
@@ -256,10 +256,11 @@ function ProjectCard({ project, onOpen }: { project: CatalogProjectSummary; onOp
           <span className="project-description">{project.description || 'A project from your household library.'}</span>
           <span className="project-card-foot">
             <span>{project.assetCount} {project.assetCount === 1 ? 'file' : 'files'}</span>
-            <span className="tag-list">{project.tags?.map(tag => <span className="tag" key={tag}>{tag}</span>)}</span>
           </span>
         </span>
       </button>
+      {!!project.tags?.length && <div className="card-tags">{project.tags.map(tag =>
+        <button className="tag" aria-label={`Search for tag ${tag}`} key={tag} onClick={() => onTag(tag)}>{tag}</button>)}</div>}
     </article>
   );
 }
@@ -653,7 +654,8 @@ function RequestsPage({ user }: { user: User }) {
     setError('');
     try {
       const [requestsResult, pendingResult, queueResult, farm] = await Promise.all([
-        apiRequest<PrintRequestPage>(isOperator ? historyPage ? `/api/requests?scope=history&page=${historyPage}&pageSize=20` : '/api/requests?scope=active' : '/api/requests'),
+        isOperator ? apiRequest<PrintRequestPage>(historyPage ? `/api/requests?scope=history&page=${historyPage}&pageSize=20` : '/api/requests?scope=active')
+          : apiRequest<Pick<PrintRequestPage, 'items'>>('/api/requests'),
         apiRequest<{items: PendingFulfillment[]}>('/api/fulfillments'),
         isOperator ? apiRequest<QueueResponse>('/api/requests/queue') : undefined,
         isOperator ? apiRequest<PrintSettings>('/api/print-settings') : undefined,
@@ -661,7 +663,7 @@ function RequestsPage({ user }: { user: User }) {
       if (sequence !== latestLoad.current) return;
       setLoaded(true); setLoadedView(historyPage);
       setRequests(requestsResult.items);
-      setPending(pendingResult.items); setSettings(farm); setHistoryTotal(requestsResult.total);
+      setPending(pendingResult.items); setSettings(farm); setHistoryTotal('total' in requestsResult && typeof requestsResult.total === 'number' ? requestsResult.total : requestsResult.items.length);
       if (queueResult) {
         setQueue(queueResult.items);
         setRevision(queueResult.revision);
@@ -1276,7 +1278,8 @@ function RoutedApp() {
               <>
                 <div className="project-grid">
                   {catalog.items.map((project) => (
-                    <ProjectCard key={project.id} project={project} onOpen={() => navigate(`/projects/${project.id}`)} />
+                    <ProjectCard key={project.id} project={project} onOpen={() => navigate(`/projects/${project.id}`)}
+                      onTag={tag => { setPage(1); setSearchText(tag); setSearchTerm(tag); }} />
                   ))}
                 </div>
                 <div className="catalog-load-more" ref={catalogEndRef}>
