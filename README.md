@@ -174,9 +174,16 @@ Operator metadata edits use `PATCH /api/catalog/projects/:id`; explicit
 project-boundary overrides use `PUT /api/library/legacy-boundaries`. Authentication
 uses `/api/auth/login`, `/api/auth/me`, and `/api/auth/logout`. Frontend and
 external clients must forward the session cookie. Generated STL thumbnails,
-validated images, embedded 3MF thumbnails, and the lazy, sampled interactive
-STL geometry endpoint are served only through authenticated routes with
-bounded processing; unsupported source files remain downloadable. The app
+validated images, embedded 3MF thumbnails, and sampled STL/3MF geometry are
+served only through authenticated routes with bounded processing. For 3MF
+thumbnails, the primary thumbnail takes precedence, then the lowest numbered
+Bambu/Orca plate (full image before no-light and small variants; PNG before
+JPEG within a variant). Restricted accounts receive resized,
+metadata-stripped static images and cannot access geometry.
+3MF geometry streams up to 32 MiB of model XML and 750,000 combined vertex
+and triangle records, with separate bounds on XML and component expansion.
+It returns at most 75,000 triangles; unsupported geometry leaves any valid
+static preview and source downloads available according to permissions. The app
 does not scrape external sites; operators can upload files through Imports.
 
 The operator UI can mark a project folder as an explicit boundary. For a deeper
