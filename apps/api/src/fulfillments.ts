@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify';
+import { transaction } from '@print-pantry/db';
 import { displayNameSql } from './display-language.js';
 import { isProjectId, projectIdPattern, type ConfirmFulfillment, type PendingFulfillment,
   type SubmitFulfillment } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import type { createRequest, detail } from './requests.js';
-import { errorReply, idParams, idSchema, intentSchema, normalizeIntent, noteSchema, type Connection, type Pool,
-  lockSubmission, readQueue, recordProjectSubmission, RequestError, revisionSchema, selectionSchema, swatchFor, text, transaction, withQueueMutation } from './print-core.js';
+import { choiceVersionSchema, errorReply, idParams, idSchema, intentSchema, normalizeIntent, noteSchema, type Connection, type Pool,
+  lockSubmission, readQueue, recordProjectSubmission, RequestError, revisionSchema, selectionSchema, swatchFor, text, withQueueMutation } from './print-core.js';
 import { normalizedSelection, preflight, projectName, selectionFiles } from './print-files.js';
 
 const project = { type: 'string', pattern: projectIdPattern };
@@ -73,14 +74,14 @@ export function registerFulfillments(
     schema: { params: idParams, body: { type: 'object', additionalProperties: false,
       required: ['expectedRevision', 'projectId', 'selected'],
       properties: { expectedRevision: revisionSchema, projectId: project,
-        selected: selectionSchema, optionId: idSchema, variantNote: noteSchema } } },
+        selected: selectionSchema, optionId: idSchema, optionVersion: choiceVersionSchema, variantNote: noteSchema } } },
   }, async (request, reply) => {
     const { id } = request.params;
     const user = auth.currentUser(request);
-    const { projectId, expectedRevision, optionId, variantNote } = request.body;
+    const { projectId, expectedRevision, optionId, optionVersion, variantNote } = request.body;
     try {
       const selected = normalizedSelection(request.body.selected);
-      const confirmation = { projectId, selected, optionId: optionId ?? null, variantNote: text(variantNote) };
+      const confirmation = { projectId, selected, optionId: optionId ?? null, optionVersion, variantNote: text(variantNote) };
       const replay = () => readQueue(pool, async (client) => {
         const [existing] = (await client.query<{ id: string; same: boolean; revision: number }>(
           `SELECT r.id, r.confirmation=$2::jsonb AS same, q.revision FROM print_requests r
@@ -106,7 +107,7 @@ export function registerFulfillments(
           const item = await ready(client);
           if (item.printRequestId) throw new RequestError(409, 'Already fulfilled');
           return create(client, user, {
-            projectId, selected, optionId, notes: item.notes, quantity: item.print.quantity,
+            projectId, selected, optionId, optionVersion, notes: item.notes, quantity: item.print.quantity,
             preference: item.print.preference, variantNote: text(variantNote) ?? item.print.variantNote,
           }, { id, requesterId: item.requester.id, swatch: item.print.swatch, confirmation, files });
         });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ApiError } from './api.js';
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
 type Status = { configured: boolean; scan: {
@@ -26,7 +27,11 @@ export function LegacyLibraryScan({ request, refresh, onIndexed }: {
         setStatus(next);
         setError('');
         if (next.scan.state === 'running') timer = setTimeout(() => void load(), 1500);
-      } catch (reason) { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Could not load legacy indexing status'); }
+      } catch (reason) {
+        if (controller.signal.aborted) return;
+        setError(reason instanceof Error ? reason.message : 'Could not load legacy indexing status');
+        if (wasRunning.current) timer = setTimeout(() => void load(), 3000);
+      }
     }
     void load();
     return () => { controller.abort(); if (timer) clearTimeout(timer); };
@@ -36,9 +41,12 @@ export function LegacyLibraryScan({ request, refresh, onIndexed }: {
     try {
       await request('/api/library/legacy-scan', { method: 'POST' });
       wasRunning.current = true;
-      setStatus((previous) => previous && { ...previous, scan: { ...previous.scan, state: 'running' } });
+      setStatus((previous) => previous && { ...previous, scan: { state: 'running', lastError: null, errors: [] } });
       setReload((value) => value + 1);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not start legacy indexing'); }
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) setReload(value => value + 1);
+      else setError(reason instanceof Error ? reason.message : 'Could not start legacy indexing');
+    }
     finally { setBusy(false); }
   }
   return <section className="queue-panel" aria-label="Legacy migration indexing">
@@ -53,6 +61,7 @@ export function LegacyLibraryScan({ request, refresh, onIndexed }: {
       {status.scan.lastError && <p className="notice notice-error" role="alert">{status.scan.lastError}</p>}
       {status.scan.errors.length > 0 && <details><summary>Legacy indexing errors ({status.scan.errors.length})</summary>
         <ul>{status.scan.errors.map((item, index) => <li key={index}>{item.relative_path}: {item.message}</li>)}</ul></details>}</>}
-    {error && <p className="notice notice-error" role="alert">{error}</p>}
+    {error && <p className="notice notice-error" role="alert">{error}{' '}
+      <button type="button" onClick={() => setReload(value => value + 1)}>Refresh indexing status</button></p>}
   </section>;
 }

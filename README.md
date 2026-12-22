@@ -290,7 +290,7 @@ actor and timestamp for every meaningful request change.
 
 The backend serves the following authenticated routes without `/api`; Vite
 rewrites the browser's `/api` prefix. `POST /requests` accepts `projectId`,
-`selected: [{assetId, versionId, count?}]` or `optionId`, `quantity`, and optional
+`selected: [{assetId, versionId, count?}]` or `optionId` with `optionVersion`, `quantity`, and optional
 `variantNote`, `preference` and `notes`. If both option and files are supplied
 they must agree. Send a UUID `submissionKey` per intended print, reusing
 it for retries of the same selection. The browser retains the key until the
@@ -316,6 +316,9 @@ Unauthorized operations are rejected by the API, not just hidden in the UI.
 
 `GET /requests?scope=active` excludes terminal requests. Use
 `?scope=history&page=1&pageSize=20` (maximum 50) for terminal history.
+Requester-only `GET /requests/mine?page=1&pageSize=20` returns that user's
+active prints, pending file selections and one page of terminal history from
+the same database snapshot. The unscoped list is retained for older clients.
 Details include every attempt, including printer snapshots and failure reasons.
 One named printer can run only one attempt at a time. No printer is required.
 Approval, selection as next, retry and start verify managed file bytes outside
@@ -334,6 +337,11 @@ resource to edit. `GET /projects/:projectId/print-options` lists named sets;
 operators `POST` there or `PUT` to its `/:id` with `name`, `isDefault`,
 `selected`, and optional `variantNote`. Choosing a default replaces the
 prior default for that project. Include `expectedRevision` in every write.
+Use the revision read with the draft, not a later background refresh. For
+new submissions, send the selected option's `version` as `optionVersion`
+and a palette choice's `version` as `preference.swatchVersion`. On a 409,
+review the refreshed values before choosing again. Catalog metadata edits
+likewise require the operator detail's `metadataVersion` and changed fields.
 See [individual fulfillment](docs/import-queue.md#individual-fulfillment)
 for submitting print preferences without picking files.
 

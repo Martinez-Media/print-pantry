@@ -1,8 +1,8 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { fileURLToPath } from 'node:url';
 import { createPool } from './index.js';
+import { assertMigrationLedger, readMigrationLedger, releaseMigrations } from './migration-ledger.js';
 
 const appTables = new Set([
   'app_metadata', 'categories', 'projects', 'project_boundary_overrides',
@@ -20,9 +20,8 @@ const appTables = new Set([
   'site_ai_settings',
 ]);
 
-export async function runMigrations(connectionString: string, migrationsFolder = fileURLToPath(new URL('../drizzle', import.meta.url))) {
-  const firstMigration = readMigrationFiles({ migrationsFolder })[0];
-  if (!firstMigration) throw new Error('No Print Pantry migration files were found');
+export async function runMigrations(connectionString: string, migrationsFolder = releaseMigrations) {
+  const expected = readMigrationLedger(migrationsFolder);
   const pool = createPool(connectionString);
   try {
     const client = await pool.connect();
@@ -48,15 +47,9 @@ export async function runMigrations(connectionString: string, migrationsFolder =
             (tables.rows.length > 0 || namespaces.rows.length > 0) && (!ledger || !metadata)) {
           throw new Error('Migrations require a dedicated Print Pantry database without unrelated schemas or tables');
         }
-        if (ledger) {
-          const entries = await client.query<{ hash: string }>(
-            'SELECT hash FROM drizzle.__drizzle_migrations ORDER BY id LIMIT 1',
-          );
-          if (entries.rows[0]?.hash !== firstMigration.hash) {
-            throw new Error('Existing migration history does not belong to Print Pantry');
-          }
-        }
+        if (ledger) await assertMigrationLedger(client, expected, 'prefix');
         await migrate(drizzle(client), { migrationsFolder });
+        await assertMigrationLedger(client, expected, 'head');
       } finally {
         await client.query('SELECT pg_advisory_unlock(294853117)');
       }

@@ -11,6 +11,7 @@ import { buildServer } from './server.js';
 import { createPreviewWorker } from './preview-worker.js';
 import { projectSlug } from './import-storage.js';
 import * as importStorage from './import-storage.js';
+import * as libraryFiles from './files.js';
 
 const database = process.env.TEST_DATABASE_URL;
 if (!database || new URL(database).pathname !== '/print_pantry_test') throw new Error('An isolated test database is required');
@@ -257,6 +258,22 @@ describe('read-only library management and saved migration dry runs', () => {
         categoryIds.push(...category.rows.map((row) => row.id));
         expect(await successfulAction(job, owner.id, 'restore', configured)).toEqual(job);
       } finally { await configured.close(); }
+    });
+
+    it('releases the catalog connection during inspection and refuses to save a superseded plan', async () => {
+      const owner = await project();
+      await asset(owner);
+      const open = libraryFiles.openLibraryFile;
+      const inspect = vi.spyOn(libraryFiles, 'openLibraryFile').mockImplementationOnce(async (...args) => {
+        expect(pool.idleCount).toBe(pool.totalCount);
+        await pool.query("UPDATE projects SET notes='Concurrent edit' WHERE id=$1", [owner.id]);
+        return open(...args);
+      });
+      try {
+        const response = await server.inject({ method: 'POST', url: base, headers: headers(), payload: { projectIds: [owner.id] } });
+        expect(response.statusCode).toBe(409);
+        expect(response.json().error).toContain('Catalog changed during inspection');
+      } finally { inspect.mockRestore(); }
     });
 
     it('rejects stale previews and same-size content changes even when indexed timestamps still match', async () => {

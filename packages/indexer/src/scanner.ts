@@ -3,8 +3,10 @@ import { constants, createReadStream, type Stats } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { and, eq, isNotNull, isNull, notInArray } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { comparePaths, orderedFiles } from '@print-pantry/contracts';
-import { createDatabase, libraryMutationLock, schema } from '@print-pantry/db';
+import { createDatabase, libraryMutationLock, schema, withLockedClient } from '@print-pantry/db';
+import type { PoolClient } from 'pg';
 import { inspectThreeMf, validateImage } from './preview.js';
 
 export type ScanStatus = 'running' | 'succeeded' | 'partial' | 'failed' | 'offline';
@@ -143,6 +145,16 @@ export class ScanInProgressError extends Error {
   }
 }
 
+// Only the holder of libraryMutationLock can know that no scan still owns these rows.
+async function reconcileLocked(client: PoolClient) {
+  const result = await client.query(`WITH interrupted AS (
+    UPDATE scan_runs SET status = 'failed', finished_at = now(), errors_count = errors_count + 1,
+      message = 'Legacy indexing was interrupted. Start a new scan to retry.'
+    WHERE status = 'running' RETURNING id, message
+  ) INSERT INTO scan_errors (run_id, code, message) SELECT id, 'SCAN_INTERRUPTED', message FROM interrupted`);
+  return Boolean(result.rowCount);
+}
+
 export function createLibraryIndexer({ db, root, ignoredDirectoryNames = defaultIgnored,
   hashConcurrency = 4, allowEmptyLibrary = false }: IndexerOptions) {
   if (!root || !Number.isSafeInteger(hashConcurrency) || hashConcurrency < 1 || hashConcurrency > 32) {
@@ -157,27 +169,22 @@ export function createLibraryIndexer({ db, root, ignoredDirectoryNames = default
     if (running) throw new ScanInProgressError();
     running = true;
     try {
-      const coordinator = await db.$client.connect();
-      let locked = false;
-      try {
-        const claim = await coordinator.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1) AS locked', [libraryMutationLock]);
-        locked = claim.rows[0].locked;
-        if (!locked) throw new ScanInProgressError();
+      return await withLockedClient(db.$client, libraryMutationLock, async coordinator => {
+        await reconcileLocked(coordinator);
         const adoption = await coordinator.query(`SELECT id FROM library_adoption_runs
           WHERE state NOT IN ('completed','partial','canceled','restored') LIMIT 1`);
         if (adoption.rowCount) throw new ScanInProgressError();
         const publication = await coordinator.query(`SELECT id FROM legacy_import_sessions
           WHERE snapshot->>'sourceRoot'=$1 AND snapshot #>> '{session,publication,state}' IN ('publishing','rolling_back') LIMIT 1`, [libraryRoot]);
         if (publication.rowCount) throw new ScanInProgressError();
-        return await scanLibrary();
-      } finally {
-        try { if (locked) await coordinator.query('SELECT pg_advisory_unlock($1)', [libraryMutationLock]); }
-        finally { coordinator.release(); }
-      }
+        return scanLibrary(coordinator);
+      }, () => { throw new ScanInProgressError(); });
     } finally { running = false; }
   }
 
-  async function scanLibrary(): Promise<ScanResult> {
+  async function scanLibrary(coordinator: PoolClient): Promise<ScanResult> {
+    // A lost coordinator session must also prevent the old worker from publishing.
+    const db = drizzle(coordinator, { schema });
     const startedAt = new Date();
     const id = randomUUID();
     const result: ScanResult = { id, status: 'running', filesSeen: 0, hashedFiles: 0,
@@ -622,6 +629,7 @@ export function createLibraryIndexer({ db, root, ignoredDirectoryNames = default
 
   return {
     rescan,
+    reconcileInterruptedScans: () => withLockedClient(db.$client, libraryMutationLock, reconcileLocked, () => false),
     getStatus(): IndexerStatus { return { running, lastScan: lastScan ? { ...lastScan } : null }; },
     start({ intervalMs }: { intervalMs: number }) {
       if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000) throw new Error('intervalMs must be at least 1000');

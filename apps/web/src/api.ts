@@ -13,7 +13,7 @@ export function safeSameOriginUrl(value?: string | null): string | undefined {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly currentRevision?: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly currentRevision?: number, readonly code?: string) { super(message); }
 }
 
 export function errorMessage(error: unknown) {
@@ -21,15 +21,27 @@ export function errorMessage(error: unknown) {
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const response = await fetch(path, {
-    ...init, credentials: 'same-origin',
-    headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
+    ...init, credentials: 'same-origin', headers,
   });
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new ApiError(body?.error || body?.message || `Request failed (${response.status})`, response.status, body?.currentRevision);
+  if (response.status === 204) return undefined as T;
+  let body: unknown;
+  try { body = await response.json(); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new ApiError(`Request failed (HTTP ${response.status}): the server returned a non-JSON response. Check the API/proxy logs and upload limits.`, response.status);
   }
-  return response.status === 204 ? undefined as T : response.json();
+  if (!response.ok) {
+    const detail = body && typeof body === 'object' ? body : {};
+    const message = 'message' in detail && typeof detail.message === 'string' ? detail.message
+      : 'error' in detail && typeof detail.error === 'string' ? detail.error : `Request failed (${response.status})`;
+    throw new ApiError(message, response.status,
+      'currentRevision' in detail && typeof detail.currentRevision === 'number' ? detail.currentRevision : undefined,
+      'code' in detail && typeof detail.code === 'string' ? detail.code : undefined);
+  }
+  return body as T;
 }
 
 export function useResource<T>(path: string, refresh = 0) {

@@ -299,6 +299,7 @@ export interface CatalogFile {
 }
 
 export interface CatalogProjectDetail extends CatalogProjectSummary {
+  metadataVersion: string | null;
   designer: string | null;
   sourceUrl: string | null;
   license: string | null;
@@ -308,13 +309,13 @@ export interface CatalogProjectDetail extends CatalogProjectSummary {
 }
 
 export interface CatalogPage {
+  snapshot: string;
   items: CatalogProjectSummary[];
   total: number;
   page: number;
   pageSize: number;
   categories: string[];
   fileTypes: CatalogFile['fileType'][];
-  scan: CatalogScan;
 }
 
 export type PrintRequestStatus = 'requested' | 'queued' | 'printing' | 'failed' | 'completed' | 'declined' | 'canceled';
@@ -336,11 +337,11 @@ export interface Printer {
 
 export interface PrintSettings {
   revision: number;
-  swatches: PrintSwatch[];
+  swatches: (PrintSwatch & { version: string })[];
   printers: Printer[];
 }
 
-export type PrintPreference = { kind: 'operator' } | { kind: 'swatch'; swatchId: string } |
+export type PrintPreference = { kind: 'operator' } | { kind: 'swatch'; swatchId: string; swatchVersion?: string } |
   { kind: 'special'; description: string };
 
 export interface PrintIntent {
@@ -366,6 +367,7 @@ export interface PrintRequestSelection {
 
 export interface PrintOption {
   id: string;
+  version: string;
   projectId: string;
   name: string;
   isDefault: boolean;
@@ -379,6 +381,7 @@ export interface SubmitPrintRequest {
   submissionKey?: string;
   selected?: PrintRequestSelection[];
   optionId?: string;
+  optionVersion?: string;
   preference?: PrintPreference;
   variantNote?: string | null;
   quantity: number;
@@ -449,6 +452,12 @@ export interface PrintRequestPage {
   page: number;
   pageSize: number;
   total: number;
+}
+
+export interface RequesterWork {
+  active: PrintRequestSummary[];
+  history: PrintRequestPage;
+  pending: PendingFulfillment[];
 }
 
 export interface PrintRequestQueue {
@@ -553,6 +562,7 @@ export interface ConfirmFulfillment {
   projectId: string;
   selected: PrintRequestSelection[];
   optionId?: string;
+  optionVersion?: string;
   variantNote?: string | null;
 }
 
@@ -562,6 +572,9 @@ export interface ImportRequest {
   title: string | null;
   status: ImportStatus;
   revision: number;
+  /** Returned to operators on the last page of submissions for this revision. */
+  membershipVersion?: string;
+  nextSubmissions?: string;
   projectId: string | null;
   createdAt: string;
   updatedAt: string;

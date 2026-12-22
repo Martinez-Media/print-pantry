@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { eq, inArray, like } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createDatabase, createPool, runMigrations, schema } from '@print-pantry/db';
+import { createDatabase, createPool, libraryMutationLock, runMigrations, schema } from '@print-pantry/db';
 import sharp from 'sharp';
 import { classifyLibraryExtension, createLibraryIndexer, inspectThreeMfKind, Invalid3mfError, read3mfGeometryFromHandle,
   read3mfRenderGeometryFromHandle, read3mfThumbnail, read3mfThumbnailFromHandle, readThreeMfThumbnail, ScanInProgressError } from './index.js';
@@ -768,6 +768,36 @@ describe('read-only catalog reconciliation', () => {
     await expect(indexer.rescan()).rejects.toBeInstanceOf(ScanInProgressError);
     runIds.push((await first).id);
     expect(indexer.getStatus()).toMatchObject({ running: false, lastScan: { status: 'succeeded' } });
+  });
+
+  it('only reconciles interrupted runs after a separate worker loses the coordinator lock', async () => {
+    const indexer = createLibraryIndexer({ db, root });
+    const worker = await pool.connect();
+    const id = randomUUID();
+    runIds.push(id);
+    try {
+      await worker.query('SELECT pg_advisory_lock($1)', [libraryMutationLock]);
+      await worker.query("INSERT INTO scan_runs (id,status,started_at) VALUES ($1,'running',now() - interval '7 days')", [id]);
+      expect(await indexer.reconcileInterruptedScans()).toBe(false);
+      await expect(indexer.rescan()).rejects.toBeInstanceOf(ScanInProgressError);
+      expect((await worker.query('SELECT status,finished_at FROM scan_runs WHERE id=$1', [id])).rows[0])
+        .toEqual({ status: 'running', finished_at: null });
+    } finally { worker.release(true); }
+    await expect.poll(() => indexer.reconcileInterruptedScans()).toBe(true);
+    expect(await indexer.reconcileInterruptedScans()).toBe(false);
+    expect((await pool.query(`SELECT status,finished_at,errors_count,code FROM scan_runs r
+      JOIN scan_errors e ON e.run_id=r.id WHERE r.id=$1`, [id])).rows)
+      .toEqual([{ status: 'failed', finished_at: expect.any(Date), errors_count: 1, code: 'SCAN_INTERRUPTED' }]);
+  });
+
+  it('reconciles even a recent orphan before a new scan starts', async () => {
+    const id = randomUUID();
+    runIds.push(id);
+    await db.insert(schema.scanRuns).values({ id, status: 'running' });
+    await fixture('Category/Sub/Project/model.stl');
+    expect((await scan(createLibraryIndexer({ db, root }))).status).toBe('succeeded');
+    expect((await db.select().from(schema.scanRuns).where(eq(schema.scanRuns.id, id)))[0])
+      .toMatchObject({ status: 'failed', finishedAt: expect.any(Date), errorsCount: 1 });
   });
 
   it('allows an intentional empty-root reconciliation only with explicit opt-in', async () => {

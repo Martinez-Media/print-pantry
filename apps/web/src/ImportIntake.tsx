@@ -3,33 +3,9 @@ import { Link } from 'react-router-dom';
 import { isOsMetadata, linkedLayout } from '@print-pantry/contracts';
 import type { ImportIntakeResult, ImportMetadata, ImportPlanFile, ImportRequest } from '@print-pantry/contracts';
 import { useImportOperation } from './useImportOperation.js';
+import { ApiError, apiRequest, errorMessage } from './api.js';
 
-class IntakeError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
-}
-
-async function intakeRequest(path: string, init?: RequestInit): Promise<ImportIntakeResult> {
-  const response = await fetch(path, { ...init, credentials: 'same-origin' });
-  const text = await response.text();
-  let body: unknown;
-  try { body = JSON.parse(text); }
-  catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    throw new IntakeError(`Import request failed (HTTP ${response.status}): the server returned a non-JSON response. Check the API/proxy logs and upload limits.`, response.status);
-  }
-  if (!response.ok) {
-    const detail = body && typeof body === 'object'
-      ? 'message' in body && typeof body.message === 'string' ? body.message
-        : 'error' in body && typeof body.error === 'string' ? body.error : null
-      : null;
-    throw new IntakeError(detail || `Request failed (${response.status})`, response.status);
-  }
-  return body as ImportIntakeResult;
-}
-
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : 'An unexpected error occurred.';
-}
+const intakeRequest = apiRequest<ImportIntakeResult>;
 
 function ImportFileSections({ files, onFileChange }: {
   files: ImportPlanFile[];
@@ -117,7 +93,7 @@ function IntakeWorkspace({ item, operatorId, onChanged }: IntakeProps) {
 
   async function failed(reason: unknown, signal: AbortSignal) {
     let detail = errorMessage(reason);
-    if (reason instanceof IntakeError && reason.status === 409) {
+    if (reason instanceof ApiError && reason.status === 409) {
       detail += ' This import changed. Latest intake and request state refreshed; review before retrying.';
       try {
         const next = await intakeRequest(`${base}/intake`, { signal });

@@ -2,7 +2,8 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Client } from 'pg';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
 import type { ImportRequest, ImportPage } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
@@ -56,6 +57,7 @@ afterAll(async () => {
       'SELECT DISTINCT request_id FROM import_submissions WHERE requester_id = ANY($1::uuid[])', [ids],
     );
     const requestIds = requests.rows.map((r) => r.request_id);
+    await pool.query('DELETE FROM import_intakes WHERE request_id = ANY($1::uuid[])', [requestIds]);
     await pool.query('DELETE FROM import_events WHERE request_id = ANY($1::uuid[])', [requestIds]);
     await pool.query('DELETE FROM import_submissions WHERE request_id = ANY($1::uuid[])', [requestIds]);
     await pool.query('DELETE FROM import_requests WHERE id = ANY($1::uuid[])', [requestIds]);
@@ -137,6 +139,7 @@ describe('household import intake and operator queue', () => {
     expect(JSON.stringify(second.json())).not.toContain('3048005');
     const own = await server.inject({ url: `/imports/${id}`, headers: headers() });
     expect(JSON.stringify(own.json())).not.toContain('Pale blue');
+    expect(own.json().request).not.toHaveProperty('membershipVersion');
     expect(own.json().request.submissions).toMatchObject([{ intent: 'save', profileId: '3048005', print: null }]);
     const admin = await server.inject({ url: `/imports/${id}`, headers: headers(0) });
     expect(admin.json().request.submissions).toHaveLength(2);
@@ -160,21 +163,51 @@ describe('household import intake and operator queue', () => {
   it('enforces operator transitions, revision checks, reasons, and retained history', async () => {
     const url = `https://example.invalid/${prefix}/transitions`;
     const item = (await submit(url)).json<{ request: ImportRequest }>().request;
-    const act = (action: string, expectedRevision: number, note?: string, user = 0) =>
+    const act = (action: string, expectedRevision: number, note?: string, user = 0, expectedMembershipVersion?: string) =>
       server.inject({ method: 'PATCH', url: `/imports/${item.id}`, headers: headers(user),
-        payload: { action, expectedRevision, ...(note === undefined ? {} : { note }) } });
+        payload: { action, expectedRevision, expectedMembershipVersion, note } });
     expect((await act('accept', 0, undefined, 1)).statusCode).toBe(403);
     const accepted = await act('accept', 0, 'I will acquire the files');
     expect(accepted.statusCode).toBe(200);
     expect(accepted.json().request).toMatchObject({ status: 'awaiting_files', revision: 1 });
     expect((await act('accept', 0)).statusCode).toBe(409);
-    expect((await act('decline', 1, '   ')).statusCode).toBe(400);
-    const declined = await act('decline', 1, 'License does not permit this use');
+    const version = accepted.json().request.membershipVersion;
+    expect((await act('decline', 1, '   ', 0, version)).statusCode).toBe(400);
+    expect((await act('decline', 1, 'No review')).statusCode).toBe(400);
+    const declined = await act('decline', 1, 'License does not permit this use', 0, version);
     expect(declined.json().request.status).toBe('declined');
     expect(declined.json().request.history).toHaveLength(3);
-    expect((await act('cancel', 2, 'Too late')).statusCode).toBe(409);
+    expect((await act('cancel', 2, 'Too late', 0, version)).statusCode).toBe(409);
     const replacement = await submit(url, 2);
     expect(replacement.json().request.id).not.toBe(item.id);
+  });
+
+  it.each(['decline', 'cancel'])('rejects stale %s after a join without invalidating the prepared plan', async action => {
+    const url = `https://example.invalid/${prefix}/shared-${action}`;
+    const id = (await submit(url)).json().request.id;
+    const plan = { schemaVersion: 1, metadata: { name: 'Prepared holder' }, files: [], warnings: [], duplicates: [] };
+    await pool.query('INSERT INTO import_intakes (request_id, plan) VALUES ($1,$2)', [id, plan]);
+    await pool.query("UPDATE import_requests SET status = 'ready_for_review', revision = 8 WHERE id = $1", [id]);
+    const read = async () => (await server.inject({ url: `/imports/${id}`, headers: headers(0) }))
+      .json<{ request: ImportRequest }>().request;
+    const decide = (expectedMembershipVersion?: string) =>
+      server.inject({ method: 'PATCH', url: `/imports/${id}`, headers: headers(0),
+        payload: { action, expectedRevision: 8, expectedMembershipVersion, note: 'License prevents sharing' } });
+    const reviewed = await read();
+    expect(reviewed.membershipVersion).toBeTruthy();
+    const key = randomUUID();
+    const join = () => submit(url, 2, 'Please include me', key);
+    expect((await join()).json()).toMatchObject({ joined: true, request: { id, revision: 8 } });
+    expect((await decide(reviewed.membershipVersion)).statusCode).toBe(409);
+    const current = await read();
+    expect(current).toMatchObject({ status: 'ready_for_review', revision: 8, history: reviewed.history });
+    expect(current.submissions).toHaveLength(2);
+    expect(current.membershipVersion).not.toBe(reviewed.membershipVersion);
+    expect((await pool.query('SELECT plan FROM import_intakes WHERE request_id = $1', [id])).rows[0].plan).toEqual(plan);
+    expect((await join()).statusCode).toBe(200);
+    expect((await decide(current.membershipVersion)).json().request).toMatchObject({
+      status: action === 'cancel' ? 'canceled' : 'declined', revision: 9,
+    });
   });
 
   it('finds legacy scalar and structured sources, preserving bigint IDs above JS precision', async () => {
@@ -209,7 +242,72 @@ describe('household import intake and operator queue', () => {
     expect(result.statusCode).toBe(200);
     expect(result.json<ImportPage>().items).toHaveLength(1);
     expect(result.json().total).toBeGreaterThan(1);
+    const empty = await server.inject({ url: '/imports?page=1000000&pageSize=1', headers: headers(0) });
+    expect(empty.json()).toMatchObject({ items: [], total: result.json().total });
     expect((await server.inject({ url: '/imports?pageSize=51', headers: headers() })).statusCode).toBe(400);
     expect((await server.inject({ url: '/imports/not-an-id', headers: headers() })).statusCode).toBe(400);
+  });
+
+  it('batches a full page and limits related rows per import after requester filtering', async () => {
+    const urls = Array.from({ length: 12 }, (_, i) => `https://example.invalid/${prefix}/batch-${i}`);
+    const ids: string[] = [];
+    for (const url of urls) ids.push((await submit(url)).json().request.id);
+    const id = ids.at(-1)!;
+    await pool.query(
+      `INSERT INTO import_submissions (request_id, requester_id, submission_key, source_url, notes, created_at)
+       SELECT $1, $2, gen_random_uuid(), $3, 'Private ' || n, now() + n * interval '1 hour'
+       FROM generate_series(1, 101) n`, [id, users[2].id, urls.at(-1)],
+    );
+    await pool.query(
+      `INSERT INTO import_events (request_id, actor_id, status, note, created_at)
+       SELECT $1, $2, 'submitted', 'Operator ' || n, now() + n * interval '1 second'
+       FROM generate_series(1, 101) n`, [id, users[0].id],
+    );
+    const page = async (user: number) => (await server.inject({
+      url: '/imports?pageSize=12', headers: headers(user),
+    })).json<ImportPage>().items;
+    const queries = vi.spyOn(Client.prototype, 'query');
+    let admin: ImportRequest[];
+    try {
+      admin = await page(0);
+      const reads = queries.mock.calls.filter(([sql]) => /\bFROM import_/i.test(String(sql)));
+      expect(reads.length).toBeGreaterThan(0);
+      expect(reads.length).toBeLessThanOrEqual(4);
+    } finally {
+      queries.mockRestore();
+    }
+    expect(admin.map(item => item.id)).toEqual([...ids].reverse());
+    expect(admin[0].submissions).toHaveLength(100);
+    expect(admin[0].membershipVersion).toBeUndefined();
+    const more = (user: number) => server.inject({
+      url: `/imports/${id}?submissions=${encodeURIComponent(admin[0].nextSubmissions!)}`, headers: headers(user),
+    });
+    expect((await more(1)).statusCode).toBe(403);
+    const last = (await more(0)).json<{ request: ImportRequest }>().request;
+    expect(last.submissions).toHaveLength(2);
+    expect(last.submissions.at(-1)?.requester.id).toBe(users[1].id);
+    expect(last.membershipVersion).toBeTruthy();
+    expect(last.nextSubmissions).toBeUndefined();
+    const decline = (version?: string) => server.inject({ method: 'PATCH', url: `/imports/${id}`, headers: headers(0),
+      payload: { action: 'decline', expectedRevision: admin[0].revision, expectedMembershipVersion: version, note: 'Cannot print' } });
+    expect((await decline(admin[0].membershipVersion)).statusCode).toBe(400);
+    expect(admin[0].submissions[0].notes).toBe('Private 101');
+    expect(admin[0].history).toHaveLength(100);
+    expect(admin[0].history.at(-1)?.note).toBe('Operator 2');
+    expect(admin[1].submissions).toHaveLength(1);
+    expect(admin[1].history).toHaveLength(1);
+    const own = await page(1);
+    expect(own[0]).not.toHaveProperty('membershipVersion');
+    expect(own[0].submissions).toMatchObject([{ requester: { id: users[1].id } }]);
+    expect(own[0].history).toHaveLength(100);
+    expect(own[0].history.every(event => event.note === null)).toBe(true);
+    expect(JSON.stringify(own)).not.toContain('Private ');
+    const joined = await submit(urls.at(-1)!, 2, 'Additional submission');
+    expect(joined.json().joined).toBe(true);
+    const updated = (await page(0))[0];
+    expect(updated.submissions).toEqual(admin[0].submissions);
+    expect(updated.nextSubmissions).not.toBe(admin[0].nextSubmissions);
+    expect((await more(0)).statusCode).toBe(409);
+    expect((await decline(last.membershipVersion)).statusCode).toBe(409);
   });
 });

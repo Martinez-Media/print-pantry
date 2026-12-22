@@ -5,7 +5,7 @@ import { productionOrigin } from './production-config.js';
 import { buildServer } from './server.js';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { validateStorage } from './import-storage.js';
+import { provisionStorage, validateStorage } from './import-storage.js';
 import { createLibraryAdoptionRunner } from './library-adoption.js';
 import { createLegacyImportRunner } from './library-import.js';
 import { loadAiEncryptionKey } from './ai-secrets.js';
@@ -41,7 +41,8 @@ const managedRoot = process.env.MANAGED_LIBRARY_ROOT || (developmentStorage && j
 if (!intakeRoot || !managedRoot) throw new Error('IMPORT_STORAGE_ROOT and MANAGED_LIBRARY_ROOT must both be configured');
 const importStorage = { intakeRoot, managedRoot };
 const encryptionKey = await loadAiEncryptionKey(process.env.AI_SETTINGS_KEY_FILE || (developmentStorage && join(developmentStorage, 'ai-settings.key')), Boolean(developmentStorage));
-await validateStorage(importStorage, root);
+if (developmentStorage) await provisionStorage(importStorage, root);
+else await validateStorage(importStorage, root);
 const indexer = root ? createLibraryIndexer({
   db: createDatabase(pool), root, ignoredDirectoryNames,
   hashConcurrency: 2, allowEmptyLibrary: allowEmptyLibrary === 'true',

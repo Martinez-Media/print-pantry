@@ -17,27 +17,14 @@ const project = {
 };
 const detail = {
   ...project,
+  metadataVersion: 'snapshot-1',
+  englishTitle: null,
   designer: 'Pantry Studio',
   sourceUrl: 'https://example.test/model',
   license: 'CC BY',
   notes: 'Print the feet in a flexible material.',
   isBoundary: false,
   files: [
-    {
-      id: 'asset-10',
-      versionId: 'version-10',
-      name: 'part-10.stl',
-      relativePath: 'Parts/part-10.stl',
-      variant: 'Large',
-      fileType: 'mesh',
-      extension: '.stl',
-      size: 2048,
-      available: true,
-      clientPath: '/print-library/Home/Desk Organizer/Parts/part-10.stl',
-      downloadUrl: '/api/catalog/assets/asset-10/download',
-      previewUrl: null,
-      geometryUrl: '/api/catalog/assets/asset-10/geometry',
-    },
     {
       id: 'asset-2',
       versionId: 'version-2',
@@ -52,6 +39,21 @@ const detail = {
       downloadUrl: '/api/catalog/assets/asset-2/download',
       previewUrl: null,
       geometryUrl: '/api/catalog/assets/asset-2/geometry',
+    },
+    {
+      id: 'asset-10',
+      versionId: 'version-10',
+      name: 'part-10.stl',
+      relativePath: 'Parts/part-10.stl',
+      variant: 'Large',
+      fileType: 'mesh',
+      extension: '.stl',
+      size: 2048,
+      available: true,
+      clientPath: '/print-library/Home/Desk Organizer/Parts/part-10.stl',
+      downloadUrl: '/api/catalog/assets/asset-10/download',
+      previewUrl: null,
+      geometryUrl: '/api/catalog/assets/asset-10/geometry',
     },
     {
       id: 'asset-missing',
@@ -83,7 +85,6 @@ const detail = {
     },
   ],
 };
-const scan = { state: 'idle', lastSuccessfulAt: '2026-10-01T10:00:00.000Z', lastError: null };
 const printRequest = {
   id: 'request-1',
   projectId: 'desk-organizer',
@@ -141,7 +142,7 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 function listResponse(page = 1, items = [project], total = 1) {
-  return { items, total, page, pageSize: 12, categories: ['Home', 'Toys'], fileTypes: ['mesh', 'source'], scan };
+  return { items, total, page, pageSize: 12, categories: ['Home', 'Toys'], fileTypes: ['mesh', 'source'] };
 }
 
 function mockApi(role: 'operator' | 'requester' = 'requester', options: { legacyQueue?: boolean; restricted?: boolean; recommended?: boolean; queueConflict?: boolean; sourceUnavailable?: boolean; storageKind?: 'managed' | 'legacy'; isBoundary?: boolean } = {}) {
@@ -152,8 +153,8 @@ function mockApi(role: 'operator' | 'requester' = 'requester', options: { legacy
     const method = init?.method || 'GET';
     if (path === '/api/auth/me') return jsonResponse({ message: 'Sign in required' }, 401);
     if (path === '/api/auth/login') return jsonResponse({ user: { id: 'u-1', username: 'maker', role, canAccessSourceFiles: !options.restricted } });
-    if (path === '/api/print-settings') return jsonResponse({ revision: 4, printers: [], swatches: [{id: 'sage', material: 'PETG', color: 'Sage', hex: '#708070', available: true}] });
-    if (path.endsWith('/print-options')) return jsonResponse({ items: options.recommended ? [{ id: 'kit', name: 'Complete set', available: true, isDefault: true, selected: [] }] : [] });
+    if (path === '/api/print-settings') return jsonResponse({ revision: 4, printers: [], swatches: [{id: 'sage', version: 'sage-v1', material: 'PETG', color: 'Sage', hex: '#708070', available: true}] });
+    if (path.endsWith('/print-options')) return jsonResponse({ revision: 4, items: options.recommended ? [{ id: 'kit', version: 'kit-v1', name: 'Complete set', available: true, isDefault: true, selected: [] }] : [] });
     if (path === '/api/fulfillments') return jsonResponse(method === 'POST' ? { submission: { id: 'pending-1' } } : {items: []});
     if (path === '/api/auth/logout') return jsonResponse(undefined, 204);
     if (path.startsWith('/api/imports?')) return jsonResponse({ items: [], page: 1, pageSize: 12, total: 0 });
@@ -183,10 +184,11 @@ function mockApi(role: 'operator' | 'requester' = 'requester', options: { legacy
         sampled: true,
       });
     }
-    if (path === '/api/catalog/projects/desk-organizer') return jsonResponse({ project: { ...detail, ...(options.storageKind ? { storageKind: options.storageKind } : {}), ...(options.isBoundary !== undefined ? { isBoundary: options.isBoundary } : {}) } });
     if (path === '/api/catalog/projects/desk-organizer' && method === 'PATCH') return jsonResponse({ project: detail });
+    if (path === '/api/catalog/projects/desk-organizer') return jsonResponse({ project: { ...detail,
+      ...(options.storageKind ? { storageKind: options.storageKind } : {}), ...(options.isBoundary !== undefined ? { isBoundary: options.isBoundary } : {}) } });
     if (path === '/api/requests' && method === 'POST') return jsonResponse({ request: printRequest, revision: 1 });
-    if (path === '/api/requests' || path === '/api/requests/work') {
+    if (path.startsWith('/api/requests/mine?') || path === '/api/requests/work') {
       const request = options.sourceUnavailable ? {
         ...printRequest,
         selected: [{ ...printRequest.selected[0], available: false, unavailableReason: 'asset_missing', downloadUrl: null }],
@@ -196,7 +198,7 @@ function mockApi(role: 'operator' | 'requester' = 'requester', options: { legacy
         requests: [request, ...queued.map((item, index) => ({ ...item, queuePosition: index + 1 }))],
         pending: [], selectedNextId: 'queue-1', settings: { revision: 4, printers: [], swatches: [] },
       });
-      return jsonResponse({ items: [request] });
+      return jsonResponse({ active: [request], history: { items: [], total: 0, page: 1, pageSize: 20 }, pending: [] });
     }
     if (path === '/api/requests/queue') {
       if (method === 'PUT' && options.queueConflict) return jsonResponse({ message: 'Queue changed' }, 409);
@@ -377,7 +379,7 @@ it('only loads a nearby gallery image and preserves its opaque URL', () => {
 it('opens the detail model on demand, cancels stale work, and keeps the selected poster when WebGL is unavailable', async () => {
   const workers = mockWorker();
   const project = { ...detail, originalName: detail.name, englishTitle: null, previewUrl: '/project',
-    files: detail.files.slice(0, 2).map(file => ({ ...file, fileType: 'mesh' as const, previewUrl: `/${file.id}`,
+    files: detail.files.slice(0, 2).reverse().map(file => ({ ...file, fileType: 'mesh' as const, previewUrl: `/${file.id}`,
       geometryUrl: `/opaque/${file.id}?token=a%2Fb` })) };
   render(<ProjectPreview project={project} sourceAccess />);
   expect(screen.getByRole('img').getAttribute('src')).toBe('/project');
@@ -440,20 +442,50 @@ it('shows a selectable manual fallback when clipboard writing is rejected', asyn
     .toBe('/print-library/Home/Desk Organizer');
 });
 
-it('provides managed metadata editing but keeps legacy indexing and boundaries out of the normal catalog', async () => {
-  const { calls } = await signIn('operator');
+it('sends only changed metadata against the original snapshot and reloads from page one', async () => {
+  const { calls, fetchMock } = await signIn('operator');
   expect(screen.queryByRole('button', { name: '↻ Rescan library' })).toBeNull();
-
+  fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+  await screen.findByRole('button', { name: 'Open Reading Lamp' });
   fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
+  expect((screen.getByRole('button', { name: 'Save metadata' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'New Designer' } });
+  fireEvent.change(screen.getByLabelText('English display title'), { target: { value: '  Updated title ' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }));
-  await waitFor(() => {
-    const patch = calls.find(({ path, init }) => path === '/api/catalog/projects/desk-organizer' && init?.method === 'PATCH');
-    expect(JSON.parse(String(patch?.init?.body))).toMatchObject({ designer: 'New Designer', tags: ['organizer', 'desk'] });
-  });
+  await screen.findByText('Project metadata saved.');
+  const patch = calls.find(({ path, init }) => path === '/api/catalog/projects/desk-organizer' && init?.method === 'PATCH');
+  expect(JSON.parse(String(patch?.init?.body))).toEqual({ metadataVersion: 'snapshot-1', designer: 'New Designer', englishTitle: 'Updated title' });
   expect(screen.queryByRole('button', { name: 'Set project boundary' })).toBeNull();
   expect(calls.some(({ path }) => path === '/api/catalog/rescan' || path === '/api/catalog/boundaries')).toBe(false);
+  fetchMock.mockResolvedValueOnce(jsonResponse(listResponse(1, [{ ...project, name: 'Updated title' }])));
+  fireEvent.click(screen.getByRole('link', { name: 'Library' }));
+  await screen.findByRole('button', { name: 'Open Updated title' });
+  expect(String(fetchMock.mock.calls.at(-1)?.[0])).toBe('/api/catalog/projects?q=&page=1&pageSize=12');
+  expect(screen.queryByRole('button', { name: 'Open Reading Lamp' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Open Desk Organizer' })).toBeNull();
+});
+
+it('keeps a conflicting draft visible but requires explicit reload before another edit', async () => {
+  const { fetchMock } = await signIn('operator');
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
+  fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'My draft' } });
+  fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Project metadata changed.' }, 409));
+  fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }));
+  await screen.findByText('Project metadata changed.');
+  expect(screen.getByDisplayValue('My draft')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Save metadata' }) as HTMLButtonElement).disabled).toBe(true);
+  fetchMock.mockResolvedValueOnce(jsonResponse({ project: { ...detail, designer: 'Another editor', metadataVersion: 'snapshot-2' } }));
+  fireEvent.click(screen.getByRole('button', { name: 'Discard draft and reload metadata' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
+  expect(screen.getByDisplayValue('Another editor')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('License'), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }));
+  await screen.findByText('Project metadata saved.');
+  const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH');
+  expect(writes).toHaveLength(2);
+  expect(JSON.parse(String(writes[1][1]?.body))).toEqual({ metadataVersion: 'snapshot-2', license: null });
 });
 
 it('does not expose operator actions to household members', async () => {
@@ -488,7 +520,7 @@ it('requires explicit file-version selection and submits a bounded print request
   await screen.findByRole('heading', { name: 'Request this print' });
   fireEvent.click(screen.getByRole('checkbox', { name: /part-2\.stl.*Small/i }));
   fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '3' } });
-  fireEvent.click(screen.getByLabelText('PETG · Sage'));
+  fireEvent.click(await screen.findByLabelText('PETG · Sage'));
   fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
   expect(await screen.findByText(/Request request-1 submitted/)).toBeTruthy();
   const submit = calls.find(({ path, init }) => path === '/api/requests' && init?.method === 'POST');
@@ -497,8 +529,43 @@ it('requires explicit file-version selection and submits a bounded print request
     submissionKey: expect.any(String),
     selected: [{ assetId: 'asset-2', versionId: 'version-2' }],
     quantity: 3,
-    preference: { kind: 'swatch', swatchId: 'sage' },
+    preference: { kind: 'swatch', swatchId: 'sage', swatchVersion: 'sage-v1' },
   });
+});
+
+it('pages completed requests without dropping active work or fetching the unbounded list', async () => {
+  const { fetchMock } = await signIn('requester');
+  const fallback = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    if (!String(url).startsWith('/api/requests/mine?')) return fallback(url, init);
+    const page = Number(new URL(String(url), 'http://localhost').searchParams.get('page'));
+    return jsonResponse({ active: [printRequest], pending: [], history: { total: 21, pageSize: 20, page,
+      items: [{ ...printRequest, status: 'completed', id: `finished-${page}` }] } });
+  });
+  fireEvent.click(screen.getByRole('link', { name: 'Requests' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Next history' }));
+  await screen.findByRole('article', { name: /Request finished-2$/ });
+  expect(screen.queryByRole('article', { name: /Request finished-1$/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Cancel request' })).toBeTruthy();
+  expect(fetchMock.mock.calls.some(([url]) => url === '/api/requests')).toBe(false);
+});
+
+it('opens an owned import link even when the finished print is outside the current history page', async () => {
+  const { fetchMock } = await signIn('requester');
+  const fallback = fetchMock.getMockImplementation()!;
+  const id = 'cf48e2ae-f235-4501-8e02-c72b01fbd45c';
+  fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).startsWith('/api/imports?')) return jsonResponse({ page: 1, pageSize: 12, total: 1, items: [
+      { id: 'import', title: 'Linked print', status: 'imported', submissions: [{ id: 'submission', intent: 'print', printRequestId: id }] },
+    ] });
+    if (url === `/api/requests/${id}`) return jsonResponse({ request: { ...printRequestDetail, id, status: 'completed' } });
+    return fallback(url, init);
+  });
+  fireEvent.click(screen.getByRole('link', { name: 'Requests' }));
+  fireEvent.click(await screen.findByRole('link', { name: `Request ${id}` }));
+  const linked = await screen.findByRole('region', { name: 'Linked request' });
+  expect(await within(linked).findByText('Completed')).toBeTruthy();
+  expect(within(linked).queryByRole('button', { name: 'Cancel request' })).toBeNull();
 });
 
 it('shows requester history and permits cancellation before printing', async () => {
@@ -527,7 +594,7 @@ it('shows requester history and permits cancellation before printing', async () 
     fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
     await screen.findByText(/Request request-1 submitted/);
     expect(JSON.parse(String(calls.find(c => c.path === '/api/requests' && c.init?.method === 'POST')?.init?.body))).toEqual({
-      projectId: project.id, optionId: 'kit', quantity: 1, preference: { kind: 'operator' }, submissionKey: expect.any(String),
+      projectId: project.id, optionId: 'kit', optionVersion: 'kit-v1', quantity: 1, preference: { kind: 'operator' }, submissionKey: expect.any(String),
     });
   });
 
@@ -607,6 +674,25 @@ it('refreshes an operator queue after a stale reorder conflict', async () => {
   expect(await screen.findByText('The queue changed elsewhere, so the latest queue has been loaded.')).toBeTruthy();
   const reorder = api.calls.find(({ path, init }) => path === '/api/requests/queue' && init?.method === 'PUT');
   expect(JSON.parse(String(reorder?.init?.body))).toEqual({ orderedIds: ['queue-2', 'queue-1'], expectedRevision: 4 });
+});
+
+it('requires explicit review when a recommended set changes during submission', async () => {
+  const { fetchMock } = await signIn('requester', { restricted: true, recommended: true });
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  await screen.findByRole('option', { name: 'Complete set (recommended)' });
+  fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Print option changed' }, 409))
+    .mockResolvedValueOnce(jsonResponse({ revision: 5, items: [
+      { id: 'kit', version: 'kit-v2', name: 'Revised set', isDefault: true, available: true, selected: [] },
+    ] }));
+  const submit = screen.getByRole('button', { name: 'Submit print request' });
+  fireEvent.click(submit);
+  await screen.findByRole('option', { name: 'Revised set (recommended)' });
+  expect(submit.hasAttribute('disabled')).toBe(true);
+  fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'kit' } });
+  fireEvent.click(submit);
+  await screen.findByText(/Request request-1 submitted/);
+  const writes = fetchMock.mock.calls.filter(([path]) => path === '/api/requests');
+  expect(writes.map(([, init]) => JSON.parse(String(init?.body)).optionVersion)).toEqual(['kit-v1', 'kit-v2']);
 });
 
 it('keeps the direct print key after an uncertain response and starts a new intent after success', async () => {

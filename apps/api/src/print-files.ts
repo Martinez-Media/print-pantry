@@ -1,8 +1,16 @@
 import { isDeepStrictEqual } from 'node:util';
 import { displayNameSql } from './display-language.js';
-import { isProjectId, type PrintOption, type PrintRequestSelection } from '@print-pantry/contracts';
+import { isProjectId, type PrintOption, type PrintRequestSelection, type SubmitPrintRequest } from '@print-pantry/contracts';
+import type { PoolClient } from 'pg';
 import { openManagedFile } from './files.js';
-import { RequestError, type Connection } from './print-core.js';
+import { choiceVersion, RequestError, type Connection } from './print-core.js';
+
+export const optionFields = `id, project_id AS "projectId", name, is_default AS "isDefault", variant_note AS "variantNote", selected`;
+export type OptionRow = Omit<PrintOption, 'version' | 'available'>;
+
+export function optionVersion({ id, projectId, name, isDefault, variantNote, selected }: OptionRow) {
+  return choiceVersion(id, projectId, name, isDefault, variantNote, normalizedSelection(selected));
+}
 
 type FileSnapshot = {
   id: string; name: string; project_relative_path: string; relative_path: string;
@@ -27,8 +35,8 @@ export async function projectName(client: Connection, projectId: string, lock: b
     `SELECT ${displayNameSql()} AS name, missing_at, storage_kind FROM projects p WHERE id = $1 ${lock ? 'FOR SHARE' : ''}`, [projectId],
   )).rows;
   if (!project) throw new RequestError(404, 'Project not found');
-  if (project.storage_kind !== 'managed') throw new RequestError(409, 'Project must be migrated to managed storage');
-  if (project.missing_at) throw new RequestError(410, 'Project is unavailable; refresh the catalog');
+  if (project.storage_kind !== 'managed') throw new RequestError(409, 'Project must be migrated to managed storage', undefined, 'file_unavailable');
+  if (project.missing_at) throw new RequestError(410, 'Project is unavailable; refresh the catalog', undefined, 'file_unavailable');
   return project.name;
 }
 
@@ -50,23 +58,28 @@ export async function selectionFiles(
      ORDER BY a.id ${lock ? 'FOR SHARE OF a, v' : ''}`, [JSON.stringify(selection), projectId],
   );
   if (rows.length !== selection.length || rows.some((file) => file.missing)) {
-    throw new RequestError(410, 'Selected version is unavailable; refresh and choose current files from this project');
+    throw new RequestError(410, 'Selected version is unavailable; refresh and choose current files from this project', undefined, 'file_unavailable');
   }
-  if (rows.some((file) => file.storage_kind !== 'managed')) throw new RequestError(409, 'Managed files are required');
+  if (rows.some((file) => file.storage_kind !== 'managed')) throw new RequestError(409, 'Managed files are required', undefined, 'file_unavailable');
   if (rows.some((file) => !eligibleType(file.kind))) {
     throw new RequestError(400, 'Select only models, source files or print files; submit a new request for a different selection');
   }
   return rows;
 }
 
-export async function optionFor(client: Connection, projectId: string, optionId?: string, selected?: PrintRequestSelection[]) {
-  if (!optionId) return null;
-  const [option] = (await client.query<PrintOption>(
-    `SELECT name, selected, variant_note AS "variantNote" FROM print_options WHERE id = $1 AND project_id = $2`,
+export async function optionFor(client: PoolClient, input: SubmitPrintRequest) {
+  const { projectId, optionId, selected } = input;
+  if (!optionId) {
+    if (input.optionVersion) throw new RequestError(400, 'A print option version requires an option');
+    return null;
+  }
+  const [option] = (await client.query<OptionRow>(
+    `SELECT ${optionFields} FROM print_options WHERE id = $1 AND project_id = $2 FOR SHARE`,
     [optionId, projectId],
   )).rows;
-  if (!option || (selected && !isDeepStrictEqual(normalizedSelection(selected), option.selected))) {
-    throw new RequestError(409, 'Print option changed; refresh and confirm its exact files and counts');
+  if (!option || input.optionVersion !== optionVersion(option) ||
+      (selected && !isDeepStrictEqual(normalizedSelection(selected), normalizedSelection(option.selected)))) {
+    throw new RequestError(409, 'Print option changed; refresh and review the selection again');
   }
   return option;
 }
@@ -89,7 +102,7 @@ export async function requestFiles(client: Connection, requestId: string, lock: 
   const files = await selectionFiles(client, first.project_id, saved.rows, lock);
   if (files.some((file, index) => file.content_hash !== saved.rows[index].content_hash ||
       file.size_bytes !== saved.rows[index].size_bytes || file.kind !== saved.rows[index].file_type)) {
-    throw new RequestError(409, 'Selected files no longer match the requested versions');
+    throw new RequestError(409, 'Selected files no longer match the requested versions', undefined, 'file_unavailable');
   }
   return { files, updated: first.updated, projectId: first.project_id };
 }

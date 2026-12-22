@@ -1,11 +1,11 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  importLimits, organizeFiles, portablePath, projectSlug, receiveUpload,
+  importLimits, organizeFiles, portablePath, projectSlug, provisionStorage, receiveUpload,
   safeDirectory, storageKey, validatePlanPaths, validateStorage,
 } from './import-storage.js';
 import { fixtureZip } from './import-fixture.js';
@@ -21,8 +21,32 @@ afterEach(async () => { for (const path of roots.splice(0)) await rm(path, { rec
 describe('bounded original intake and deterministic organization', () => {
   it('supports managed imports without a legacy root while still rejecting overlapping writable roots', async () => {
     const directory = await root();
-    await expect(validateStorage({ intakeRoot: join(directory, 'intake'), managedRoot: join(directory, 'managed') })).resolves.toBeUndefined();
+    const storage = { intakeRoot: join(directory, 'intake'), managedRoot: join(directory, 'managed') };
+    await provisionStorage(storage);
+    await validateStorage(storage);
     await expect(validateStorage({ intakeRoot: directory, managedRoot: join(directory, 'nested') })).rejects.toThrow('separate, non-nested');
+  });
+
+  it('never provisions missing mounts during validation, directory creation or upload', async () => {
+    const directory = await root();
+    const storage = { intakeRoot: join(directory, 'intake'), managedRoot: join(directory, 'managed') };
+    await expect(validateStorage(storage)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readdir(directory)).toEqual([]);
+    await provisionStorage(storage);
+    await rename(storage.intakeRoot, join(directory, 'offline'));
+    await expect(safeDirectory(storage.intakeRoot, 'nested')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(receiveUpload(Readable.from('x'), storage.intakeRoot, randomUUID(), 'x.stl')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readdir(storage.intakeRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not provision through a symlink or into a nested root named with leading dots', async () => {
+    const directory = await root();
+    const target = await root();
+    await symlink(target, join(directory, 'redirect'));
+    await expect(provisionStorage({ intakeRoot: join(directory, 'redirect', 'intake'), managedRoot: join(directory, 'managed') }))
+      .rejects.toThrow('symlink');
+    expect(await readdir(target)).toEqual([]);
+    await expect(provisionStorage({ intakeRoot: directory, managedRoot: join(directory, '..managed') })).rejects.toThrow('separate');
   });
   it('preserves a ZIP download name containing nonportable characters without using it as a storage path', async () => {
     const storage = await root();
@@ -248,7 +272,7 @@ describe('bounded original intake and deterministic organization', () => {
     const intakeRoot = join(storage, 'intake');
     const managedRoot = join(storage, 'managed');
     await mkdir(legacy);
-    await validateStorage({ intakeRoot, managedRoot }, legacy);
+    await provisionStorage({ intakeRoot, managedRoot }, legacy);
     await expect(validateStorage({ intakeRoot, managedRoot: join(intakeRoot, 'nested') }, legacy)).rejects.toThrow('separate');
     await symlink(legacy, join(intakeRoot, 'link'));
     await expect(safeDirectory(intakeRoot, 'link/sub')).rejects.toThrow('Symlinks');

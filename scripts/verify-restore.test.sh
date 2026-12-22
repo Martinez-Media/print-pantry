@@ -68,6 +68,21 @@ docker exec "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres \
   -d print_pantry_restore_other_schema -c 'DROP SCHEMA unrelated_app; CREATE TABLE unrelated(id int)' >/dev/null
 SOURCE_PGDATABASE=print_pantry_restore_other_schema reject "unrelated public tables"
 
+ledger_fixture() {
+  docker exec "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres \
+    -d print_pantry_restore_ledger -c "$1" >/dev/null
+}
+docker exec "$container" createdb -U postgres -T print_pantry_restore_source_fixture print_pantry_restore_ledger
+ledger_fixture "UPDATE drizzle.__drizzle_migrations SET hash='changed' WHERE id=2"
+SOURCE_PGDATABASE=print_pantry_restore_ledger reject "migration ledger does not match"
+ledger_fixture 'DELETE FROM drizzle.__drizzle_migrations WHERE id=(SELECT max(id) FROM drizzle.__drizzle_migrations)'
+if migration_error="$(DATABASE_URL="$db_url/print_pantry_restore_ledger" node packages/db/dist/migrate.js 2>&1)"; then
+  fail "Migrator accepted an altered intermediate migration."
+fi
+[[ "$migration_error" == *"migration history"* ]] || fail "Migrator did not reject invalid history before applying SQL."
+ledger_fixture "DROP TABLE drizzle.__drizzle_migrations"
+SOURCE_PGDATABASE=print_pantry_restore_ledger reject "missing the Drizzle migration ledger"
+
 # Match the catalog row to generated library bytes and recover into a different directory.
 docker exec "$container" bash -euc '
   dir=Synthetic/Gadgets/Lamp

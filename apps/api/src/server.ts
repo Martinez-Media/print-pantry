@@ -1,5 +1,7 @@
 import type { HealthResponse, ReadinessResponse } from '@print-pantry/contracts';
+import { assertMigrationHead } from '@print-pantry/db';
 import Fastify from 'fastify';
+import type { Pool } from 'pg';
 import { createAuth } from './auth.js';
 import { registerCatalog, type CatalogOptions } from './catalog.js';
 import { registerRequests } from './requests.js';
@@ -16,7 +18,7 @@ import { listAiModels } from './ai-providers.js';
 import { createStorageHealth } from './storage-health.js';
 
 export function buildServer(
-  pool: { query(sql: string): Promise<unknown> },
+  pool: Pick<Pool, 'query'>,
   catalog?: CatalogOptions & { secureCookie: boolean; importStorage?: ImportStorage; ai?: Partial<AiSettingsOptions> },
   publicOrigin?: string,
 ) {
@@ -35,9 +37,13 @@ export function buildServer(
   server.get<{ Reply: HealthResponse }>('/health', async () => ({ status: 'ok' }));
   server.get<{ Reply: ReadinessResponse }>('/ready', async (_request, reply) => {
     try {
-      await pool.query(publicOrigin
-        ? 'SELECT users.session_epoch, users.disabled_at, users.can_access_source_files FROM users, print_requests, request_queue_state LIMIT 1'
-        : 'SELECT 1');
+      if (publicOrigin) {
+        await assertMigrationHead(pool);
+        await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title
+          FROM users, print_requests, request_queue_state, projects LIMIT 0`);
+      } else {
+        await pool.query('SELECT 1');
+      }
       return { status: 'ready' };
     } catch (error) {
       server.log.error({ err: error }, 'Database readiness check failed');

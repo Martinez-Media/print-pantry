@@ -1,3 +1,4 @@
+import { createPool, runMigrations } from '@print-pantry/db';
 import { describe, expect, it, vi } from 'vitest';
 import { buildServer } from './server.js';
 
@@ -32,9 +33,6 @@ describe('service health', () => {
   it('rejects cross-origin and host-spoofed mutations before API handlers', async () => {
     const query = vi.fn().mockResolvedValue({ rows: [] });
     const server = buildServer({ query }, undefined, 'https://pantry.example.test');
-    const readiness = await server.inject('/ready');
-    expect(readiness.statusCode).toBe(200);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('users.session_epoch'));
     for (const headers of [
       { host: 'pantry.example.test', origin: 'https://other.example.test' },
       { host: 'other.example.test', origin: 'https://pantry.example.test' },
@@ -56,5 +54,33 @@ describe('service health', () => {
       undefined, 'https://pantry.example.test');
     expect((await server.inject('/ready')).statusCode).toBe(503);
     await server.close();
+  });
+
+  it('requires the complete release ledger on every production readiness check', async () => {
+    const url = process.env.TEST_DATABASE_URL;
+    if (!url || new URL(url).pathname !== '/print_pantry_test') throw new Error('Expected isolated print_pantry_test');
+    await runMigrations(url);
+    const pool = createPool(url);
+    const client = await pool.connect();
+    const server = buildServer(client, undefined, 'https://pantry.example.test');
+    try {
+      await client.query('BEGIN');
+      expect((await server.inject('/ready')).statusCode).toBe(200);
+      await client.query('SAVEPOINT valid_ledger');
+      await client.query(`UPDATE drizzle.__drizzle_migrations SET hash = 'changed'
+        WHERE id = (SELECT id FROM drizzle.__drizzle_migrations ORDER BY id OFFSET 1 LIMIT 1)`);
+      expect((await server.inject('/ready')).statusCode).toBe(503);
+      await client.query('ROLLBACK TO valid_ledger');
+      await client.query('DELETE FROM drizzle.__drizzle_migrations WHERE id = (SELECT max(id) FROM drizzle.__drizzle_migrations)');
+      const stale = await server.inject('/ready');
+      expect(stale.statusCode).toBe(503);
+      expect(stale.json()).toEqual({ status: 'unavailable' });
+      expect((await server.inject('/health')).statusCode).toBe(200);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+      await pool.end();
+      await server.close();
+    }
   });
 });

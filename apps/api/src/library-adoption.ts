@@ -3,7 +3,7 @@ import { statfs } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
-import { libraryMutationLock, type createPool } from '@print-pantry/db';
+import { libraryMutationLock, transaction, withLockedClient, type createPool } from '@print-pantry/db';
 import {
   isProjectId, projectIdPattern, type LibraryAdoptionCommand, type LibraryAdoptionItem,
   type LibraryAdoptionItems, type LibraryAdoptionItemStatus, type LibraryAdoptionRun,
@@ -63,14 +63,6 @@ async function publicRun(client: Connection, run: Run): Promise<LibraryAdoptionR
     legacyRoot: run.legacy_root, managedRoot: run.managed_root, additionalBytes: String(bytes), availableBytes: run.available_bytes,
     counts, total, lastError: run.last_error, createdAt: run.created_at.toISOString(), updatedAt: run.updated_at.toISOString(),
   };
-}
-async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    try { const result = await work(client); await client.query('COMMIT'); return result; }
-    catch (error) { await client.query('ROLLBACK'); throw error; }
-  } finally { client.release(); }
 }
 async function setItem(client: Connection, run: Run, item: Item, status: LibraryAdoptionItemStatus, error: string | null = null, failedAction: string | null = null) {
   await transactionUpdate(client, run.id, `UPDATE library_adoption_items SET status=$3,last_error=$4,failed_action=$5,
@@ -275,16 +267,9 @@ export function createLibraryAdoptionRunner(pool: Pool, options: CatalogOptions,
     }
   }
   async function tick(maxSteps = 1) {
-    const client = await pool.connect();
-    let locked = false;
-    try {
-      locked = (await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(98422) AS locked')).rows[0].locked;
-      if (!locked) return;
+    return withLockedClient(pool, 98422, async client => {
       for (let i = 0; i < maxSteps; i++) if (!await step(client)) break;
-    } finally {
-      try { if (locked) await client.query('SELECT pg_advisory_unlock(98422)'); }
-      finally { client.release(); }
-    }
+    }, () => undefined);
   }
   function poll() {
     if (stopped) return;
