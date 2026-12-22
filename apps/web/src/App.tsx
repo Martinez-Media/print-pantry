@@ -7,12 +7,12 @@ import { SourceDiscovery } from './SourceDiscovery.js';
 import { LibraryManagement } from './LibraryManagement.js';
 import { LibraryImport } from './LibraryImport.js';
 import { AiSettings } from './AiSettings.js';
-import type { CatalogFile as ProjectFile, CatalogPage as CatalogResponse, CatalogProjectDetail, CatalogProjectSummary, HouseholdUser, PendingFulfillment, Printer, PrintOption, PrintRequestAction, PrintRequestDetail, PrintRequestEvent, PrintRequestPage, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSettings, SubmitFulfillment, SubmitPrintRequest } from '@print-pantry/contracts';
+import type { CatalogFile as ProjectFile, CatalogPage as CatalogResponse, CatalogProjectDetail, CatalogProjectSummary, OperatorWork, PendingFulfillment, Printer, PrintOption, PrintRequestAction, PrintRequestDetail, PrintRequestEvent, PrintRequestPage, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSettings, SessionUser as User, SubmitFulfillment, SubmitPrintRequest } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl, useResource } from './api.js';
+import { useSubmissionKey } from './useSubmissionKey.js';
 import { defaultIntent, preferenceName, PrintChoices } from './PrintChoices.js';
 import { FulfillmentReview, OptionEditor, FarmSettings, OwnedImports } from './PrintOperations.js';
 
-type User = HouseholdUser & { canAccessSourceFiles?: boolean };
 type PrintRequest = PrintRequestSummary;
 type RequestResponse = { request: PrintRequestDetail };
 type QueueResponse = PrintRequestQueue;
@@ -261,7 +261,7 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
   const [choice, setChoice] = useState<string | null>(null);
   const mode = choice ?? options.data?.items.find(o => o.isDefault && o.available)?.id ?? 'operator';
   const [intent, setIntent] = useState(defaultIntent);
-  const key = useRef<{body: string; key: string} | null>(null);
+  const submission = useSubmissionKey();
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -296,16 +296,17 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
         .map((file) => ({ assetId: file.id, versionId: file.versionId! }));
       const body = { ...intent, projectId: project.id, ...(notes.trim() ? { notes: notes.trim() } : {}) };
       if (mode === 'operator') {
-        const serialized = JSON.stringify(body);
-        if (key.current?.body !== serialized) key.current = { body: serialized, key: crypto.randomUUID() };
-        await apiRequest('/api/fulfillments', { method: 'POST', body: JSON.stringify({ ...body, submissionKey: key.current.key } satisfies SubmitFulfillment) });
+        const payload: SubmitFulfillment = { ...body, submissionKey: submission.keyFor(body) };
+        await apiRequest('/api/fulfillments', { method: 'POST', body: JSON.stringify(payload) });
         setMessage('Submitted for file selection. Follow this print in Requests.');
-        key.current = null;
       } else {
         const payload: SubmitPrintRequest = { ...body, ...(mode === 'files' ? { selected } : { optionId: mode }) };
-        const result = await apiRequest<RequestResponse>('/api/requests', { method: 'POST', body: JSON.stringify(payload) });
+        const result = await apiRequest<RequestResponse>('/api/requests', {
+          method: 'POST', body: JSON.stringify({ ...payload, submissionKey: submission.keyFor(payload) }),
+        });
         setMessage(`Request ${result.request.id} submitted. You can follow it in Requests.`);
       }
+      submission.clear();
       setSelectedIds(new Set());
       setIntent(defaultIntent);
       setNotes('');
@@ -387,6 +388,7 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
 
 function RequestCard({
   request,
+  revision,
   isOperator,
   selectedNextId,
   printers,
@@ -395,6 +397,7 @@ function RequestCard({
   onSelectNext,
 }: {
   request: PrintRequest;
+  revision?: number;
   isOperator: boolean;
   selectedNextId?: string | null;
   printers: Printer[];
@@ -406,7 +409,8 @@ function RequestCard({
   const [busy, setBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyRequest, setHistoryRequest] = useState<PrintRequestDetail | null>(null);
-  const [confirm, setConfirm] = useState<PrintRequestAction>();
+  const [decision, setDecision] = useState<{ action: PrintRequestAction; revision?: number }>();
+  const confirm = decision?.revision === revision ? decision?.action : undefined;
   const [printer, setPrinter] = useState<string>();
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
@@ -433,7 +437,10 @@ function RequestCard({
   }
 
   async function act(action: PrintRequestAction) {
-    if (['cancel', 'decline', 'complete', 'fail'].includes(action) && confirm !== action) { setConfirm(action); return; }
+    if (['cancel', 'decline', 'complete', 'fail'].includes(action) && confirm !== action) {
+      setDecision({ action, revision });
+      return;
+    }
     setBusy(true);
     try {
       if (await onAction(request, action, note.trim() || undefined, action === 'assign' ? (printer ?? request.printer?.id) || null : undefined)) {
@@ -443,7 +450,7 @@ function RequestCard({
       }
     } finally {
       setBusy(false);
-      setConfirm(undefined);
+      setDecision(undefined);
     }
   }
 
@@ -492,7 +499,7 @@ function RequestCard({
       {confirm ? <div className="request-actions" role="group" aria-label="Confirm decision">
         <p>{confirm === 'fail' ? 'End this attempt and record the reason?' : `Confirm this decision for ${request.projectName}?`}</p>
         <button className="button button-primary" disabled={busy} onClick={() => void act(confirm)}>Confirm {confirm}</button>
-        <button className="button button-quiet" disabled={busy} onClick={() => setConfirm(undefined)}>Go back</button></div> : <div className="request-actions">
+        <button className="button button-quiet" disabled={busy} onClick={() => setDecision(undefined)}>Go back</button></div> : <div className="request-actions">
         {canCancel && <button className="button button-outline" disabled={busy} onClick={() => void act('cancel')} type="button">Cancel request</button>}
         {canReview && <>
           <button className="button button-primary" disabled={busy} onClick={() => void act('approve')} type="button">Approve and queue</button>
@@ -549,40 +556,49 @@ function RequestsPage({ user }: { user: User }) {
   const [historyTotal, setHistoryTotal] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [loadedView, setLoadedView] = useState(0);
-  const latestLoad = useRef(0);
-
-  async function load() {
-    const sequence = ++latestLoad.current;
-    setLoading(true);
-    setError('');
-    try {
-      const [requestsResult, pendingResult, queueResult, farm] = await Promise.all([
-        isOperator ? apiRequest<PrintRequestPage>(historyPage ? `/api/requests?scope=history&page=${historyPage}&pageSize=20` : '/api/requests?scope=active')
-          : apiRequest<Pick<PrintRequestPage, 'items'>>('/api/requests'),
-        apiRequest<{items: PendingFulfillment[]}>('/api/fulfillments'),
-        isOperator ? apiRequest<QueueResponse>('/api/requests/queue') : undefined,
-        isOperator ? apiRequest<PrintSettings>('/api/print-settings') : undefined,
-      ]);
-      if (sequence !== latestLoad.current) return;
-      setLoaded(true); setLoadedView(historyPage);
-      setRequests(requestsResult.items);
-      setPending(pendingResult.items); setSettings(farm); setHistoryTotal('total' in requestsResult && typeof requestsResult.total === 'number' ? requestsResult.total : requestsResult.items.length);
-      if (queueResult) {
-        setQueue(queueResult.items);
-        setRevision(queueResult.revision);
-        setSelectedNextId(queueResult.selectedNextId ?? null);
-        setQueueDirty(false);
-      }
-    } catch (reason) {
-      if (sequence === latestLoad.current) setError(`Could not load requests: ${errorMessage(reason)}`);
-    } finally {
-      if (sequence === latestLoad.current) setLoading(false);
-    }
-  }
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      setLoading(true);
+      setError('');
+      try {
+        if (isOperator && !historyPage) {
+          const work = await apiRequest<OperatorWork>('/api/requests/work', { signal });
+          if (signal.aborted) return;
+          setRequests(work.requests);
+          setPending(work.pending);
+          setSettings(work.settings);
+          setQueue(work.requests.filter(item => item.status === 'queued')
+            .sort((a, b) => a.queuePosition! - b.queuePosition!));
+          setRevision(work.settings.revision);
+          setSelectedNextId(work.selectedNextId);
+          setQueueDirty(false);
+        } else if (isOperator) {
+          const history = await apiRequest<PrintRequestPage>(`/api/requests?scope=history&page=${historyPage}&pageSize=20`, { signal });
+          if (signal.aborted) return;
+          setRequests(history.items);
+          setHistoryTotal(history.total);
+        } else {
+          const [own, submissions] = await Promise.all([
+            apiRequest<Pick<PrintRequestPage, 'items'>>('/api/requests', { signal }),
+            apiRequest<{ items: PendingFulfillment[] }>('/api/fulfillments', { signal }),
+          ]);
+          if (signal.aborted) return;
+          setRequests(own.items);
+          setPending(submissions.items);
+        }
+        setLoaded(true);
+        setLoadedView(historyPage);
+      } catch (reason) {
+        if (!signal.aborted) setError(`Could not load requests: ${errorMessage(reason)}`);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }
     void load();
-    return () => { latestLoad.current++; };
+    return () => controller.abort();
   }, [isOperator, refresh, historyPage]);
 
   useEffect(() => {
@@ -619,6 +635,7 @@ function RequestsPage({ user }: { user: User }) {
         method: 'PATCH',
         body: JSON.stringify({
           action,
+          ...(action === 'complete' || action === 'fail' ? { attemptId: request.activeAttemptId } : {}),
           ...(printerId !== undefined ? { printerId } : {}),
           ...(note ? { note } : {}),
           ...(revision !== undefined && action !== 'cancel' ? { expectedRevision: revision } : {}),
@@ -715,7 +732,7 @@ function RequestsPage({ user }: { user: User }) {
   if (loading && (!loaded || historyPage !== loadedView)) return <section className="requests-state" aria-live="polite"><span className="spinner" />Loading requests…</section>;
   if (error && (!loaded || historyPage !== loadedView)) return <section className="requests-state"><p className="notice notice-error" role="alert">{error}</p><button className="button button-outline" onClick={() => setRefresh((value) => value + 1)} type="button">Try again</button></section>;
 
-  const sourceAccess = isOperator || user.canAccessSourceFiles !== false;
+  const sourceAccess = isOperator || user.canAccessSourceFiles;
   const changed = () => setRefresh(n => n + 1);
   const blocked = (r: PrintRequest) => r.status === 'failed' || !!preflightIssues[r.id] || r.selected.some(s => !s.available);
   const groups: [string, PrintRequest[]][] = !isOperator ? [['Print requests', requests]] : historyPage ? [['History', requests]] : [
@@ -748,7 +765,10 @@ function RequestsPage({ user }: { user: User }) {
         {(title === 'Needs review' || !isOperator) && pending.map(p => <FulfillmentReview key={p.id} item={p} revision={isOperator ? revision : undefined} disabled={loading || queueDirty || queueBusy} onSaved={changed} onConflict={changed} />)}
         {!items.length && (!(title === 'Needs review' || !isOperator) || !pending.length) && <p className="empty-note">No {title.toLowerCase()} items.</p>}
         {title === 'Blocked' && items.some(r => preflightIssues[r.id]) && <p className="source-warning">A file check failed. Restore the original managed files, then retry the action. A different file requires a new request.</p>}
-        <div className="request-list">{items.map(request => <RequestCard key={request.id} isOperator={isOperator} sourceAccess={sourceAccess} printers={settings?.printers ?? []} onAction={performAction} onSelectNext={chooseNext} request={request} selectedNextId={selectedNextId} />)}</div>
+        <div className="request-list">{items.map(request => <RequestCard
+          key={`${request.id}:${request.status}:${request.activeAttemptId ?? ''}`} revision={revision}
+          isOperator={isOperator} sourceAccess={sourceAccess} printers={settings?.printers ?? []}
+          onAction={performAction} onSelectNext={chooseNext} request={request} selectedNextId={selectedNextId} />)}</div>
       </section>)}
       {!!historyPage && <nav aria-label="Request history pages"><button disabled={historyPage === 1} onClick={() => setHistoryPage(historyPage - 1)}>Previous history</button> Page {historyPage} <button disabled={historyPage * 20 >= historyTotal} onClick={() => setHistoryPage(historyPage + 1)}>Next history</button></nav>}
       {settings && !historyPage && !queueDirty && <FarmSettings settings={settings} onChanged={changed} />}
@@ -827,7 +847,7 @@ function ProjectDetail({
   }
   if (!project) return null;
 
-  const sourceAccess = isOperator || user.canAccessSourceFiles !== false;
+  const sourceAccess = isOperator || user.canAccessSourceFiles;
   const otherFiles = project.files.filter((file) => !requestableFileTypes.has(file.fileType.toLowerCase()));
   const sourceUrl = project.sourceUrl && /^https?:\/\//i.test(project.sourceUrl) ? project.sourceUrl : undefined;
 
@@ -919,31 +939,17 @@ function ProjectDetail({
 }
 
 function RoutedApp() {
-  const location = useLocation();
   const navigate = useNavigate();
-  const projectMatch = matchPath('/projects/:projectId', location.pathname);
-  const selectedProjectId = projectMatch?.params.projectId ?? null;
-  const activeView = location.pathname === '/settings/ai' ? 'ai-settings' : location.pathname === '/import-library' ? 'library-import' : location.pathname === '/manage-library' ? 'management' : location.pathname === '/imports' ? 'imports' : location.pathname === '/requests' || location.pathname === '/queue' ? 'requests' : 'library';
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
   const [connectionError, setConnectionError] = useState('');
-  const [searchText, setSearchText] = useState('');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [category, setCategory] = useState('');
-  const [fileType, setFileType] = useState('');
-  const [page, setPage] = useState(1);
-  const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState('');
-  const [catalogRefresh, setCatalogRefresh] = useState(0);
-  const catalogEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     apiRequest<{ user: User }>('/api/auth/me', { signal: controller.signal })
-      .then((result) => setUser(result.user))
+      .then((result) => { if (!controller.signal.aborted) setUser(result.user); })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
         if (reason instanceof ApiError && reason.status === 401) {
@@ -957,66 +963,6 @@ function RoutedApp() {
       });
     return () => controller.abort();
   }, []);
-
-  useEffect(() => {
-    const knownPath = location.pathname === '/' || location.pathname === '/settings/ai' || location.pathname === '/requests' || location.pathname === '/queue' || location.pathname === '/imports' || location.pathname === '/manage-library' || location.pathname === '/import-library'
-      || Boolean(projectMatch);
-    if (!knownPath) navigate('/', { replace: true });
-  }, [location.pathname, navigate, projectMatch]);
-
-  useEffect(() => {
-    if (!user || selectedProjectId || activeView !== 'library') return;
-    const controller = new AbortController();
-    const params = new URLSearchParams({
-      q: searchTerm,
-      page: String(page),
-      pageSize: String(pageSize),
-    });
-    if (category) params.set('category', category);
-    if (fileType) params.set('fileType', fileType);
-    setCatalogLoading(true);
-    setCatalogError('');
-    apiRequest<CatalogResponse>(`/api/catalog/projects?${params}`, { signal: controller.signal })
-      .then((result) => {
-        setCatalog((current) => {
-          if (page === 1 || !current) return result;
-          const existingIds = new Set(current.items.map((project) => project.id));
-          return {
-            ...result,
-            items: [...current.items, ...result.items.filter((project) => !existingIds.has(project.id))],
-          };
-        });
-        setConnectionError('');
-      })
-      .catch((reason: unknown) => {
-        if (controller.signal.aborted) return;
-        setCatalogError(errorMessage(reason));
-        setConnectionError('Catalog service unavailable.');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setCatalogLoading(false);
-      });
-    return () => controller.abort();
-  }, [user, selectedProjectId, activeView, searchTerm, category, fileType, page, catalogRefresh]);
-
-  const totalPages = useMemo(
-    () => Math.max(1, Math.ceil((catalog?.total || 0) / pageSize)),
-    [catalog?.total],
-  );
-
-  useEffect(() => {
-    const target = catalogEndRef.current;
-    if (!target || !user || selectedProjectId || activeView !== 'library' || catalogLoading
-      || page >= totalPages || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        observer.disconnect();
-        setPage((current) => Math.min(totalPages, current + 1));
-      }
-    }, { rootMargin: '500px 0px' });
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [activeView, catalogLoading, page, selectedProjectId, totalPages, user]);
 
   async function login(username: string, password: string) {
     setAuthBusy(true);
@@ -1041,7 +987,6 @@ function RoutedApp() {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
       setUser(null);
-      setCatalog(null);
       navigate('/');
     } catch (reason) {
       setAuthError(`Could not sign out: ${errorMessage(reason)}`);
@@ -1053,15 +998,90 @@ function RoutedApp() {
   if (authLoading) {
     return <main className="loading-shell" aria-live="polite"><span className="spinner" />Checking household session…</main>;
   }
-  if (!user) {
-    return (
-      <LoginForm
-        onLogin={login}
-        busy={authBusy}
-        error={authError || connectionError}
-      />
-    );
-  }
+  if (!user) return <LoginForm onLogin={login} busy={authBusy} error={authError || connectionError} />;
+  return <HouseholdWorkspace key={user.id} user={user} logout={logout} authBusy={authBusy} authError={authError} />;
+}
+
+function HouseholdWorkspace({ user, logout, authBusy, authError }: {
+  user: User; logout: () => Promise<void>; authBusy: boolean; authError: string;
+}) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const projectMatch = matchPath('/projects/:projectId', location.pathname);
+  const selectedProjectId = projectMatch?.params.projectId ?? null;
+  const activeView = location.pathname === '/settings/ai' ? 'ai-settings' : location.pathname === '/import-library' ? 'library-import' : location.pathname === '/manage-library' ? 'management' : location.pathname === '/imports' ? 'imports' : location.pathname === '/requests' || location.pathname === '/queue' ? 'requests' : 'library';
+  const [connectionError, setConnectionError] = useState('');
+  const [searchText, setSearchText] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [category, setCategory] = useState('');
+  const [fileType, setFileType] = useState('');
+  const [page, setPage] = useState(1);
+  const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
+  const [catalogRefresh, setCatalogRefresh] = useState(0);
+  const catalogEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const knownPath = location.pathname === '/' || location.pathname === '/settings/ai' || location.pathname === '/requests' || location.pathname === '/queue' || location.pathname === '/imports' || location.pathname === '/manage-library' || location.pathname === '/import-library'
+      || Boolean(projectMatch);
+    if (!knownPath) navigate('/', { replace: true });
+  }, [location.pathname, navigate, projectMatch]);
+
+  useEffect(() => {
+    if (selectedProjectId || activeView !== 'library') return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      q: searchTerm,
+      page: String(page),
+      pageSize: String(pageSize),
+    });
+    if (category) params.set('category', category);
+    if (fileType) params.set('fileType', fileType);
+    setCatalogLoading(true);
+    setCatalogError('');
+    apiRequest<CatalogResponse>(`/api/catalog/projects?${params}`, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setCatalog((current) => {
+          if (page === 1 || !current) return result;
+          const existingIds = new Set(current.items.map((project) => project.id));
+          return {
+            ...result,
+            items: [...current.items, ...result.items.filter((project) => !existingIds.has(project.id))],
+          };
+        });
+        setConnectionError('');
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setCatalogError(errorMessage(reason));
+        setConnectionError('Catalog service unavailable.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCatalogLoading(false);
+      });
+    return () => controller.abort();
+  }, [selectedProjectId, activeView, searchTerm, category, fileType, page, catalogRefresh]);
+
+  const totalPages = useMemo(
+    () => Math.max(1, Math.ceil((catalog?.total || 0) / pageSize)),
+    [catalog?.total],
+  );
+
+  useEffect(() => {
+    const target = catalogEndRef.current;
+    if (!target || selectedProjectId || activeView !== 'library' || catalogLoading
+      || page >= totalPages || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        observer.disconnect();
+        setPage((current) => Math.min(totalPages, current + 1));
+      }
+    }, { rootMargin: '500px 0px' });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [activeView, catalogLoading, page, selectedProjectId, totalPages]);
 
   return (
     <div className="app-shell">
@@ -1101,6 +1121,7 @@ function RoutedApp() {
         : selectedProjectId
         ? <main className="content-wrap">
           <ProjectDetail
+            key={selectedProjectId}
             projectId={selectedProjectId}
             user={user}
             onBack={() => navigate('/')}

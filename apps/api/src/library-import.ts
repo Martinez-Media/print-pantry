@@ -67,19 +67,7 @@ export function validateLegacySelection(discovery: LegacyImportDiscovery, roots:
 export function checkLegacyProject(project: LegacyImportProject, preserve = false) {
   const blockers: string[] = [];
   try {
-    validatePlanPaths(project.files.map((file) => ({ path: file.path, include: true })));
-    if (preserve) {
-      const directories = new Set<string>();
-      const files = new Set(project.files.map((file) => file.path.normalize('NFC').toLowerCase()));
-      for (const directory of project.directories) {
-        portablePath(directory);
-        const key = directory.normalize('NFC').toLowerCase();
-        if (directories.has(key)) throw new IntakeError('Two source directories have the same portable destination. Choose standardization or smaller project roots.');
-        directories.add(key);
-        const parts = key.split('/');
-        if (parts.some((_, index) => files.has(parts.slice(0, index + 1).join('/')))) throw new IntakeError('A destination file conflicts with a preserved directory');
-      }
-    }
+    validatePlanPaths(project.files.map(file => ({ path: file.path, include: true })), preserve ? project.directories : []);
   }
   catch (error) { blockers.push(error instanceof Error ? error.message : 'Invalid file organization'); }
   project.blockers = blockers;
@@ -660,14 +648,15 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
             const recovery = Buffer.from(JSON.stringify({ schemaVersion: 1, sessionId: snapshot.session.id, project,
               sourceFingerprint: snapshot.discovery.fingerprint, layout: snapshot.session.layout, catalogMetadata: snapshot.catalogMetadata }, null, 2) + '\n');
             await putVerifiedFile(snapshot.intakeRoot, `${base}/recovery/${project.key}.json`, Readable.from(recovery), recovery.length);
+            const organized = `${base}/organized/${project.key}`;
             for (const file of project.files) {
               const original = await openLibraryFile(snapshot.intakeRoot, `${base}/originals/${project.key}/${file.id}`);
-              try { await putVerifiedFile(snapshot.intakeRoot, `${base}/organized/${project.key}/${file.path}`, original.handle.createReadStream({ autoClose: false }), file.size, file.hash); }
+              try { await putVerifiedFile(snapshot.intakeRoot, `${organized}/${portablePath(file.path)}`, original.handle.createReadStream({ autoClose: false }), file.size, file.hash); }
               finally { await original.handle.close(); }
             }
             if (snapshot.session.layout === 'preserve') {
               for (const directory of project.directories) {
-                const path = `${base}/organized/${project.key}/${directory}`;
+                const path = `${organized}/${portablePath(directory)}`;
                 await safeDirectory(snapshot.intakeRoot, path);
                 await syncDirectoryChain(snapshot.intakeRoot, path);
               }

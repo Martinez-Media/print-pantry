@@ -28,24 +28,37 @@ export type StoredFile = {
   id: string; originalPath: string; storedPath: string; hash: string; size: number;
 };
 
-function sourcePath(value: string): string {
-  try { validateRelativePath(value); } catch { throw new IntakeError('File paths must be relative and cannot contain traversal or backslashes'); }
+function relativeParts(value: string): string[] {
+  let parts: string[];
+  try { parts = validateRelativePath(value); } catch { throw new IntakeError('File paths must be relative and cannot contain traversal or backslashes'); }
   if (/^[a-z]:\//i.test(value)) throw new IntakeError('File paths cannot be absolute Windows paths');
-  const parts = value.split('/');
-  if (value.length > 700 || parts.length > 12 || parts.some((part) =>
-    Buffer.byteLength(part) > 200 || /\p{Cc}/u.test(part))) {
+  if (parts.some((part) => Buffer.byteLength(part) > 200 || /\p{Cc}/u.test(part))) {
     throw new IntakeError('A source filename exceeds filename/depth limits or contains control characters');
+  }
+  return parts;
+}
+
+function sourcePath(value: string): string[] {
+  const parts = relativeParts(value);
+  if (value.length > 700 || parts.length > 12) throw new IntakeError('A source filename exceeds filename/depth limits or contains control characters');
+  return parts;
+}
+
+function checkPortable(value: string, parts: string[]): string {
+  if (parts.some((part) => /[<>:"|?*]/.test(part) ||
+    /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) {
+    throw new IntakeError(`A file path contains nonportable characters: ${JSON.stringify(value)}`);
   }
   return value;
 }
 
 export function portablePath(value: string): string {
-  sourcePath(value);
-  if (value.split('/').some((part) => /[<>:"|?*]/.test(part) ||
-    /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) {
-    throw new IntakeError(`A file path contains nonportable characters: ${JSON.stringify(value)}`);
-  }
-  return value;
+  return checkPortable(value, sourcePath(value));
+}
+
+// Internal keys include generated directories outside the reviewed path's length and depth budget.
+export function storageKey(value: string): string {
+  return checkPortable(value, relativeParts(value));
 }
 
 export function pathKey(value: string): string { return value.normalize('NFC').toLowerCase(); }
@@ -57,14 +70,18 @@ export function normalizeImportPath(value: string): string {
   }).join('/');
 }
 
-export function validatePlanPaths(files: Pick<ImportPlanFile, 'path' | 'include'>[]) {
+function destinationKey(path: string) {
+  const key = pathKey(portablePath(path));
+  if (key === 'project.json' || key.startsWith('project.json/')) {
+    throw new IntakeError('project.json is reserved for the generated recovery/catalog manifest');
+  }
+  return key;
+}
+
+export function validatePlanPaths(files: Pick<ImportPlanFile, 'path' | 'include'>[], directories: string[] = []) {
   const paths = new Set<string>();
   for (const file of files.filter((entry) => entry.include)) {
-    portablePath(file.path);
-    const key = pathKey(file.path);
-    if (key === 'project.json' || key.startsWith('project.json/')) {
-      throw new IntakeError('project.json is reserved for the generated recovery/catalog manifest');
-    }
+    const key = destinationKey(file.path);
     if (paths.has(key)) throw new IntakeError(`Two selected files have the same destination: ${file.path}`);
     paths.add(key);
   }
@@ -72,6 +89,16 @@ export function validatePlanPaths(files: Pick<ImportPlanFile, 'path' | 'include'
     const parts = value.split('/');
     for (let i = 1; i < parts.length; i++) {
       if (paths.has(parts.slice(0, i).join('/'))) throw new IntakeError('A destination file conflicts with a directory');
+    }
+  }
+  const folders = new Set<string>();
+  for (const directory of directories) {
+    const key = destinationKey(directory);
+    if (folders.has(key)) throw new IntakeError('Two source directories have the same portable destination. Choose standardization or smaller project roots.');
+    folders.add(key);
+    const parts = key.split('/');
+    if (parts.some((_, index) => paths.has(parts.slice(0, index + 1).join('/')))) {
+      throw new IntakeError('A destination file conflicts with a preserved directory');
     }
   }
 }
@@ -88,7 +115,7 @@ export async function safeDirectory(root: string, path = '') {
     throw new IntakeError('Import storage root must be a real directory without symlink components', 503);
   }
   let current = targetRoot;
-  if (path) for (const part of portablePath(path).split('/')) {
+  if (path) for (const part of storageKey(path).split('/')) {
     current = join(current, part);
     await mkdir(current, { mode: 0o700 }).catch((error: unknown) => {
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
@@ -136,7 +163,7 @@ export async function validateStorage(storage: ImportStorage, legacyRoot?: strin
 export async function storeStream(
   stream: Readable, root: string, path: string, limit: number,
 ): Promise<{ hash: string; size: number; crc: number }> {
-  portablePath(path);
+  storageKey(path);
   await safeDirectory(root, dirname(path) === '.' ? '' : dirname(path));
   const handle = await open(join(root, path), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   const hash = createHash('sha256');
@@ -206,7 +233,8 @@ async function expandUpload(stream: Readable, root: string, name: string, batch:
             count++;
             if (count > limits.files) throw new IntakeError('ZIP has too many entries', 413);
             const directory = entry.fileName.endsWith('/');
-            const path = sourcePath(directory ? entry.fileName.slice(0, -1) : entry.fileName);
+            const path = directory ? entry.fileName.slice(0, -1) : entry.fileName;
+            sourcePath(path);
             const mode = (entry.externalFileAttributes >>> 16) & 0o170000;
             if ((mode && mode !== 0o100000 && mode !== 0o040000) || (entry.generalPurposeBitFlag & 1)) {
               throw new IntakeError('ZIP symlinks, special files, and encrypted entries are not allowed', 422);

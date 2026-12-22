@@ -8,7 +8,7 @@ import type { PoolClient } from 'pg';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
 import type { LegacyImportProject, LegacyPublicationReport } from '@print-pantry/contracts';
 import { openLibraryFile } from './files.js';
-import { hashStoredFile, IntakeError, pathKey, projectSlug, safeDirectory, storeStream } from './import-storage.js';
+import { hashStoredFile, IntakeError, pathKey, portablePath, projectSlug, safeDirectory, storageKey, storeStream } from './import-storage.js';
 
 type Connection = Pick<PoolClient, 'query'>;
 type CatalogProject = {
@@ -101,7 +101,7 @@ export async function refreshReservation(client: Connection, roots: Roots, sessi
   if (item.before) return item;
   const indexed = await client.query('SELECT 1 FROM projects WHERE storage_kind=$1 AND relative_path=$2', ['legacy', project.sourcePath]);
   if (!indexed.rowCount) return item;
-  try { await lstat(join(roots.managedRoot, item.managedPath)); }
+  try { await lstat(join(roots.managedRoot, storageKey(item.managedPath))); }
   catch (error) {
     if (absent(error)) return reservation(client, roots, sessionId, project);
     throw error;
@@ -164,7 +164,7 @@ async function verifyFile(root: string, path: string, file: { size: number; hash
 function directories(project: LegacyImportProject, filePaths: string[], preserve: boolean) {
   const paths = new Set(preserve ? project.directories : []);
   for (const path of [...paths, ...filePaths]) {
-    let parent = dirname(path);
+    let parent = dirname(portablePath(path));
     while (parent !== '.') { paths.add(parent); parent = dirname(parent); }
   }
   return paths;
@@ -172,7 +172,7 @@ function directories(project: LegacyImportProject, filePaths: string[], preserve
 
 async function verifyManaged(roots: Roots, sessionId: string, project: LegacyImportProject, item: PublicationItem, preserve: boolean) {
   const expected = manifest(sessionId, project, item);
-  const root = join(roots.managedRoot, item.managedPath);
+  const root = join(roots.managedRoot, storageKey(item.managedPath));
   const remaining = new Set(['project.json', ...item.files.map((file) => file.path)]);
   const folders = directories(project, [...remaining], preserve);
   async function walk(path: string) {
@@ -210,6 +210,7 @@ export async function syncDirectoryChain(root: string, directory: string) {
 
 // Link a synced temporary file into place without ever replacing an existing destination.
 export async function putVerifiedFile(root: string, destination: string, stream: Readable, size: number, expectedHash?: string | null) {
+  storageKey(destination);
   const temporary = `.pantry-temporary/${randomUUID()}`;
   try {
     const stored = await storeStream(stream, root, temporary, size);
@@ -227,7 +228,8 @@ export async function putVerifiedFile(root: string, destination: string, stream:
 
 export async function prepareManaged(roots: Roots, sessionId: string, project: LegacyImportProject, item: PublicationItem, preserve: boolean) {
   const parent = await safeDirectory(roots.managedRoot, 'projects');
-  const destination = join(roots.managedRoot, item.managedPath);
+  const destination = join(roots.managedRoot, storageKey(item.managedPath));
+  const folders = directories(project, item.files.map((file) => file.path), preserve);
   for await (const entry of await opendir(parent)) {
     if (pathKey(entry.name) === pathKey(basename(destination)) && entry.name !== basename(destination)) {
       throw new IntakeError('A case-equivalent managed destination exists.', 409);
@@ -250,7 +252,7 @@ export async function prepareManaged(roots: Roots, sessionId: string, project: L
     await putVerifiedFile(roots.managedRoot, manifestPath, Readable.from(bytes), bytes.length, digest(bytes));
   }
   await syncDirectory(parent);
-  for (const folder of directories(project, item.files.map((file) => file.path), preserve)) {
+  for (const folder of folders) {
     await safeDirectory(roots.managedRoot, at(item.managedPath, folder));
   }
   for (const file of item.files) {
@@ -261,7 +263,7 @@ export async function prepareManaged(roots: Roots, sessionId: string, project: L
     try { await putVerifiedFile(roots.managedRoot, path, staged.handle.createReadStream({ autoClose: false }), file.size, file.hash); }
     finally { await staged.handle.close(); }
   }
-  for (const folder of [...directories(project, item.files.map((file) => file.path), preserve)].sort((a, b) => b.length - a.length)) {
+  for (const folder of [...folders].sort((a, b) => b.length - a.length)) {
     await syncDirectory(join(destination, folder));
   }
   await syncDirectoryChain(roots.managedRoot, item.managedPath);

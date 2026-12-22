@@ -16,7 +16,7 @@ import { importSource } from './import-sources.js';
 import { findImportMatches } from './imports.js';
 import {
   hashStoredFile, importLimits, IntakeError, normalizeImportPath, organizeFiles, portablePath,
-  projectSlug, receiveUpload, safeDirectory, storeStream, validateLinkedLayout, validatePlanPaths,
+  projectSlug, receiveUpload, safeDirectory, storageKey, storeStream, validateLinkedLayout, validatePlanPaths,
   validateStorage, type ImportStorage, type StoredFile,
 } from './import-storage.js';
 
@@ -275,7 +275,13 @@ export function registerImportIntake(
 
   server.post<{ Params: { id: string }; Querystring: { name: string; uploadKey: string; expectedRevision: number }; Body: Readable }>(
     '/imports/:id/files', {
-      preHandler: auth.operatorOnly, bodyLimit: importLimits.uploadBytes,
+      preHandler: [auth.operatorOnly, async (request, reply) => {
+        // Another tab may have changed the household cookie between files.
+        const owner = request.headers['x-expected-operator'];
+        if (owner !== undefined && owner !== auth.currentUser(request).id) {
+          return reply.code(403).send({ error: 'The signed-in operator changed. Reload before selecting files again.' });
+        }
+      }], bodyLimit: importLimits.uploadBytes,
       schema: { params: idParams, querystring: {
         type: 'object', additionalProperties: false, required: ['name', 'uploadKey', 'expectedRevision'],
         properties: {
@@ -455,8 +461,7 @@ export function registerImportIntake(
         intake = await intakeRow(client, row.id);
       }
       const projectId = intake.reserved_project_id!;
-      const finalPath = intake.published_path!;
-      portablePath(finalPath);
+      const finalPath = storageKey(intake.published_path!);
       const planDigest = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
       const expectedManifest = {
         schemaVersion: 1, projectId, importId: row.id, planDigest,
@@ -478,7 +483,7 @@ export function registerImportIntake(
             if (!source) throw new IntakeError('The approved input inventory no longer exists', 409);
             const { handle } = await openLibraryFile(storage!.intakeRoot, source.storedPath);
             try {
-              const copied = await storeStream(handle.createReadStream({ autoClose: false }), stageRoot, file.path, importLimits.expandedBytes);
+              const copied = await storeStream(handle.createReadStream({ autoClose: false }), stageRoot, portablePath(file.path), importLimits.expandedBytes);
               if (copied.hash !== file.hash || copied.size !== file.size) throw new IntakeError('An original changed after review; publication stopped without replacing library files', 409);
             } finally { await handle.close(); }
           }

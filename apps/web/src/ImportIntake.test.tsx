@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ImportIntakeResult, ImportPlan, ImportRequest } from '@print-pantry/contracts';
@@ -67,8 +67,8 @@ function setup(options: { prepared?: boolean; plan?: ImportPlan; configured?: bo
   });
   vi.stubGlobal('fetch', fetchMock);
   const onChanged = vi.fn();
-  render(<MemoryRouter><ImportIntake item={{ ...item, status: options.status || item.status }} onChanged={onChanged} /></MemoryRouter>);
-  return { calls, fetchMock, onChanged };
+  const view = render(<MemoryRouter><ImportIntake operatorId="operator-1" item={{ ...item, status: options.status || item.status }} onChanged={onChanged} /></MemoryRouter>);
+  return { calls, fetchMock, onChanged, view };
 }
 async function open() {
   fireEvent.click(screen.getByRole('button', { name: 'Open import workspace' }));
@@ -110,7 +110,7 @@ it('prepares, uploads ZIP and regular files sequentially, then explicitly proces
   expect(uploads.map((call) => new URL(call.path, 'http://localhost').searchParams.get('expectedRevision'))).toEqual(['2', '3']);
   expect(uploads[0].init?.body).toBe(archive);
   expect(uploads[1].init?.body).toBe(mesh);
-  expect(uploads[0].init?.headers).toEqual({ 'Content-Type': 'application/octet-stream' });
+  expect(uploads[0].init?.headers).toEqual({ 'Content-Type': 'application/octet-stream', 'X-Expected-Operator': 'operator-1' });
   expect(calls.some((call) => call.path.endsWith('/plan'))).toBe(false);
   expect((screen.getByRole('button', { name: 'Process files' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Project title'), { target: { value: 'My assembly' } });
@@ -138,6 +138,38 @@ it('retains upload keys and remaining selections for a failed upload retry', asy
   const uploads = calls.filter((call) => call.path.includes('/files?'));
   expect(uploads).toHaveLength(2);
   expect(uploads[0].path).toBe(uploads[1].path);
+});
+
+it.each(['unmount', 'change item', 'late conflict'] as const)('stops a multi-file upload when the workspace goes away: %s', async (scenario) => {
+  const { fetchMock, onChanged, view } = setup({ prepared: true });
+  await open();
+  let finish!: (response: Response) => void;
+  const first = new Promise<Response>((resolve) => { finish = resolve; });
+  fetchMock.mockImplementationOnce(() => first);
+  fireEvent.change(screen.getByLabelText('Files or ZIP archives'), {
+    target: { files: [new File(['first'], 'part.stl'), new File(['second'], 'private.zip')] },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Upload selected files' }));
+  const [path, init] = fetchMock.mock.calls[1];
+  expect(path).toContain('/import-1/files?name=part.stl');
+  if (scenario === 'change item') {
+    view.rerender(<MemoryRouter><ImportIntake operatorId="operator-1" item={{ ...item, id: 'other', title: 'Other' }} onChanged={onChanged} /></MemoryRouter>);
+    await open();
+  } else view.unmount();
+
+  await act(async () => {
+    finish(scenario === 'late conflict' ? response({ error: 'Changed' }, 409) : response({ revision: 2, intake: { uploads: [] } }));
+  });
+  expect(init?.signal?.aborted).toBe(true);
+  expect(fetchMock.mock.calls.map(([path]) => String(path))).toEqual([
+    '/api/imports/import-1/intake', expect.stringContaining('/import-1/files?name=part.stl'),
+    ...(scenario === 'change item' ? ['/api/imports/other/intake'] : []),
+  ]);
+  expect(onChanged).not.toHaveBeenCalled();
+  if (scenario === 'change item') {
+    expect(screen.getByLabelText('Project title')).toHaveProperty('value', 'Other');
+    expect(screen.queryByText(/private.zip/)).toBeNull();
+  }
 });
 
 it.each([400, 413, 502])('reports the HTTP status instead of a browser JSON parsing error for a non-JSON upload response (%s)', async (status) => {

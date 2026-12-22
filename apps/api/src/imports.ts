@@ -8,7 +8,7 @@ import type {
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import { importSource, InvalidSourceUrlError } from './import-sources.js';
-import { errorReply, fileAccess, intentSchema, normalizeIntent, RequestError, swatchFor } from './print-core.js';
+import { errorReply, fileAccess, intentSchema, lockSubmission, normalizeIntent, RequestError, swatchFor, text } from './print-core.js';
 
 type Pool = ReturnType<typeof createPool>;
 type Connection = Pool | PoolClient;
@@ -36,7 +36,6 @@ const urlBody = {
 } as const;
 const visible = `($2::uuid IS NULL OR EXISTS
   (SELECT 1 FROM import_submissions s WHERE s.request_id = r.id AND s.requester_id = $2))`;
-const text = (value?: string) => value?.trim() || null;
 const activeStatuses = ['submitted', 'awaiting_files', 'ready_for_review', 'publishing', 'catalog_pending'];
 
 function sourceOf(row: ImportRow): ImportSource {
@@ -192,7 +191,7 @@ export function registerImports(
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 98417))', [`${user.id}:${input.submissionKey.toLowerCase()}`]);
+      await lockSubmission(client, user.id, input.submissionKey);
       const previous = await client.query<{ request_id: string; same: boolean }>(
         `SELECT request_id, source_url = $3 AND title IS NOT DISTINCT FROM $4 AND notes IS NOT DISTINCT FROM $5
            AND (print - 'swatch') IS NOT DISTINCT FROM $6::jsonb AND project_id IS NOT DISTINCT FROM $7 AS same

@@ -78,7 +78,7 @@ function setup(options: {
     throw new Error(`Unexpected request: ${method} ${path}`);
   });
   vi.stubGlobal('fetch', fetchMock);
-  render(<MemoryRouter initialEntries={['/imports']}><ImportQueue user={{ role: options.operator ? 'operator' : 'requester' }} /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/imports']}><ImportQueue user={{ ...user, role: options.operator ? 'operator' : 'requester' }} /></MemoryRouter>);
   return { calls, fetchMock };
 }
 

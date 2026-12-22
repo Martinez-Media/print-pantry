@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import type { ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, SubmitImport } from '@print-pantry/contracts';
+import type { HouseholdUser, ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, SubmitImport } from '@print-pantry/contracts';
 import { ImportIntake } from './ImportIntake.js';
 import { ApiError as ImportApiError, apiRequest as request, errorMessage as message } from './api.js';
 import { defaultIntent, preferenceName, PrintChoices } from './PrintChoices.js';
+import { useSubmissionKey } from './useSubmissionKey.js';
 
 const labels: Record<ImportStatus, string> = {
   submitted: 'Submitted',
@@ -44,7 +45,7 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
   const [allowExisting, setAllowExisting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const submission = useRef<{ payload: string; key: string } | null>(null);
+  const { keyFor, clear } = useSubmissionKey();
   const preview = useRef<HTMLDivElement>(null);
   const payload = { url: url.trim(), intent, ...(intent === 'print' ? { print, ...(projectId ? { projectId } : {}) } : {}), ...(title.trim() ? { title: title.trim() } : {}), ...(notes.trim() ? { notes: notes.trim() } : {}) };
   const form = useRef<HTMLFormElement>(null);
@@ -71,11 +72,7 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
     if (!form.current?.reportValidity() || !match || (match.projects.length > 0 && !allowExisting && !(intent === 'print' && projectId))) return;
     setBusy(true);
     setError('');
-    const serialized = JSON.stringify(payload);
-    if (!submission.current || submission.current.payload !== serialized) {
-      submission.current = { payload: serialized, key: crypto.randomUUID() };
-    }
-    const body: SubmitImport = { ...payload, submissionKey: submission.current.key };
+    const body: SubmitImport = { ...payload, submissionKey: keyFor(payload) };
     try {
       const result = await request<{ request: ImportRequest; joined: boolean }>('/api/imports', { method: 'POST', body: JSON.stringify(body) });
       setUrl('');
@@ -84,7 +81,7 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
       setPrint(defaultIntent); setProjectId(''); setIntent('print');
       setMatch(null);
       setAllowExisting(false);
-      submission.current = null;
+      clear();
       onSubmitted(result);
     } catch (reason) {
       setError(message(reason));
@@ -127,7 +124,8 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
   </section>;
 }
 
-function ImportCard({ item, operator, onChanged }: { item: ImportRequest; operator: boolean; onChanged: () => void }) {
+function ImportCard({ item, user, onChanged }: { item: ImportRequest; user: HouseholdUser; onChanged: () => void }) {
+  const operator = user.role === 'operator';
   const [detail, setDetail] = useState(item);
   const [confirm, setConfirm] = useState<'decline' | 'cancel'>();
   const [note, setNote] = useState('');
@@ -182,7 +180,7 @@ function ImportCard({ item, operator, onChanged }: { item: ImportRequest; operat
     {detail.projectId && <p><Link to={`/projects/${encodeURIComponent(detail.projectId)}`}>View library project</Link></p>}
     <p className="quiet small-note">Submitted <time dateTime={detail.createdAt}>{new Date(detail.createdAt).toLocaleString()}</time></p>
     {detail.status === 'awaiting_files' && <p className="small-note">Accepted for manual file intake. An operator can upload files, then explicitly process and review them.</p>}
-    {operator && ['awaiting_files', 'ready_for_review', 'publishing', 'catalog_pending', 'imported'].includes(detail.status) && <ImportIntake item={detail} onChanged={onChanged} />}
+    {operator && ['awaiting_files', 'ready_for_review', 'publishing', 'catalog_pending', 'imported'].includes(detail.status) && <ImportIntake operatorId={user.id} item={detail} onChanged={onChanged} />}
     <details className="request-history">
       <summary>{operator ? 'Household submissions and history' : 'Your submissions and import history'}</summary>
       <ul className="import-submissions">{detail.submissions.map((entry) => <li key={entry.id}>
@@ -212,7 +210,7 @@ function ImportCard({ item, operator, onChanged }: { item: ImportRequest; operat
   </article>;
 }
 
-export function ImportQueue({ user }: { user: { role: string } }) {
+export function ImportQueue({ user }: { user: HouseholdUser }) {
   const location = useLocation();
   const [page, setPage] = useState(1);
   const [data, setData] = useState<ImportPage | null>(null);
@@ -256,7 +254,7 @@ export function ImportQueue({ user }: { user: { role: string } }) {
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {loading && <p role="status">Loading imports…</p>}
       {!loading && !error && data?.items.length === 0 && <p className="empty-note">No imports yet. Add a model link above to get started.</p>}
-      {!error && data?.page === page && <div className="request-list">{data.items.map((item) => <ImportCard key={item.id} item={item} operator={operator} onChanged={() => setRefresh((value) => value + 1)} />)}</div>}
+      {!error && data?.page === page && <div className="request-list">{data.items.map((item) => <ImportCard key={item.id} item={item} user={user} onChanged={() => setRefresh((value) => value + 1)} />)}</div>}
       <nav className="import-pagination" aria-label="Import pages">
         <button className="button button-outline" disabled={loading || page === 1} type="button" onClick={() => setPage((value) => value - 1)}>Previous imports</button>
         <span>Page {page}</span>

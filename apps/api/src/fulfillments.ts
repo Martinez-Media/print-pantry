@@ -5,12 +5,12 @@ import { isProjectId, projectIdPattern, type ConfirmFulfillment, type PendingFul
 import type { createAuth, User } from './auth.js';
 import type { createRequest, detail } from './requests.js';
 import { errorReply, idParams, idSchema, intentSchema, normalizeIntent, noteSchema, type Connection, type Pool,
-  readQueue, RequestError, revisionSchema, selectionSchema, swatchFor, text, transaction, withQueueMutation } from './print-core.js';
+  lockSubmission, readQueue, recordProjectSubmission, RequestError, revisionSchema, selectionSchema, swatchFor, text, transaction, withQueueMutation } from './print-core.js';
 import { normalizedSelection, preflight, projectName, selectionFiles } from './print-files.js';
 
 const project = { type: 'string', pattern: projectIdPattern };
 
-async function submissions(client: Connection, user: User, id?: string) {
+export async function submissions(client: Connection, user: User, id?: string) {
   const result = await client.query<PendingFulfillment>(
     `SELECT s.id, s.request_id AS "importId", s.source_url AS "sourceUrl", s.profile_id AS "profileId",
             s.notes, s.title, s.print, s.created_at AS "createdAt", 'print' AS intent,
@@ -47,11 +47,12 @@ export function registerFulfillments(
     const print = normalizeIntent(input);
     try {
       const result = await transaction(pool, async (client) => {
-        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 98417))',
-          [`${user.id}:${input.submissionKey.toLowerCase()}`]);
+        await lockSubmission(client, user.id, input.submissionKey);
         const [entry] = (await client.query<{ id: string; same: boolean }>(
-          `SELECT id, request_id IS NULL AND project_id=$3 AND notes IS NOT DISTINCT FROM $4
-            AND (print - 'swatch')=$5::jsonb AS same FROM import_submissions WHERE requester_id=$1 AND submission_key=$2`,
+          `SELECT s.id, s.request_id IS NULL AND s.project_id=$3 AND s.notes IS NOT DISTINCT FROM $4
+            AND (s.print - 'swatch')=$5::jsonb AND pr.confirmation->>'kind' IS DISTINCT FROM 'direct' AS same
+           FROM import_submissions s LEFT JOIN print_requests pr ON pr.submission_id=s.id
+           WHERE s.requester_id=$1 AND s.submission_key=$2`,
           [user.id, input.submissionKey, input.projectId, text(input.notes), print],
         )).rows;
         if (entry && !entry.same) throw new RequestError(409, 'Submission key already used for different content');
@@ -59,11 +60,7 @@ export function registerFulfillments(
         if (!entry) {
           await projectName(client, input.projectId, true);
           const snapshot = { ...print, swatch: await swatchFor(client, print.preference) };
-          id = (await client.query<{ id: string }>(
-            `INSERT INTO import_submissions (project_id,requester_id,submission_key,notes,print)
-             VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-            [input.projectId, user.id, input.submissionKey, text(input.notes), snapshot],
-          )).rows[0].id;
+          id = await recordProjectSubmission(client, user.id, input.projectId, input.submissionKey, text(input.notes), snapshot);
         }
         return { submission: (await submissions(client, user, id))[0], created: !entry };
       });

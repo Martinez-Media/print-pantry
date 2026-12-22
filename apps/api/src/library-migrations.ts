@@ -13,7 +13,7 @@ import {
 import type { createAuth } from './auth.js';
 import type { CatalogOptions } from './catalog.js';
 import { openLibraryFile } from './files.js';
-import { hashStoredFile, IntakeError, pathKey, portablePath, safeDirectory, storeStream, validatePlanPaths } from './import-storage.js';
+import { hashStoredFile, IntakeError, pathKey, portablePath, safeDirectory, storageKey, storeStream, validatePlanPaths } from './import-storage.js';
 import {
   inspectLibraryProject, libraryFileSelect, libraryPreviewLimits, libraryProjectSelect,
   type LibraryFileRow, type LibraryProjectRow,
@@ -263,7 +263,7 @@ export function createLibraryMigrationService(pool: Pool, options: CatalogOption
       }
       for (const [index, row] of current.rows.entries()) {
         const project = plan.projects.find((entry) => entry.id === row.id)!;
-        portablePath(project.destinationPath);
+        storageKey(project.destinationPath);
         validatePlanPaths(project.files.map((file) => ({ path: file.destinationPath, include: true })));
         if (project.relativePath !== row.relative_path || !project.destinationPath.startsWith(`projects/${row.id}-`) ||
           project.destinationPath.split('/').length !== 2 || project.files.length !== current.files[index].length ||
@@ -327,13 +327,13 @@ export function createLibraryMigrationService(pool: Pool, options: CatalogOption
             await rm(absolute, { recursive: true });
           }
           const stageRoot = await safeDirectory(job.managed_root, stage);
-          for (const directory of item.snapshot.project.directories) await safeDirectory(stageRoot, directory);
+          for (const directory of item.snapshot.project.directories) await safeDirectory(stageRoot, portablePath(directory));
           for (const file of item.snapshot.project.files) {
             const size = Number(file.sizeBytes);
             if (!Number.isSafeInteger(size) || size < 0) throw new IntakeError('File size exceeds safe streaming limits', 409);
             const source = await openLibraryFile(job.legacy_root, file.sourcePath);
             try {
-              const copied = await storeStream(source.handle.createReadStream({ autoClose: false }), stageRoot, file.destinationPath, size);
+              const copied = await storeStream(source.handle.createReadStream({ autoClose: false }), stageRoot, portablePath(file.destinationPath), size);
               if (String(copied.size) !== file.sizeBytes || copied.hash !== file.contentHash) throw new IntakeError('Source changed while copying; legacy location remains authoritative', 409);
             } finally { await source.handle.close(); }
           }

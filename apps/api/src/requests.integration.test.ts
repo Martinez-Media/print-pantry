@@ -126,7 +126,10 @@ afterEach(async () => {
   await pool.query('UPDATE request_queue_state SET selected_next_id = NULL WHERE id = 1');
   await pool.query('DELETE FROM print_request_history WHERE request_id = ANY($1::uuid[])', [requestIds]);
   await pool.query('DELETE FROM print_request_files WHERE request_id = ANY($1::uuid[])', [requestIds]);
-  await pool.query('DELETE FROM print_requests WHERE id = ANY($1::uuid[])', [requestIds]);
+  const deleted = await pool.query<{ submission_id: string | null }>(
+    'DELETE FROM print_requests WHERE id = ANY($1::uuid[]) RETURNING submission_id', [requestIds]);
+  await pool.query('DELETE FROM import_submissions WHERE id = ANY($1::uuid[]) AND request_id IS NULL',
+    [deleted.rows.map(row => row.submission_id).filter(Boolean)]);
   requestIds.length = 0;
 });
 
@@ -168,11 +171,37 @@ afterAll(async () => {
 });
 
 describe('request submission and ownership', () => {
+  it('replays concurrent direct submissions once per requester without changing history or queue revision', async () => {
+    const submissionKey = randomUUID();
+    const payload = { projectId, selected: [{ assetId, versionId }], quantity: 2, submissionKey, notes: 'Same part' };
+    const before = (await queue()).revision;
+    const responses = await Promise.all([post('/requests', payload, requesterCookie),
+      post('/requests', { ...payload, submissionKey: submissionKey.toUpperCase() }, requesterCookie)]);
+    for (const response of responses) if (response.statusCode === 201) requestIds.push(response.json().request.id);
+    expect(responses.map(r => r.statusCode).sort()).toEqual([200, 201]);
+    const id = responses[0].json().request.id;
+    expect(responses[1].json().request.id).toBe(id);
+    const replay = await post('/requests', { ...payload, selected: [{ assetId, versionId, count: 1 }] }, requesterCookie);
+    expect(replay.json()).toMatchObject({ request: { id, history: [{ action: 'submit' }] }, revision: before + 1 });
+    for (const change of [{ quantity: 3 }, { notes: 'Other' }, { selected: [{ assetId, versionId, count: 2 }] }]) {
+      expect((await post('/requests', { ...payload, ...change }, requesterCookie)).statusCode).toBe(409);
+    }
+    const fulfillment = { projectId, submissionKey, quantity: 2, preference: { kind: 'operator' }, notes: payload.notes };
+    expect((await post('/fulfillments', fulfillment, requesterCookie)).statusCode).toBe(409);
+    expect((await queue()).revision).toBe(before + 1);
+    const other = await post('/requests', payload, otherCookie);
+    expect(other.statusCode).toBe(201);
+    requestIds.push(other.json().request.id);
+    expect(other.json().request.id).not.toBe(id);
+    expect((await server.inject({ url: '/fulfillments', headers: { cookie: operatorCookie } })).json().items).toEqual([]);
+  });
+
   it('rejects missing auth, non-operator queue access, bad selections and invalid quantities', async () => {
     expect((await server.inject({ method: 'POST', url: '/requests',
       payload: { projectId, selected: [{ assetId, versionId }], quantity: 1 } })).statusCode).toBe(401);
     expect((await server.inject({ url: '/requests', headers: { cookie: otherCookie } })).json().items).toEqual([]);
     expect((await server.inject({ url: '/requests/queue', headers: { cookie: requesterCookie } })).statusCode).toBe(403);
+    expect((await server.inject({ url: '/requests/work', headers: { cookie: requesterCookie } })).statusCode).toBe(403);
     expect((await server.inject({ method: 'PUT', url: '/requests/queue',
       headers: { cookie: requesterCookie }, payload: { orderedIds: [], expectedRevision: 0 } })).statusCode).toBe(403);
     expect((await server.inject({ method: 'POST', url: '/requests/queue/next',
@@ -251,12 +280,15 @@ describe('request submission and ownership', () => {
     expect(next.statusCode).toBe(200);
     expect(next.json().selectedNextId).toBe(second);
     expect((await action(first, 'start')).statusCode).toBe(409);
-    expect((await action(second, 'start', operatorCookie, { expectedRevision: next.json().revision,
-      note: 'Printing' })).json().request.status).toBe('printing');
+    const started = (await action(second, 'start', operatorCookie, { expectedRevision: next.json().revision,
+      note: 'Printing' })).json();
+    expect(started.request.status).toBe('printing');
+    const decision = { expectedRevision: started.revision, attemptId: started.request.activeAttemptId, note: 'Done' };
     expect((await queue()).selectedNextId).toBeNull();
     expect((await queue()).items[0].queuePosition).toBe(1);
-    expect((await action(second, 'complete', operatorCookie, { note: 'Done' })).json().request.status).toBe('completed');
-    expect((await action(second, 'complete')).statusCode).toBe(409);
+    expect((await action(second, 'complete', operatorCookie, { expectedRevision: started.revision })).statusCode).toBe(400);
+    expect((await action(second, 'complete', operatorCookie, decision)).json().request.status).toBe('completed');
+    expect((await action(second, 'complete', operatorCookie, decision)).statusCode).toBe(409);
     expect((await action(first, 'cancel', requesterCookie)).json().request.status).toBe('canceled');
     expect((await queue()).items).toEqual([]);
     const detail = (await server.inject({ url: `/requests/${second}`, headers: { cookie: requesterCookie } })).json().request;
@@ -404,10 +436,12 @@ describe('request submission and ownership', () => {
     const race = await Promise.all([1, 2].map(() =>
       action(first, 'start', operatorCookie, { expectedRevision: assigned.json().revision })));
     expect(race.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    const attemptId = race.find(r => r.statusCode === 200)!.json().request.activeAttemptId;
+    expect(attemptId).toEqual(expect.any(String));
     const revision = await selectNext(second);
     expect((await action(second, 'start', operatorCookie, { printerId, expectedRevision: revision })).statusCode).toBe(409);
-    expect((await action(first, 'fail', operatorCookie, { note: ' ', expectedRevision: revision })).statusCode).toBe(400);
-    const failed = await action(first, 'fail', operatorCookie, { note: 'Adhesion', expectedRevision: revision });
+    expect((await action(first, 'fail', operatorCookie, { note: ' ', attemptId, expectedRevision: revision })).statusCode).toBe(400);
+    const failed = await action(first, 'fail', operatorCookie, { note: 'Adhesion', attemptId, expectedRevision: revision });
     expect(failed.json().request).toMatchObject({ status: 'failed', attempts: [
       { printer: { name: prefix }, status: 'failed', reason: 'Adhesion', endedAt: expect.any(String) },
     ] });
@@ -417,8 +451,21 @@ describe('request submission and ownership', () => {
     expect(retry.json().request).toMatchObject({ queuePosition: 1, status: 'queued' });
     const unassigned = await action(first, 'assign', operatorCookie, { printerId: null, expectedRevision: retry.json().revision });
     expect(unassigned.json().request.printer).toBeNull();
-    await action(first, 'start', operatorCookie, { expectedRevision: await selectNext(first) });
-    const done = await action(first, 'complete');
+    const replacement = (await action(first, 'start', operatorCookie, { expectedRevision: await selectNext(first) })).json();
+    expect(replacement.request.activeAttemptId).not.toBe(attemptId);
+    const work = (await server.inject({ url: '/requests/work', headers: { cookie: operatorCookie } })).json();
+    expect(work.settings.revision).toBe(replacement.revision);
+    expect(work.requests.filter((r: { id: string }) => r.id === first))
+      .toMatchObject([{ status: 'printing', activeAttemptId: replacement.request.activeAttemptId }]);
+    for (const name of ['complete', 'fail']) {
+      const stale = await action(first, name, operatorCookie, { expectedRevision: replacement.revision, attemptId, note: 'Old' });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().currentRevision).toBe(replacement.revision);
+    }
+    const done = await action(first, 'complete', operatorCookie, {
+      expectedRevision: replacement.revision, attemptId: replacement.request.activeAttemptId,
+    });
+    expect(done.json().request.activeAttemptId).toBeNull();
     expect(done.json().request.attempts).toMatchObject([
       { status: 'failed', printer: { name: prefix } }, { status: 'completed', printer: null },
     ]);
@@ -447,13 +494,17 @@ describe('request submission and ownership', () => {
     const optionId = created.json().option.id;
     const listed = (await server.inject({ url: options, headers: { cookie: requesterCookie } })).json();
     expect(listed.items).toMatchObject([{ id: optionId, available: true, isDefault: true, selected }]);
-    const direct = await post('/requests', { projectId, optionId, quantity: 1, preference }, requesterCookie);
+    const directInput = { projectId, optionId, quantity: 1, preference, submissionKey: randomUUID() };
+    const direct = await post('/requests', directInput, requesterCookie);
     expect(direct.statusCode).toBe(201);
     requestIds.push(direct.json().request.id);
     expect(direct.json().request).toMatchObject({ swatch, optionName: 'Kit', selected });
     const changed = await server.inject({ method: 'PUT', url: `/swatches/${swatchId}`, headers: { cookie: operatorCookie },
       payload: { ...swatch, hex: '#123456', available: false, expectedRevision: direct.json().revision } });
     expect(changed.statusCode).toBe(200);
+    const replay = await post('/requests', directInput, requesterCookie);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ request: { id: direct.json().request.id, swatch }, revision: changed.json().revision });
     expect((await post('/requests', { projectId, optionId, quantity: 1, preference }, requesterCookie)).statusCode).toBe(409);
     const confirm = { projectId, selected, optionId, expectedRevision: changed.json().revision };
     const url = `/fulfillments/${submission.id}`;

@@ -1,25 +1,33 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Eye, RefreshCw, Settings, Sparkles, X } from 'lucide-react';
 import type { LegacyImportSession, SiteAiSettings } from '@print-pantry/contracts';
 import { InteractivePreview } from './ProjectPreview.js';
+import { useImportOperation } from './useImportOperation.js';
+import { useSubmissionKey } from './useSubmissionKey.js';
 
 type Request = <Result>(path: string, init?: RequestInit) => Promise<Result>;
 type Render = { fileId: string; data: string; name: string };
 
-export function AiOrganization({ session, request, disabled, onSession, onBusyChange, actions }: {
+type OrganizationProps = {
   session: LegacyImportSession; request: Request; disabled: boolean; onSession: (next: LegacyImportSession) => void;
   onBusyChange?: (busy: boolean) => void; actions?: ReactNode;
-}) {
+};
+
+export function AiOrganization(props: OrganizationProps) {
+  return <ProposalWorkspace key={props.session.id} {...props} />;
+}
+
+function ProposalWorkspace({ session, request, disabled, onSession, onBusyChange, actions }: OrganizationProps) {
   const [settings, setSettings] = useState<SiteAiSettings | null>(null);
   const [settingsError, setSettingsError] = useState('');
   const [settingsRevision, setSettingsRevision] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useImportOperation(session.revision, request);
   const [error, setError] = useState('');
   const [fileId, setFileId] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
   const [renders, setRenders] = useState<Render[]>([]);
-  const requestId = useRef<string | null>(null);
+  const generation = useSubmissionKey();
   const settingsPath = `/settings/ai?returnTo=${encodeURIComponent(`/import-library?session=${session.id}`)}`;
   const files = session.projects.flatMap((project) => project.files.filter((file) => /\.(stl|3mf)$/i.test(file.originalPath)).map((file) => ({ ...file, projectKey: project.key, label: `${project.name} / ${file.originalPath}` })));
   const profile = settings?.encryptedStorageReady ? settings.providers.find((provider) => provider.id === settings.defaultProviderId && provider.hasCredential && provider.model) : undefined;
@@ -33,21 +41,25 @@ export function AiOrganization({ session, request, disabled, onSession, onBusyCh
       .catch((reason: unknown) => { if (!controller.signal.aborted) setSettingsError(reason instanceof Error ? reason.message : 'Could not load AI settings'); });
     return () => controller.abort();
   }, [request, settingsRevision]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     onBusyChange?.(busy);
     return () => onBusyChange?.(false);
   }, [busy, onBusyChange]);
-  async function generate() {
+  useLayoutEffect(() => { setError(''); }, [session.revision]);
+  function generate() {
     if (locked || !profile?.model || !window.confirm('Generate an AI organization proposal?\n\nProject titles (including any English display title), categories, selected folder names, file names, sizes, current destinations and any attached renders will be sent to the configured AI provider. It may suggest an English title for your review. No source files or document contents are sent.\n\nUsage charges may occur. Continue?')) return;
-    setBusy(true); setError('');
-    requestId.current ??= crypto.randomUUID();
-    try {
-      const next = await request<LegacyImportSession>(`/api/library/imports/${session.id}/ai`, { method: 'POST', body: JSON.stringify({
-        expectedRevision: session.revision, requestId: requestId.current, providerId: profile.id,
-        images: renders.map(({ fileId, data }) => ({ fileId, data: data.split(',')[1] })),
-      }) });
-      onSession(next); requestId.current = null;
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'AI request failed. Refresh before retrying.'); } finally { setBusy(false); }
+    setError('');
+    const payload = {
+      expectedRevision: session.revision, providerId: profile.id,
+      images: renders.map(({ fileId, data }) => ({ fileId, data: data.split(',')[1] })),
+    };
+    void run((signal) => request<LegacyImportSession>(`/api/library/imports/${session.id}/ai`, {
+      signal, method: 'POST', body: JSON.stringify({ ...payload, requestId: generation.keyFor(payload) }),
+    }), (next) => {
+      if (next.id !== session.id || next.revision < session.revision) return;
+      generation.clear();
+      onSession(next);
+    }, (reason) => setError(reason instanceof Error ? reason.message : 'AI request failed. Refresh before retrying.'));
   }
   return <section className="ai-organization" aria-label="AI organization">
     <div className="library-management-actions">

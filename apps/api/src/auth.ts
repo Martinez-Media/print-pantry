@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSa
 import { promisify } from 'node:util';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { createPool } from '@print-pantry/db';
+import type { SessionUser } from '@print-pantry/contracts';
 
 const scrypt = promisify(scryptCallback);
 const cookieName = 'pantry_session';
@@ -10,7 +11,7 @@ const loginWindowMs = 5 * 60 * 1000;
 const dummyPasswordHash = 'scrypt$9ca703e5f83d84dbb8f03d85ed2a9967$c420a9cda08680492fe28590083c99620db4dd437dbffae543da4ac6e4eeaddd';
 
 type Pool = ReturnType<typeof createPool>;
-export type User = { id: string; username: string; role: 'operator' | 'requester'; canAccessSourceFiles: boolean };
+export type User = SessionUser;
 type Account = User & { password_hash: string; session_epoch: number };
 
 function tokenHash(token: string): string {

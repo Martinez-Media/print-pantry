@@ -139,6 +139,20 @@ async function publish(id: string, confirmDuplicates = true) {
 }
 
 describe('operator manual import lifecycle', () => {
+  it('refuses a batch continuation for a different operator before storing any bytes', async () => {
+    const id = await accepted();
+    await prepare(id);
+    const revision = await revisionOf(id);
+    const send = (owner: string) => server.inject({
+      method: 'POST', url: `/imports/${id}/files?name=part.stl&uploadKey=${randomUUID()}&expectedRevision=${revision}`,
+      headers: { ...headers(), 'content-type': 'application/octet-stream', 'x-expected-operator': owner }, payload: stl,
+    });
+    expect((await send(randomUUID())).statusCode).toBe(403);
+    expect(await revisionOf(id)).toBe(revision);
+    expect(await readdir(join(intakeRoot, id))).toEqual([]);
+    expect((await send(users[0].id)).statusCode).toBe(200);
+  });
+
   it('prepares both poster variants after commit without waiting for a browser, then reuses them on restart', async () => {
     const previews = createPreviewWorker(pool);
     const enqueue = vi.spyOn(previews, 'enqueue');

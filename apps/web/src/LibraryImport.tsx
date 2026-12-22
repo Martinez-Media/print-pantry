@@ -1,9 +1,11 @@
-import { useDeferredValue, useEffect, useState } from 'react';
+import { useDeferredValue, useEffect, useLayoutEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronDown, ChevronRight, File, Folder, FolderOpen, ListChecks, RefreshCw, RotateCcw, Save, Search, Sparkles } from 'lucide-react';
 import type { LegacyImportEntry, LegacyImportProgress, LegacyImportProject, LegacyImportSession, LegacyImportSessions, LegacyPublicationReport } from '@print-pantry/contracts';
 import { LibraryFileSize } from './LibraryFileSize.js';
 import { AiOrganization } from './AiOrganization.js';
+import { useImportOperation } from './useImportOperation.js';
+import { useSubmissionKey } from './useSubmissionKey.js';
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
 type AiProject = NonNullable<LegacyImportSession['aiProposal']>['projects'][number];
@@ -127,20 +129,26 @@ function ProjectOrganization({ project, busy, readOnly, preserve, onSave, onDirt
 export function LibraryImport({ request }: { request: Request }) {
   const [params, setParams] = useSearchParams();
   const id = params.get('session');
+  return <ImportWorkspace key={id ?? ''} id={id} request={request} onStart={(session) => setParams({ session })} />;
+}
+
+function ImportWorkspace({ id, request, onStart }: {
+  id: string | null; request: Request; onStart: (id: string) => void;
+}) {
   const [session, setSession] = useState<LegacyImportSession | null>(null);
   const [recent, setRecent] = useState<LegacyImportSessions | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadRevision, setLoadRevision] = useState(0);
-  const [busy, setBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search.trim().toLowerCase());
   const [replacement, setReplacement] = useState<string | null>(null);
   const [dirtyKeys, setDirtyKeys] = useState<Set<string>>(new Set());
-  const [creationId, setCreationId] = useState(() => crypto.randomUUID());
+  const creation = useSubmissionKey();
   const [scope, setScope] = useState('');
   const [progress, setProgress] = useState<LegacyImportProgress | null>(null);
+  const { busy, run } = useImportOperation(progress?.revision ?? session?.revision, request);
   const [report, setReport] = useState<LegacyPublicationReport | null>(null);
   const [confirmRollback, setConfirmRollback] = useState(false);
   const [selectedAi, setSelectedAi] = useState<AiChoices>({ requestId: '', fileIds: [], metadataKeys: [] });
@@ -150,7 +158,9 @@ export function LibraryImport({ request }: { request: Request }) {
     const path = id ? `/api/library/imports/${encodeURIComponent(id)}` : '/api/library/imports';
     request<LegacyImportSession | LegacyImportSessions>(path, { signal: controller.signal }).then((result) => {
       if (controller.signal.aborted) return;
-      if ('sessions' in result) setRecent(result); else setSession(result);
+      if ('sessions' in result && !id) setRecent(result);
+      else if ('id' in result && result.id === id) setSession(result);
+      else throw new Error('The server returned a different import. Try again.');
     }).catch((reason: unknown) => { if (!controller.signal.aborted) setError(message(reason)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -158,44 +168,61 @@ export function LibraryImport({ request }: { request: Request }) {
   const publicationState = session?.publication?.state;
   const working = session?.state === 'organizing' || publicationState === 'publishing' || publicationState === 'rolling_back';
   const sessionId = session?.id;
-  useEffect(() => {
-    if (!sessionId || !working) return;
+  const revision = session?.revision;
+  function updateSession(next: LegacyImportSession) {
+    setSession((current) => current && current.id === next.id && next.revision >= current.revision ? next : current);
+  }
+  useLayoutEffect(() => {
+    if (!sessionId || !working || revision === undefined) return;
     const controller = new AbortController();
     const base = `/api/library/imports/${sessionId}`;
     let timer: ReturnType<typeof setTimeout>;
+    let latest = revision;
     async function poll() {
       try {
         const next = await request<LegacyImportProgress>(`${base}/progress`, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        setProgress(next);
-        if (next.state !== 'organizing' && next.publicationState !== 'publishing' && next.publicationState !== 'rolling_back') {
-          const full = await request<LegacyImportSession>(base, { signal: controller.signal });
-          if (!controller.signal.aborted) { setSession((current) => current && full.revision >= current.revision ? full : current); setError(''); }
-          return;
+        if (next.id === sessionId && next.revision >= latest) {
+          latest = next.revision;
+          setProgress(next);
+          if (next.state !== 'organizing' && next.publicationState !== 'publishing' && next.publicationState !== 'rolling_back') {
+            const full = await request<LegacyImportSession>(base, { signal: controller.signal });
+            if (controller.signal.aborted) return;
+            if (full.id === sessionId && full.revision >= latest) {
+              updateSession(full);
+              setProgress(null);
+              setError('');
+              return;
+            }
+          }
         }
       } catch (reason) { if (!controller.signal.aborted) setError(message(reason)); }
       if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 1200);
     }
     timer = setTimeout(() => void poll(), 1200);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [sessionId, working, request]);
-  async function start() {
-    setBusy(true); setError('');
-    try {
-      const next = await request<LegacyImportSession>('/api/library/imports', { method: 'POST', body: JSON.stringify({ id: creationId, ...(scope.trim() ? { scope: scope.trim() } : {}) }) });
-      setParams({ session: next.id });
-    } catch (reason) { setError(message(reason)); } finally { setBusy(false); }
+  }, [sessionId, revision, working, request]);
+  function failed(reason: unknown) { setError(message(reason)); }
+  function start() {
+    setError('');
+    const payload = scope.trim() ? { scope: scope.trim() } : {};
+    void run((signal) => request<LegacyImportSession>('/api/library/imports', {
+      signal, method: 'POST', body: JSON.stringify({ id: creation.keyFor(payload), ...payload }),
+    }), (next) => onStart(next.id), failed);
   }
-  async function command(action: string, body: Record<string, unknown> = {}) {
+  async function command(action?: string, body: Record<string, unknown> = {}) {
     if (!session) return;
-    setBusy(true); setError('');
-    try {
-      const next = await request<LegacyImportSession>(`/api/library/imports/${session.id}/${action}`, {
-        method: 'POST', body: JSON.stringify({ expectedRevision: session.revision, ...body }),
-      });
-      setSession(next); setReplacement(null); setProgress(null); setReport(null); setConfirmRollback(false);
+    setError('');
+    const base = `/api/library/imports/${session.id}`;
+    await run((signal) => request<LegacyImportSession>(action ? `${base}/${action}` : base, action ? {
+      signal, method: 'POST', body: JSON.stringify({ expectedRevision: session.revision, ...body }),
+    } : { signal }), (next) => {
+      if (next.id !== session.id || next.revision < (progress?.revision ?? session.revision)) return;
+      updateSession(next);
+      if (!action && next.revision === session.revision) return;
+      setReplacement(null); setProgress(null); setReport(null); setConfirmRollback(false);
       if (action !== 'edit') setDirtyKeys(new Set());
-    } catch (reason) { setError(message(reason)); } finally { setBusy(false); }
+    }, failed);
   }
   function markDirty(key: string, dirty: boolean) {
     setDirtyKeys((current) => {
@@ -212,11 +239,10 @@ export function LibraryImport({ request }: { request: Request }) {
     await command('edit', { key: project.key, name, category: category.trim() || null, paths, matchesReviewed,
       ...(englishTitle !== (project.englishTitle ?? '') ? { englishTitle: englishTitle.trim() || null } : {}) });
   }
-  async function reconcile() {
+  function reconcile() {
     if (!session) return;
-    setBusy(true); setError('');
-    try { setReport(await request<LegacyPublicationReport>(`/api/library/imports/${session.id}/reconciliation`)); }
-    catch (reason) { setError(message(reason)); } finally { setBusy(false); }
+    setError('');
+    void run((signal) => request<LegacyPublicationReport>(`/api/library/imports/${session.id}/reconciliation`, { signal }), setReport, failed);
   }
   const selecting = session?.state === 'selecting';
   const organized = session?.state === 'organized';
@@ -241,7 +267,7 @@ export function LibraryImport({ request }: { request: Request }) {
     <Link className="back-link" to="/manage-library"><ArrowLeft size={16} /> Manage library</Link>
     <header className="legacy-heading"><div><h1 id="legacy-import-title">Import library</h1><p className="quiet">{session ? labels[session.state] : 'Legacy folders'}</p></div>
       {session && <button type="button" className="legacy-icon-button" title="Refresh import" aria-label="Refresh import" disabled={busy || aiBusy || dirtyKeys.size > 0}
-        onClick={() => { setBusy(true); void request<LegacyImportSession>(`/api/library/imports/${session.id}`).then(setSession).catch((reason: unknown) => setError(message(reason))).finally(() => setBusy(false)); }}><RefreshCw size={18} /></button>}
+        onClick={() => void command()}><RefreshCw size={18} /></button>}
     </header>
     <ol className="legacy-steps" aria-label="Import progress">{['Choose projects', 'Organize', 'Review'].map((label, index) => <li key={label}
       aria-current={(selecting || !session ? 0 : organized ? 2 : 1) === index ? 'step' : undefined}><span>{index + 1}</span>{label}</li>)}</ol>
@@ -303,7 +329,7 @@ export function LibraryImport({ request }: { request: Request }) {
           <ul>{report.projects.filter((item) => !item.verified).map((item) => <li key={item.key}>{item.sourcePath}: {item.issue}</li>)}</ul></div>}
       </section>}
       {dirtyKeys.size > 0 && <p className="small-note" role="status">Save project changes before preparing files.</p>}
-      {session.state === 'planned' && <AiOrganization key={session.id} session={session} request={request} disabled={busy || dirtyKeys.size > 0} onSession={setSession} onBusyChange={setAiBusy} actions={<>
+      {session.state === 'planned' && <AiOrganization session={session} request={request} disabled={busy || dirtyKeys.size > 0} onSession={updateSession} onBusyChange={setAiBusy} actions={<>
         <button className="button button-outline" type="button" disabled={aiDisabled || !proposal || !changedFiles.length && !changedMetadata.length} onClick={() => { if (proposal) setSelectedAi({ requestId: proposal.requestId, fileIds: changedFiles, metadataKeys: changedMetadata }); }}><ListChecks size={16} /> Select all AI changes</button>
         <button className="button button-quiet" type="button" disabled={aiDisabled || !selectedCount} onClick={() => { if (proposal) setSelectedAi({ requestId: proposal.requestId, fileIds: [], metadataKeys: [] }); }}><RotateCcw size={16} /> Keep all current</button>
         <button className="button button-primary" type="button" disabled={aiDisabled || !selectedCount} onClick={() => { if (proposal) void command('ai/apply', { requestId: proposal.requestId, selection: { fileIds: aiChoices.fileIds, metadataKeys: aiChoices.metadataKeys } }); }}><Check size={16} /> Apply selected changes</button>
@@ -312,7 +338,7 @@ export function LibraryImport({ request }: { request: Request }) {
       {session.projects.map((project) => <ProjectOrganization key={JSON.stringify([session.id, project.key, project.name, project.category, project.englishTitle, project.matchesReviewed, project.files.map((file) => file.path)])} project={project} busy={busy || aiBusy} readOnly={session.state !== 'planned'} preserve={session.layout === 'preserve'} onSave={save} onDirty={markDirty}
         aiProject={proposal?.projects.find((item) => item.key === project.key)} aiChoices={aiChoices} aiDisabled={aiDisabled} onAiChoice={chooseAi} />)}
       <div className="library-management-actions">{session.state === 'planned' && <button type="button" className="button button-quiet" disabled={busy || aiBusy || dirtyKeys.size > 0} onClick={() => void command('selection', { roots: session.selectedRoots, layout: session.layout })}><ArrowLeft size={16} /> Choose projects</button>}
-        {organized && <Link className="button button-outline" to="/import-library" onClick={() => setCreationId(crypto.randomUUID())}>Another import</Link>}</div>
+        {organized && <Link className="button button-outline" to="/import-library">Another import</Link>}</div>
     </>}
   </section>;
 }
