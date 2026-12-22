@@ -30,9 +30,17 @@ case $1 in
     test -e Dockerfile.prod
     test ! -e .git
     test ! -e .pantry-data
+    test -n "$(find deploy/nginx.conf deploy/entrypoint.sh -perm -004 -print | sed -n '2p')"
+    touch ../podman-build-secret-test
     case "$*" in
       *"--platform linux/amd64 --layers --secret id=npmrc,src=$HOST_NPM_CONFIG_FILE -f Dockerfile.prod --label org.opencontainers.image.revision=$new --target "*) ;;
       *) exit 2 ;;
+    esac ;;
+  run)
+    case "$*" in
+      *"--entrypoint nginx localhost/print-pantry-web:$new -t") test "${broken_image:-no}" = no ;;
+      *"--user 65534:65534 --entrypoint sh localhost/print-pantry-api:$new "*) ;;
+      *) exit 3 ;;
     esac ;;
   save)
     test "$*" = "save -m --format docker-archive localhost/print-pantry-api:$new localhost/print-pantry-web:$new"
@@ -103,7 +111,11 @@ reject() {
     exit 1
   fi
 }
+if broken_image=yes scripts/release.sh "$new"; then exit 1; fi
+test ! -e "$release"
 scripts/release.sh "$new"
+test ! -e "$release/podman-build-secret-test"
+test ! -e "$release.build"
 scripts/deploy.sh dry-run "$release"
 reject update "$release"
 export PP_CONFIRM="$PP_SSH:$PP_PROJECT"
