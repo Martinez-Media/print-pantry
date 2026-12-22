@@ -182,6 +182,7 @@ export interface LegacyImportProject {
   key: string;
   sourcePath: string;
   name: string;
+  englishTitle?: string | null;
   category: string | null;
   status: 'planned' | 'organized';
   linked: boolean;
@@ -215,7 +216,7 @@ export interface LegacyImportSession {
     createdAt: string;
     imageCount: number;
     error: string | null;
-    projects: Array<{ key: string; name: string; category: string | null; paths: Array<{ id: string; path: string }> }>;
+    projects: Array<{ key: string; name: string; englishTitle?: string | null; category: string | null; paths: Array<{ id: string; path: string }> }>;
   } | null;
 }
 
@@ -262,6 +263,8 @@ export interface CatalogScan {
 export interface CatalogProjectSummary {
   id: string;
   name: string;
+  originalName: string;
+  englishTitle: string | null;
   category: string | null;
   subcategory: string | null;
   description: string | null;

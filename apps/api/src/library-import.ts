@@ -11,6 +11,7 @@ import type { LegacyImportEntry, LegacyImportProgress, LegacyImportProject, Lega
 export type { LegacyImportEntry } from '@print-pantry/contracts';
 import { IntakeError, normalizeImportPath, organizeFiles, portablePath, safeDirectory, validatePlanPaths, validateStorage, type ImportStorage } from './import-storage.js';
 import { comparePaths, isOsMetadata, linkedLayout, matchParts, orderedFiles } from '@print-pantry/contracts';
+import { englishTitleSchema } from './display-language.js';
 import { openLibraryFile, validateRelativePath } from './files.js';
 import type { createAuth } from './auth.js';
 import type { GeometryReader } from './catalog.js';
@@ -98,7 +99,7 @@ export function planLegacySelection(
     const linked = !!linkedLayout(paths).folder;
     const pathParts = root.split('/').filter(Boolean);
     const project: LegacyImportProject = {
-      key: randomUUID(), sourcePath: root, name: readableName(pathParts.at(-1) ?? 'Legacy library').slice(0, 256),
+      key: randomUUID(), sourcePath: root, name: (pathParts.at(-1) ?? 'Legacy library').normalize('NFC').replace(/_/g, ' ').trim().slice(0, 256) || 'Untitled',
       category: pathParts.length > 1 ? pathParts.slice(0, -1).map(readableName).join('/') : null,
       status: 'planned', linked, directories: entries.filter((entry) => entry.kind === 'directory' && entry.path !== root && containsPath(root, entry.path))
         .map((entry) => root ? entry.path.slice(root.length + 1) : entry.path),
@@ -422,19 +423,26 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           await freshProject(snapshot, project);
           project.evidence = await inspectLegacyEvidence(snapshot.sourceRoot, project);
         }
-        snapshot.catalogMetadata = (await client.query(`SELECT p.* FROM projects p WHERE p.storage_kind='legacy'
+        const catalog = (await client.query<{ relative_path: string; english_title: string | null }>(`SELECT p.* FROM projects p WHERE p.storage_kind='legacy'
           AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS selected(path) WHERE selected.path='' OR p.relative_path=selected.path OR starts_with(p.relative_path,selected.path || '/'))`, [snapshot.session.selectedRoots])).rows;
+        snapshot.catalogMetadata = catalog;
+        const aliases = new Map(catalog.map((row) => [row.relative_path, row.english_title]));
+        for (const project of snapshot.session.projects) {
+          const title = aliases.get(project.sourcePath);
+          if (title) project.englishTitle = title;
+        }
         snapshot.session.state = 'planned';
         return save(client, snapshot);
       });
     },
-    async edit(id: string, revision: number, key: string, name: string, category: string | null, paths: Array<{ id: string; path: string }>, matchesReviewed?: boolean) {
+    async edit(id: string, revision: number, key: string, name: string, category: string | null, paths: Array<{ id: string; path: string }>, matchesReviewed?: boolean, englishTitle?: string | null) {
       return operation(id, revision, async (client, snapshot) => {
         if (snapshot.session.state !== 'planned') throw new IntakeError('Only an unprepared organization plan can be edited', 409);
         const project = snapshot.session.projects.find((item) => item.key === key);
         if (!project) throw new IntakeError('Project not found in this import', 404);
         if (!name.trim() || (category && category.split('/').some((part) => !part.trim() || ['.', '..'].includes(part.trim())))) throw new IntakeError('Enter a title and valid category names');
         project.name = name.trim();
+        if (englishTitle !== undefined) project.englishTitle = englishTitle?.trim() || null;
         project.category = category?.split('/').map((part) => part.trim()).join('/') || null;
         if (matchesReviewed !== undefined) project.matchesReviewed = matchesReviewed;
         if (new Set(paths.map((item) => item.id)).size !== paths.length) throw new IntakeError('File edits must be unique');
@@ -462,6 +470,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         if (images.length && (!profile.allowImages || !profile.supportsImages)) throw new AiError('Enable render sharing for the selected model in AI settings first.');
         const prompt = JSON.stringify({ layout: snapshot.session.layout, projects: snapshot.session.projects.map((project) => ({
           key: project.key, sourcePath: project.sourcePath, name: project.name, category: project.category, linked: project.linked,
+          englishTitle: project.englishTitle ?? null,
           files: project.files.map(({ id, originalPath, path, size }) => ({ id, originalPath, path, size })),
         })), images: attachments.map((image) => ({ fileId: image.fileId })) });
         if (prompt.length > profile.maxInputChars) throw new AiError('The inventory exceeds the provider input limit. Select fewer projects or increase the limit in AI settings.');
@@ -472,7 +481,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         await save(client, snapshot);
         try {
           const text = await (options.generate ?? generateAiOrganization)(profile, { instructions: organizationInstructions, prompt, schema: organizationSchema, images });
-          snapshot.session.aiProposal.projects = validateOrganization(text, snapshot.session.projects, snapshot.session.layout === 'preserve');
+          snapshot.session.aiProposal.projects = validateOrganization(text, snapshot.session.projects, snapshot.session.layout === 'preserve', true);
           snapshot.session.aiProposal.status = 'ready';
         } catch (error) {
           snapshot.session.aiProposal.status = 'failed';
@@ -499,6 +508,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           const project = projects.find((project) => project.key === changed.key)!;
           if (!selection || selection.metadataKeys.includes(project.key)) {
             project.name = changed.name; project.category = changed.category;
+            if (changed.englishTitle && selection?.metadataKeys.includes(project.key)) project.englishTitle = changed.englishTitle;
           }
           for (const file of project.files) {
             if (!selection || selection.fileIds.includes(file.id)) file.path = changed.paths.find((item) => item.id === file.id)!.path;
@@ -753,11 +763,12 @@ export function registerLegacyImports(server: FastifyInstance, pool: Pool, auth:
     try { return await service.create(request.body.id, auth.currentUser(request).id, request.body.scope); }
     catch (error) { server.log.error({ err: error }, 'Legacy discovery failed'); return reply.code(error instanceof IntakeError ? error.status : 500).send({ error: failureMessage(error) }); }
   });
-  type Command = { expectedRevision: number; roots?: string[]; layout?: LegacyImportSession['layout']; key?: string; name?: string; category?: string | null; paths?: Array<{ id: string; path: string }>; matchesReviewed?: boolean };
+  type Command = { expectedRevision: number; roots?: string[]; layout?: LegacyImportSession['layout']; key?: string; name?: string; englishTitle?: string | null; category?: string | null; paths?: Array<{ id: string; path: string }>; matchesReviewed?: boolean };
   const definitions = {
     selection: { roots: { type: 'array', maxItems: 100, uniqueItems: true, items: { type: 'string', maxLength: 4096 } }, layout: { enum: ['standardize', 'preserve'] } },
     plan: {},
     edit: { key: { type: 'string', pattern: uuidPattern }, name: { type: 'string', minLength: 1, maxLength: 256 }, category: { type: ['string', 'null'], maxLength: 2000 },
+      englishTitle: englishTitleSchema,
       matchesReviewed: { type: 'boolean' }, paths: { type: 'array', maxItems: 10000, items: { type: 'object', additionalProperties: false, required: ['id', 'path'], properties: { id: { type: 'string', pattern: uuidPattern }, path: { type: 'string', minLength: 1, maxLength: 700 } } } } },
     organize: {},
     publish: {},
@@ -767,13 +778,13 @@ export function registerLegacyImports(server: FastifyInstance, pool: Pool, auth:
     server.post<{ Params: { id: string }; Body: Command }>(`/library/imports/:id/${action}`, {
       preHandler: auth.operatorOnly, bodyLimit: 8 * 1024 * 1024,
       schema: { params, body: { type: 'object', additionalProperties: false,
-        required: ['expectedRevision', ...Object.keys(properties).filter((key) => key !== 'matchesReviewed')], properties: { expectedRevision: revisionProperty, ...properties } } },
+        required: ['expectedRevision', ...Object.keys(properties).filter((key) => key !== 'matchesReviewed' && key !== 'englishTitle')], properties: { expectedRevision: revisionProperty, ...properties } } },
     }, async (request, reply) => {
       try {
         const body = request.body;
         if (action === 'selection') return await service.select(request.params.id, body.expectedRevision, body.roots!, body.layout!);
         if (action === 'plan') return await service.plan(request.params.id, body.expectedRevision);
-        if (action === 'edit') return await service.edit(request.params.id, body.expectedRevision, body.key!, body.name!, body.category!, body.paths!, body.matchesReviewed);
+        if (action === 'edit') return await service.edit(request.params.id, body.expectedRevision, body.key!, body.name!, body.category!, body.paths!, body.matchesReviewed, body.englishTitle);
         if (action === 'publish') return await service.publish(request.params.id, body.expectedRevision);
         if (action === 'rollback') return await service.rollback(request.params.id, body.expectedRevision);
         return await service.organize(request.params.id, body.expectedRevision);

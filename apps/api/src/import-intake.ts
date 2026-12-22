@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { displayNameSql } from './display-language.js';
 import { lstat, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -140,7 +141,7 @@ async function duplicates(client: PoolClient, row: RequestRow, plan: ImportPlan,
   const source = await findImportMatches(client, importSource(row.source_url));
   const hashes = plan.files.filter((f) => f.include).map((f) => f.hash);
   const content = await client.query<{ project_id: string; name: string; storage_kind: 'managed' | 'legacy'; matching_files: number }>(
-    `SELECT p.id AS project_id, p.name, p.storage_kind, count(DISTINCT a.id)::int AS matching_files
+    `SELECT p.id AS project_id, ${displayNameSql()} AS name, p.storage_kind, count(DISTINCT a.id)::int AS matching_files
      FROM assets a JOIN projects p ON p.id = a.project_id
      WHERE a.content_hash = ANY($1::text[]) AND a.missing_at IS NULL AND p.missing_at IS NULL
      GROUP BY p.id, p.name LIMIT 50`, [hashes],

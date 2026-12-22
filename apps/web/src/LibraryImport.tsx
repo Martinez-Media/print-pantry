@@ -49,19 +49,20 @@ function SourceTree({ tree, roots, issues, busy, search, choose }: {
 function ProjectOrganization({ project, busy, readOnly, preserve, onSave, onDirty, aiProject, aiChoices, aiDisabled, onAiChoice }: {
   project: LegacyImportProject; busy: boolean; readOnly: boolean;
   preserve: boolean;
-  onSave: (project: LegacyImportProject, name: string, category: string, paths: { id: string; path: string }[], matchesReviewed: boolean) => Promise<void>;
+  onSave: (project: LegacyImportProject, name: string, category: string, paths: { id: string; path: string }[], matchesReviewed: boolean, englishTitle: string) => Promise<void>;
   onDirty: (key: string, dirty: boolean) => void;
   aiProject?: AiProject; aiChoices: AiChoices; aiDisabled: boolean; onAiChoice: ChooseAi;
 }) {
   const [name, setName] = useState(project.name);
+  const [englishTitle, setEnglishTitle] = useState(project.englishTitle ?? '');
   const [category, setCategory] = useState(project.category ?? '');
   const [paths, setPaths] = useState(project.files.map(({ id, path }) => ({ id, path })));
   const [matchesReviewed, setMatchesReviewed] = useState(Boolean(project.matchesReviewed));
   const dirty = name !== project.name || category !== (project.category ?? '') || matchesReviewed !== Boolean(project.matchesReviewed)
-    || paths.some((file, index) => file.path !== project.files[index]?.path);
-  const metadataChanged = aiProject && (aiProject.name !== project.name || aiProject.category !== project.category);
+    || englishTitle !== (project.englishTitle ?? '') || paths.some((file, index) => file.path !== project.files[index]?.path);
+  const metadataChanged = aiProject && metadataDiffers(aiProject, project);
   useEffect(() => { onDirty(project.key, dirty); }, [project.key, dirty, onDirty]);
-  async function save() { await onSave(project, name, category, paths, matchesReviewed); }
+  async function save() { await onSave(project, name, category, paths, matchesReviewed, englishTitle); }
   return <article className="legacy-project" aria-label={`${project.sourcePath || 'Library'} organization`}>
     <header><h3>{project.name}</h3>{project.status === 'organized' && <CheckCircle2 size={20} aria-label="Organized" />}</header>
     <p className="small-note quiet legacy-path">{project.sourcePath || 'Entire legacy library'}</p>
@@ -70,10 +71,11 @@ function ProjectOrganization({ project, busy, readOnly, preserve, onSave, onDirt
         disabled={busy || readOnly} onChange={(event) => setName(event.target.value)} /></label>
       <label>Category<input aria-label={`Category for ${project.sourcePath}`} value={category} maxLength={512}
         disabled={busy || readOnly} onChange={(event) => setCategory(event.target.value)} /></label>
+      <label>English display title<input value={englishTitle} maxLength={256} disabled={busy || readOnly} onChange={(event) => setEnglishTitle(event.target.value)} /></label>
     </div>
     {metadataChanged && <label className="ai-metadata-choice"><input type="checkbox" checked={aiChoices.metadataKeys.includes(project.key)} disabled={aiDisabled}
       aria-label={`Use AI project details for ${project.sourcePath}`} onChange={(event) => onAiChoice('metadataKeys', project.key, event.target.checked)} />
-      <span><Sparkles size={14} /> {aiProject.category || 'Uncategorized'} / {aiProject.name}</span></label>}
+      <span><Sparkles size={14} /> {aiProject.category || 'Uncategorized'} / {aiProject.name}{aiProject.englishTitle && ` — English: ${aiProject.englishTitle}`}</span></label>}
     {project.warnings.map((warning) => <p className="small-note" key={warning}>{warning}</p>)}
     {project.blockers.map((blocker) => <p className="notice notice-error" role="alert" key={blocker}>{blocker}</p>)}
     {Boolean(project.partMatches?.length) && <details open={project.partMatches?.some((match) => match.status === 'review') || undefined}>
@@ -206,8 +208,9 @@ export function LibraryImport({ request }: { request: Request }) {
     if (!session.selectedRoots.includes(path) && session.selectedRoots.some((root) => contains(path, root))) { setReplacement(path); return; }
     void command('selection', { roots: session.selectedRoots.includes(path) ? session.selectedRoots.filter((root) => root !== path) : [...session.selectedRoots, path], layout: session.layout });
   }
-  async function save(project: LegacyImportProject, name: string, category: string, paths: { id: string; path: string }[], matchesReviewed: boolean) {
-    await command('edit', { key: project.key, name, category: category.trim() || null, paths, matchesReviewed });
+  async function save(project: LegacyImportProject, name: string, category: string, paths: { id: string; path: string }[], matchesReviewed: boolean, englishTitle: string) {
+    await command('edit', { key: project.key, name, category: category.trim() || null, paths, matchesReviewed,
+      ...(englishTitle !== (project.englishTitle ?? '') ? { englishTitle: englishTitle.trim() || null } : {}) });
   }
   async function reconcile() {
     if (!session) return;
@@ -227,7 +230,7 @@ export function LibraryImport({ request }: { request: Request }) {
   const aiChoices: AiChoices = proposal && selectedAi.requestId === proposal.requestId ? selectedAi : { requestId: proposal?.requestId ?? '', fileIds: [], metadataKeys: [] };
   const aiDifferences = proposal?.projects.map((proposed) => ({ proposed, current: session!.projects.find((project) => project.key === proposed.key)! }));
   const changedFiles = aiDifferences?.flatMap(({ proposed, current }) => proposed.paths.filter((file) => file.path !== current.files.find((item) => item.id === file.id)?.path).map((file) => file.id)) ?? [];
-  const changedMetadata = aiDifferences?.filter(({ proposed, current }) => proposed.name !== current.name || proposed.category !== current.category).map(({ proposed }) => proposed.key) ?? [];
+  const changedMetadata = aiDifferences?.filter(({ proposed, current }) => metadataDiffers(proposed, current)).map(({ proposed }) => proposed.key) ?? [];
   const selectedCount = aiChoices.fileIds.length + aiChoices.metadataKeys.length;
   const aiDisabled = busy || aiBusy || dirtyKeys.size > 0;
   const chooseAi: ChooseAi = (kind, key, selected) => setSelectedAi((current) => {
@@ -306,10 +309,14 @@ export function LibraryImport({ request }: { request: Request }) {
         <button className="button button-primary" type="button" disabled={aiDisabled || !selectedCount} onClick={() => { if (proposal) void command('ai/apply', { requestId: proposal.requestId, selection: { fileIds: aiChoices.fileIds, metadataKeys: aiChoices.metadataKeys } }); }}><Check size={16} /> Apply selected changes</button>
       </>} />}
       {proposal && <p className="small-note" role="status">{changedFiles.length + changedMetadata.length === 0 ? 'No AI changes.' : `${changedFiles.length} file alternatives, ${changedMetadata.length} project detail changes. ${selectedCount} selected.`}</p>}
-      {session.projects.map((project) => <ProjectOrganization key={JSON.stringify([session.id, project.key, project.name, project.category, project.matchesReviewed, project.files.map((file) => file.path)])} project={project} busy={busy || aiBusy} readOnly={session.state !== 'planned'} preserve={session.layout === 'preserve'} onSave={save} onDirty={markDirty}
+      {session.projects.map((project) => <ProjectOrganization key={JSON.stringify([session.id, project.key, project.name, project.category, project.englishTitle, project.matchesReviewed, project.files.map((file) => file.path)])} project={project} busy={busy || aiBusy} readOnly={session.state !== 'planned'} preserve={session.layout === 'preserve'} onSave={save} onDirty={markDirty}
         aiProject={proposal?.projects.find((item) => item.key === project.key)} aiChoices={aiChoices} aiDisabled={aiDisabled} onAiChoice={chooseAi} />)}
       <div className="library-management-actions">{session.state === 'planned' && <button type="button" className="button button-quiet" disabled={busy || aiBusy || dirtyKeys.size > 0} onClick={() => void command('selection', { roots: session.selectedRoots, layout: session.layout })}><ArrowLeft size={16} /> Choose projects</button>}
         {organized && <Link className="button button-outline" to="/import-library" onClick={() => setCreationId(crypto.randomUUID())}>Another import</Link>}</div>
     </>}
   </section>;
+}
+function metadataDiffers(proposed: AiProject, current: LegacyImportProject) {
+  return proposed.name !== current.name || proposed.category !== current.category ||
+    (proposed.englishTitle != null && proposed.englishTitle !== current.englishTitle);
 }

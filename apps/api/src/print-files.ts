@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { displayNameSql } from './display-language.js';
 import { isProjectId, type PrintOption, type PrintRequestSelection } from '@print-pantry/contracts';
 import { openManagedFile } from './files.js';
 import { RequestError, type Connection } from './print-core.js';
@@ -23,7 +24,7 @@ export function normalizedSelection(selected: PrintRequestSelection[]) {
 export async function projectName(client: Connection, projectId: string, lock: boolean) {
   if (!isProjectId(projectId)) throw new RequestError(400, 'Invalid project ID');
   const [project] = (await client.query<{ name: string; missing_at: Date | null; storage_kind: string }>(
-    `SELECT name, missing_at, storage_kind FROM projects WHERE id = $1 ${lock ? 'FOR SHARE' : ''}`, [projectId],
+    `SELECT ${displayNameSql()} AS name, missing_at, storage_kind FROM projects p WHERE id = $1 ${lock ? 'FOR SHARE' : ''}`, [projectId],
   )).rows;
   if (!project) throw new RequestError(404, 'Project not found');
   if (project.storage_kind !== 'managed') throw new RequestError(409, 'Project must be migrated to managed storage');

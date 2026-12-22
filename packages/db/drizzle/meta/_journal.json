@@ -127,6 +127,13 @@
       "when": 1797887960000,
       "tag": "0017_account_access",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797896678582,
+      "tag": "0018_english_display_title",
+      "breakpoints": true
     }
   ]
 }
