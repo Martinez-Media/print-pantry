@@ -246,6 +246,10 @@ export interface HouseholdUser {
   role: HouseholdRole;
 }
 
+export interface SessionUser extends HouseholdUser {
+  canAccessSourceFiles: boolean;
+}
+
 export interface CatalogScan {
   state: 'never' | 'running' | 'succeeded' | 'partial' | 'failed' | 'offline';
   lastSuccessfulAt: string | null;
@@ -372,6 +376,7 @@ export interface PrintOption {
 
 export interface SubmitPrintRequest {
   projectId: string;
+  submissionKey?: string;
   selected?: PrintRequestSelection[];
   optionId?: string;
   preference?: PrintPreference;
@@ -384,6 +389,7 @@ export interface SubmitPrintRequest {
 
 export interface PrintRequestSummary {
   id: string;
+  activeAttemptId: string | null;
   projectId: string;
   projectName: string;
   requester: HouseholdUser;
@@ -449,6 +455,13 @@ export interface PrintRequestQueue {
   revision: number;
   selectedNextId: string | null;
   items: PrintRequestSummary[];
+}
+
+export interface OperatorWork {
+  requests: PrintRequestSummary[];
+  selectedNextId: string | null;
+  pending: PendingFulfillment[];
+  settings: PrintSettings;
 }
 
 export type ImportStatus = 'submitted' | 'awaiting_files' | 'ready_for_review' |

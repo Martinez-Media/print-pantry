@@ -203,11 +203,22 @@ it('reviews empty-directory portability and file conflicts before preserving lay
   await mkdir(join(root, 'Conflict/EMPTY'));
   await mkdir(join(root, 'Case/Empty'));
   await mkdir(join(root, 'Case/empty'));
+  await mkdir(join(root, 'Manifest/PROJECT.json'), { recursive: true });
+  await writeFile(join(root, 'Manifest/part.stl'), 'mesh');
   const discovery = await discoverLegacyLibrary(root);
+  expect(planLegacySelection(discovery, ['Manifest'], 'preserve')[0].blockers.join(' ')).toContain('reserved');
   expect(planLegacySelection(discovery, ['Unsafe'], 'preserve')[0].blockers.join(' ')).toContain('nonportable');
   expect(planLegacySelection(discovery, ['Conflict'], 'preserve')[0].blockers.join(' ')).toContain('preserved directory');
   expect(planLegacySelection(discovery, ['Case'], 'preserve')[0].blockers.join(' ')).toContain('same portable destination');
   expect(planLegacySelection(discovery, ['Unsafe', 'Conflict', 'Case'], 'standardize').every((project) => !project.blockers.length)).toBe(true);
+});
+
+it('blocks a thirteenth project-relative component for files and preserved empty directories during review', async () => {
+  const nested = 'a/b/c/d/e/f/g/h/i/j/k/l';
+  const root = await fixture({ [`Deep/${nested}/part.stl`]: 'mesh', 'Empty/part.stl': 'mesh' });
+  await mkdir(join(root, 'Empty', nested, 'extra'), { recursive: true });
+  const plans = planLegacySelection(await discoverLegacyLibrary(root), ['Deep', 'Empty'], 'preserve');
+  for (const plan of plans) expect(plan.blockers.join(' ')).toContain('filename/depth limits');
 });
 
 describe('saved operator library imports', () => {
@@ -480,6 +491,61 @@ describe('saved operator library imports', () => {
     expect(await readFile(join(source, 'Home/Holder/files/Part_02.STL'), 'utf8')).toBe('synthetic mesh');
     expect(await readdir(managed)).toEqual([]);
     expect((await service.list()).sessions.some((item) => item.id === session.id && item.state === 'organized')).toBe(true);
+  });
+
+  it('preserves deep files and empty directories through preparation retry, worker restart and verified publication', async () => {
+    const folder = `Deep-${randomUUID()}`;
+    const deep = 'a/b/c/d/e/f/g/h/i/part.stl';
+    const parent = `a/b/c/d/e/f/g/${Array(4).fill('x'.repeat(168)).join('/')}`;
+    const longest = `${parent}/second.stl`; // 12 components, 700 characters
+    const empty = `${parent}/empty`;
+    await mkdir(join(source, folder, dirname(deep)), { recursive: true });
+    await mkdir(join(source, folder, empty), { recursive: true });
+    await writeFile(join(source, folder, deep), 'deep mesh');
+    await writeFile(join(source, folder, longest), 'long mesh');
+    let session = await command(await create(), 'selection', { roots: [folder], layout: 'preserve' });
+    session = await command(session, 'plan');
+    const project = session.projects[0];
+    expect(project.blockers).toEqual([]);
+    const base = join(intake, 'legacy-imports', session.id);
+    const staged = join(base, 'organized', project.key);
+    await command(session, 'organize');
+    await mkdir(staged, { recursive: true });
+    const outside = await fixture({});
+    await symlink(outside, join(staged, 'a'));
+    await service.tick();
+    session = await service.get(session.id);
+    expect(session.state).toBe('failed');
+    expect(await readdir(outside)).toEqual([]);
+    const recovery = await readFile(join(base, 'recovery', `${project.key}.json`));
+    await rm(join(staged, 'a'));
+    await command(session, 'organize');
+    const resumed = restart();
+    await resumed.tick();
+    session = await resumed.get(session.id);
+    expect(session.state, session.lastError ?? '').toBe('organized');
+    expect(await readFile(join(base, 'recovery', `${project.key}.json`))).toEqual(recovery);
+    expect(await readdir(join(staged, empty))).toEqual([]);
+    expect(await readFile(join(staged, deep), 'utf8')).toBe('deep mesh');
+    expect(await readFile(join(staged, longest), 'utf8')).toBe('long mesh');
+
+    await command(session, 'publish');
+    const publisher = restart();
+    await publisher.tick();
+    session = await publisher.get(session.id);
+    expect(session.publication?.state, session.publication?.error ?? '').toBe('published');
+    const { managedPath, projectId } = session.publication!.projects[0];
+    try {
+      expect(await readdir(join(managed, managedPath, empty))).toEqual([]);
+      expect(await readFile(join(managed, managedPath, deep), 'utf8')).toBe('deep mesh');
+      expect(await readFile(join(managed, managedPath, longest), 'utf8')).toBe('long mesh');
+      expect((await restart().reconciliation(session.id)).projects).toMatchObject([{ projectId, verified: true }]);
+    } finally {
+      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=$1)', [projectId]);
+      await pool.query('DELETE FROM assets WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM projects WHERE id=$1', [projectId]);
+    }
   });
 
   it('blocks changed sources before copying and retains a retryable failure after a mount changes', async () => {

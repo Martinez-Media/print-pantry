@@ -54,13 +54,28 @@ export function text(value: string | null | undefined): string | null {
   return value?.trim() || null;
 }
 
-export function fileAccess(user: User & { canAccessSourceFiles?: boolean }) {
-  return user.role === 'operator' || user.canAccessSourceFiles !== false;
+export function fileAccess(user: User) {
+  return user.role === 'operator' || user.canAccessSourceFiles;
 }
 
 export function normalizeIntent({ quantity, preference, variantNote }: PrintIntent): PrintIntent {
   return { quantity, variantNote: text(variantNote), preference: preference.kind === 'special'
     ? { kind: 'special', description: preference.description.trim() } : preference };
+}
+
+export async function lockSubmission(client: PoolClient, userId: string, key: string) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 98417))', [`${userId}:${key.toLowerCase()}`]);
+}
+
+export async function recordProjectSubmission(
+  client: PoolClient, requesterId: string, projectId: string, key: string, notes: string | null,
+  print: PrintIntent & { swatch: PrintSwatch | null },
+) {
+  const { rows } = await client.query<{ id: string }>(
+    `INSERT INTO import_submissions (project_id,requester_id,submission_key,notes,print)
+     VALUES ($1,$2,$3,$4,$5) RETURNING id`, [projectId, requesterId, key, notes, print],
+  );
+  return rows[0].id;
 }
 
 export async function swatchFor(client: PoolClient, preference?: PrintPreference) {
@@ -94,19 +109,23 @@ export function readQueue<T>(pool: Pool, work: (client: PoolClient) => Promise<T
 export async function withQueueMutation<T>(
   pool: Pool, expectedRevision: number | undefined, work: (client: PoolClient, state: QueueState) => Promise<T>,
 ): Promise<{ value: T; revision: number }> {
-  return transaction(pool, async (client) => {
-    const locked = await client.query<QueueState>(
-      'SELECT revision, selected_next_id FROM request_queue_state WHERE id = 1 FOR UPDATE',
-    );
-    const state = locked.rows[0];
-    if (!state) throw new Error('Request queue state is missing; apply database migrations');
-    if (expectedRevision !== undefined && state.revision !== expectedRevision) {
-      throw new RequestError(409, 'Queue changed; refresh it and retry with the current revision', state.revision);
-    }
-    const value = await work(client, state);
-    const updated = await client.query<QueueState>(
-      'UPDATE request_queue_state SET revision = revision + 1 WHERE id = 1 RETURNING revision',
-    );
-    return { value, revision: updated.rows[0].revision };
-  });
+  return transaction(pool, client => mutateQueue(client, expectedRevision, work));
+}
+
+export async function mutateQueue<T>(
+  client: PoolClient, expectedRevision: number | undefined, work: (client: PoolClient, state: QueueState) => Promise<T>,
+) {
+  const locked = await client.query<QueueState>(
+    'SELECT revision, selected_next_id FROM request_queue_state WHERE id = 1 FOR UPDATE',
+  );
+  const state = locked.rows[0];
+  if (!state) throw new Error('Request queue state is missing; apply database migrations');
+  if (expectedRevision !== undefined && state.revision !== expectedRevision) {
+    throw new RequestError(409, 'Queue changed; refresh it and retry with the current revision', state.revision);
+  }
+  const value = await work(client, state);
+  const updated = await client.query<QueueState>(
+    'UPDATE request_queue_state SET revision = revision + 1 WHERE id = 1 RETURNING revision',
+  );
+  return { value, revision: updated.rows[0].revision };
 }

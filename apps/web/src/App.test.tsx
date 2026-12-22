@@ -186,13 +186,17 @@ function mockApi(role: 'operator' | 'requester' = 'requester', options: { legacy
     if (path === '/api/catalog/projects/desk-organizer') return jsonResponse({ project: { ...detail, ...(options.storageKind ? { storageKind: options.storageKind } : {}), ...(options.isBoundary !== undefined ? { isBoundary: options.isBoundary } : {}) } });
     if (path === '/api/catalog/projects/desk-organizer' && method === 'PATCH') return jsonResponse({ project: detail });
     if (path === '/api/requests' && method === 'POST') return jsonResponse({ request: printRequest, revision: 1 });
-    if (path === '/api/requests' || path === '/api/requests?scope=active') {
+    if (path === '/api/requests' || path === '/api/requests/work') {
       const request = options.sourceUnavailable ? {
         ...printRequest,
         selected: [{ ...printRequest.selected[0], available: false, unavailableReason: 'asset_missing', downloadUrl: null }],
       } : printRequest;
       const queued = options.legacyQueue ? [{...queuedRequests[0], selected: [{...request.selected[0], available: false, unavailableReason: 'not_printable'}]}] : queuedRequests;
-      return jsonResponse({ items: role === 'operator' ? [request, ...queued] : [request] });
+      if (path === '/api/requests/work') return jsonResponse({
+        requests: [request, ...queued.map((item, index) => ({ ...item, queuePosition: index + 1 }))],
+        pending: [], selectedNextId: 'queue-1', settings: { revision: 4, printers: [], swatches: [] },
+      });
+      return jsonResponse({ items: [request] });
     }
     if (path === '/api/requests/queue') {
       if (method === 'PUT' && options.queueConflict) return jsonResponse({ message: 'Queue changed' }, 409);
@@ -490,6 +494,7 @@ it('requires explicit file-version selection and submits a bounded print request
   const submit = calls.find(({ path, init }) => path === '/api/requests' && init?.method === 'POST');
   expect(JSON.parse(String(submit?.init?.body))).toEqual({
     projectId: 'desk-organizer',
+    submissionKey: expect.any(String),
     selected: [{ assetId: 'asset-2', versionId: 'version-2' }],
     quantity: 3,
     preference: { kind: 'swatch', swatchId: 'sage' },
@@ -522,7 +527,7 @@ it('shows requester history and permits cancellation before printing', async () 
     fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
     await screen.findByText(/Request request-1 submitted/);
     expect(JSON.parse(String(calls.find(c => c.path === '/api/requests' && c.init?.method === 'POST')?.init?.body))).toEqual({
-      projectId: project.id, optionId: 'kit', quantity: 1, preference: { kind: 'operator' },
+      projectId: project.id, optionId: 'kit', quantity: 1, preference: { kind: 'operator' }, submissionKey: expect.any(String),
     });
   });
 
@@ -602,6 +607,76 @@ it('refreshes an operator queue after a stale reorder conflict', async () => {
   expect(await screen.findByText('The queue changed elsewhere, so the latest queue has been loaded.')).toBeTruthy();
   const reorder = api.calls.find(({ path, init }) => path === '/api/requests/queue' && init?.method === 'PUT');
   expect(JSON.parse(String(reorder?.init?.body))).toEqual({ orderedIds: ['queue-2', 'queue-1'], expectedRevision: 4 });
+});
+
+it('keeps the direct print key after an uncertain response and starts a new intent after success', async () => {
+  const { fetchMock } = await signIn('requester', { recommended: true });
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  await screen.findByRole('option', { name: 'Complete set (recommended)' });
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+  const keys = () => fetchMock.mock.calls.filter(([url]) => url === '/api/requests')
+    .map(([, init]) => JSON.parse(String(init?.body)).submissionKey);
+  fetchMock.mockRejectedValueOnce(new Error('Lost response'));
+  submit();
+  await screen.findByText(/Lost response/);
+  submit();
+  await screen.findByText(/Request request-1 submitted/);
+  expect(keys()).toEqual([expect.any(String), keys()[0]]);
+  submit();
+  await waitFor(() => expect(keys()).toHaveLength(3));
+  expect(keys()[2]).not.toBe(keys()[0]);
+});
+
+it('discards confirmation and notes if a refresh replaces the running attempt', async () => {
+  const { fetchMock, calls } = await signIn('operator');
+  const fallback = fetchMock.getMockImplementation()!;
+  let revision = 4;
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === '/api/requests/work') return jsonResponse({ requests: [
+      { ...printRequest, status: 'printing', activeAttemptId: `attempt-${revision}` },
+    ], pending: [], selectedNextId: null, settings: { revision, printers: [], swatches: [] } });
+    return fallback(url, init);
+  });
+  fireEvent.click(screen.getByRole('link', { name: 'Queue' }));
+  fireEvent.change(await screen.findByLabelText('Operator note'), { target: { value: 'First attempt' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Mark completed' }));
+  expect(screen.getByRole('button', { name: 'Confirm complete' })).toBeTruthy();
+  revision++;
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByRole('button', { name: 'Mark completed' });
+  expect(screen.queryByRole('button', { name: 'Confirm complete' })).toBeNull();
+  expect((screen.getByLabelText('Operator note') as HTMLInputElement).value).toBe('');
+  expect(calls.some(c => c.init?.method === 'PATCH')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Mark completed' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm complete' }));
+  const patch = calls.find(c => c.init?.method === 'PATCH');
+  expect(JSON.parse(String(patch?.init?.body))).toEqual({ action: 'complete', expectedRevision: 5, attemptId: 'attempt-5' });
+});
+
+it.each(['filters', 'page'])('starts with a clean catalog when switching accounts after changing %s', async mode => {
+  const { calls, fetchMock } = await signIn('operator');
+  await screen.findByRole('button', { name: 'Open Desk Organizer' });
+  if (mode === 'filters') {
+    fireEvent.change(screen.getByLabelText('Filter by category'), { target: { value: 'Home' } });
+    fireEvent.change(screen.getByLabelText('Filter by file type'), { target: { value: 'mesh' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search projects' }), { target: { value: 'basket' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await screen.findByRole('button', { name: 'Open Search result' });
+  } else {
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: 'Open Reading Lamp' });
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+  await screen.findByRole('heading', { name: 'Welcome to the pantry' });
+  calls.length = 0;
+  fetchMock.mockResolvedValueOnce(jsonResponse({ user: { id: 'u-2', username: 'member', role: 'requester' } }));
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'member' } });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test passphrase' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  await screen.findByRole('button', { name: 'Open Desk Organizer' });
+  expect(calls.find(c => c.path.startsWith('/api/catalog/projects?'))?.path).toBe('/api/catalog/projects?q=&page=1&pageSize=12');
+  expect((screen.getByRole('textbox', { name: 'Search projects' }) as HTMLInputElement).value).toBe('');
+  expect(screen.queryByRole('button', { name: 'Open Reading Lamp' })).toBeNull();
 });
 
 it('logs out through the household session endpoint', async () => {

@@ -224,8 +224,14 @@ optional `providerId` to override the site default),
 `expectedRevision` too. Images are `{fileId, data}` with base64 PNG bytes.
 
 Discovery limits: 20,000 entries, 10,000 files, 24 levels. Batch limits: 100
-project roots, 20 GiB of selected bytes. Destination paths also obey intake
-portability limits (12 components, 700 characters, 200 bytes per component).
+project roots, 20 GiB of selected bytes. Each project-relative destination,
+including preserved empty directories, must fit the intake portability limits
+(12 components, 700 characters, 200 bytes per component). Generated staging
+and managed project prefixes do not count toward these limits.
+The managed root `project.json` is reserved for the recovery manifest.
+For unlinked projects, the original root sidecar is retained as
+`docs/source-project.json`, even with **Keep layout**. A preserved directory
+using that reserved root name blocks preparation during review.
 Unselected files stay outside the batch. Symlinks/special entries are never
 followed. OS metadata and `LEGACY_LIBRARY_IGNORED_DIRS` are excluded.
 
@@ -329,6 +335,12 @@ uploads; review can explicitly include one if needed. Ordinary hidden files,
 source shortcuts, documentation, and model backups are not broadly discarded.
 Included and Excluded sections show the current selection during review and
 on published imports. Existing saved/published selections are not rewritten.
+
+The browser stops the remaining batch when the intake workspace changes or
+closes. Each file also sends `X-Expected-Operator` with the original operator
+ID. The API rejects a mismatch with the authenticated operator (403), including
+when another tab switches accounts. Canceling a browser request does not undo
+an upload already accepted by the server. Refresh intake before retrying.
 
 Every upload gets an isolated batch with the original bytes, hashes, receipt,
 and recovery mappings. ZIP expansion uses opaque storage filenames while

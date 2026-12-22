@@ -292,12 +292,23 @@ The backend serves the following authenticated routes without `/api`; Vite
 rewrites the browser's `/api` prefix. `POST /requests` accepts `projectId`,
 `selected: [{assetId, versionId, count?}]` or `optionId`, `quantity`, and optional
 `variantNote`, `preference` and `notes`. If both option and files are supplied
-they must agree. Legacy `material` and `color` remain accepted without
+they must agree. Send a UUID `submissionKey` per intended print, reusing
+it for retries of the same selection. The browser retains the key until the
+form succeeds or a different payload is submitted. A replay returns the
+existing request (200 instead of 201) without a second queue revision;
+changed content or reuse on another submission route returns 409. Keys are
+scoped to the signed-in user. Legacy clients that omit the key create a new
+request on every POST. Legacy `material` and `color` remain accepted without
 `preference`. `GET /requests` lists only the signed-in requester's own
 requests, or all requests for an operator; `GET /requests/:id` returns details
 and history subject to the same ownership rule. `PATCH /requests/:id` performs
 the actions above. Send `expectedRevision` on mutations, `printerId` (or null)
 for `assign` or optionally `start`, and a nonempty `note` for `fail`.
+Both `fail` and `complete` require `attemptId` from the request's
+`activeAttemptId` and the original `expectedRevision`. Refresh and confirm
+again if either changes. Operator-only `GET /requests/work` returns active
+requests (including queue positions), pending fulfillments, `selectedNextId`
+and settings with the queue revision in one consistent snapshot.
 Operator-only `GET /requests/queue`,
 `PUT /requests/queue` (`orderedIds` must exactly match queued membership), and
 `POST /requests/queue/next` (`requestId`) manage ordering and selected-next.

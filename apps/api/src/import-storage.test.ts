@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   importLimits, organizeFiles, portablePath, projectSlug, receiveUpload,
-  safeDirectory, validatePlanPaths, validateStorage,
+  safeDirectory, storageKey, validatePlanPaths, validateStorage,
 } from './import-storage.js';
 import { fixtureZip } from './import-fixture.js';
 
@@ -196,11 +196,25 @@ describe('bounded original intake and deterministic organization', () => {
     expect(plan.warnings.some((warning) => /Linked model|HTML|Nonportable/.test(warning))).toBe(false);
   });
 
-  it.each(['../bad.stl', '/bad.stl', 'C:\\bad.stl', 'folder/../bad.stl', 'folder//bad.stl', 'CON.stl', 'file.stl.', 'file:stream', 'a/'.repeat(13) + 'file.stl'])(
-    'rejects unsafe/nonportable paths: %s', (path) => expect(() => portablePath(path)).toThrow(),
-  );
+  it.each(['../bad.stl', '/bad.stl', 'C:/bad.stl', 'C:\\bad.stl', 'folder/../bad.stl', 'folder//bad.stl', 'CON.stl',
+    'file.stl.', 'file:stream', 'part\n.stl', 'x'.repeat(201)])('rejects unsafe paths in plans and storage keys: %s', (path) => {
+    expect(() => portablePath(path)).toThrow();
+    expect(() => storageKey(path)).toThrow();
+  });
+
+  it('keeps aggregate limits on user paths, not prefixed storage keys', () => {
+    const longest = `${'x'.repeat(174)}/`.repeat(4).slice(0, -1) + 'z';
+    for (const path of ['a/'.repeat(11) + 'file.stl', longest]) {
+      expect(portablePath(path)).toBe(path);
+      const key = `projects/1-part/${path}`;
+      expect(storageKey(key)).toBe(key);
+      expect(() => portablePath(key)).toThrow('filename/depth limits');
+    }
+    expect(() => portablePath(`${longest}x`)).toThrow('filename/depth limits');
+  });
 
   it('rejects case/Unicode collisions, directory conflicts, and generated-manifest replacement', () => {
+    expect(() => validatePlanPaths([], ['PROJECT.json'])).toThrow('reserved');
     for (const paths of [['models/A.stl', 'models/a.STL'], ['images/é.png', 'images/e\u0301.png'], ['models/part', 'models/part/a.stl'], ['project.json']]) {
       expect(() => validatePlanPaths(paths.map((path) => ({ path, include: true })))).toThrow();
     }

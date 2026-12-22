@@ -1,18 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { projectIdPattern } from '@print-pantry/contracts';
+import { isProjectId, projectIdPattern } from '@print-pantry/contracts';
 import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
 import type {
   PrintRequestAction, PrintRequestDetail, PrintRequestEvent, PrintRequestFile,
-  PrintAttempt, Printer, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSwatch, SubmitPrintRequest,
+  OperatorWork, PrintAttempt, Printer, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSwatch, SubmitPrintRequest,
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import { type Pool, type Connection, RequestError, errorReply, fileAccess, idParams, idSchema, noteSchema,
-  preferenceSchema, quantitySchema, readQueue, revisionSchema, selectionSchema, swatchFor, text, uuid,
+  lockSubmission, mutateQueue, normalizeIntent, preferenceSchema, quantitySchema, readQueue, recordProjectSubmission,
+  revisionSchema, selectionSchema, swatchFor, text, transaction, uuid,
   withQueueMutation } from './print-core.js';
-import { assertUnchanged, eligibleType, optionFor, preflight, projectName, requestFiles, selectionFiles } from './print-files.js';
-import { availablePrinter, registerPrintSettings } from './print-settings.js';
-import { registerFulfillments } from './fulfillments.js';
+import { assertUnchanged, eligibleType, normalizedSelection, optionFor, preflight, projectName, requestFiles, selectionFiles } from './print-files.js';
+import { availablePrinter, registerPrintSettings, settings } from './print-settings.js';
+import { registerFulfillments, submissions } from './fulfillments.js';
 
 type Client = PoolClient;
 type Auth = ReturnType<typeof createAuth>;
@@ -23,6 +24,7 @@ type RequestRow = {
   preference: PrintRequestSummary['preference']; swatch: PrintSwatch | null;
   option_name: string | null; variant_note: string | null; submission_id: string | null;
   profile_id: string | null; printer: Printer | null;
+  active_attempt_id: string | null;
   queue_position: number | null; created_at: Date; updated_at: Date;
 };
 type FileRow = {
@@ -61,8 +63,9 @@ async function history(
   );
 }
 
-const requestQuery = `SELECT r.*, u.username, u.role, s.profile_id
+const requestQuery = `SELECT r.*, u.username, u.role, s.profile_id, attempt.id AS active_attempt_id
   FROM print_requests r JOIN users u ON u.id = r.requester_id
+  LEFT JOIN print_attempts attempt ON attempt.request_id=r.id AND attempt.status='printing'
   LEFT JOIN import_submissions s ON s.id = r.submission_id`;
 type RequestFilter = { scope?: 'active' | 'history'; page?: number; pageSize?: number };
 const historyStatuses = ['completed', 'declined', 'canceled'];
@@ -128,7 +131,7 @@ async function fileRows(client: Connection, ids: string[]): Promise<Map<string, 
 async function summaries(client: Connection, rows: RequestRow[], user: User): Promise<PrintRequestSummary[]> {
   const files = await fileRows(client, fileAccess(user) ? rows.map((row) => row.id) : []);
   return rows.map((row) => ({
-    id: row.id, projectId: row.project_id, projectName: row.project_name,
+    id: row.id, activeAttemptId: row.active_attempt_id, projectId: row.project_id, projectName: row.project_name,
     requester: { id: row.requester_id, username: row.username, role: row.role },
     status: row.status, quantity: row.quantity, material: row.material,
     preference: row.preference, swatch: row.swatch, optionName: row.option_name,
@@ -195,6 +198,39 @@ async function queueView(client: Connection, operator: User): Promise<PrintReque
     items: await summaries(client, rows.rows, operator) };
 }
 
+function directConfirmation(input: SubmitPrintRequest) {
+  return {
+    kind: 'direct', projectId: input.projectId, quantity: input.quantity,
+    selected: input.selected ? normalizedSelection(input.selected) : null,
+    optionId: input.optionId?.toLowerCase() ?? null, variantNote: text(input.variantNote),
+    preference: input.preference ? normalizeIntent({ ...input, preference: input.preference }).preference : null,
+    material: text(input.material), color: text(input.color), notes: text(input.notes),
+  };
+}
+
+async function submitDirect(pool: Pool, user: User, input: SubmitPrintRequest) {
+  return transaction(pool, async client => {
+    if (input.submissionKey) {
+      // Serialize across all three submission routes before touching the queue.
+      // Replays must not re-resolve a changed option or advance the queue revision.
+      await lockSubmission(client, user.id, input.submissionKey);
+      const [previous] = (await client.query<{ id: string | null; same: boolean; revision: number }>(
+        `SELECT r.id, r.confirmation=$3::jsonb AS same, q.revision
+         FROM import_submissions s LEFT JOIN print_requests r ON r.submission_id=s.id
+         CROSS JOIN request_queue_state q
+         WHERE s.requester_id=$1 AND s.submission_key=$2 AND q.id=1 FOR SHARE OF q`,
+        [user.id, input.submissionKey, directConfirmation(input)],
+      )).rows;
+      if (previous) {
+        if (!previous.id || !previous.same) throw new RequestError(409, 'Submission key already used for different content');
+        return { request: await detail(client, user, previous.id), revision: previous.revision, created: false };
+      }
+    }
+    const { value, revision } = await mutateQueue(client, undefined, tx => createRequest(tx, user, input));
+    return { request: value, revision, created: true };
+  });
+}
+
 export async function createRequest(
   client: Client, user: User, input: SubmitPrintRequest,
   fulfillment?: { id: string; requesterId: string; swatch: PrintSwatch | null; confirmation: object;
@@ -207,6 +243,14 @@ export async function createRequest(
   const files = await selectionFiles(client, input.projectId, selected, true);
   if (fulfillment) assertUnchanged(fulfillment.files, files);
   const swatch = fulfillment ? fulfillment.swatch : await swatchFor(client, input.preference);
+  let submissionId = fulfillment?.id;
+  let confirmation = fulfillment?.confirmation;
+  if (!fulfillment && input.submissionKey) {
+    submissionId = await recordProjectSubmission(client, user.id, input.projectId, input.submissionKey, text(input.notes), {
+      ...normalizeIntent({ ...input, preference: input.preference ?? { kind: 'operator' } }), swatch,
+    });
+    confirmation = directConfirmation(input);
+  }
   const id = randomUUID();
   await client.query(
     `INSERT INTO print_requests
@@ -216,7 +260,7 @@ export async function createRequest(
     [id, input.projectId, name, fulfillment?.requesterId ?? user.id, input.quantity,
       swatch?.material ?? text(input.material), swatch?.color ?? text(input.color), text(input.notes),
       input.preference ?? null, swatch, text(input.variantNote) ?? option?.variantNote ?? null,
-      option?.name ?? null, fulfillment?.id ?? null, fulfillment?.confirmation ?? null],
+      option?.name ?? null, submissionId ?? null, confirmation ?? null],
   );
   for (const file of files) {
     await client.query(
@@ -250,7 +294,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
     schema: { body: {
       type: 'object', additionalProperties: false, required: ['projectId', 'quantity'],
       properties: {
-        projectId: { type: 'string', pattern: projectIdPattern },
+        projectId: { type: 'string', pattern: projectIdPattern }, submissionKey: idSchema,
         selected: selectionSchema, optionId: idSchema, variantNote: noteSchema,
         preference: preferenceSchema, quantity: quantitySchema,
         material: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
@@ -261,6 +305,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
   }, async (request, reply) => {
     const input = request.body;
     const user = auth.currentUser(request);
+    if (!isProjectId(input.projectId)) return reply.code(400).send({ error: 'Invalid project ID' });
     if (!fileAccess(user) && (input.selected || !input.optionId)) {
       return reply.code(403).send({ error: 'Choose a named print option or ask the operator to select files' });
     }
@@ -271,8 +316,8 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
       return reply.code(400).send({ error: 'Material and color must not be blank' });
     }
     try {
-      const { value, revision } = await withQueueMutation(pool, undefined, (client) => createRequest(client, user, input));
-      return reply.code(201).send({ request: value, revision });
+      const { created, ...result } = await submitDirect(pool, user, input);
+      return reply.code(created ? 201 : 200).send(result);
     } catch (error) {
       return errorReply(reply, error);
     }
@@ -312,8 +357,25 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
   server.get('/requests/queue', { preHandler: auth.operatorOnly }, async (request) =>
     readQueue(pool, (client) => queueView(client, auth.currentUser(request))));
 
+  // Attempt identity, operator decisions and the queue revision must describe
+  // one snapshot, even if another operator starts a retry during the read.
+  server.get('/requests/work', { preHandler: auth.operatorOnly }, async (request): Promise<OperatorWork> =>
+    readQueue(pool, async client => {
+      const user = auth.currentUser(request);
+      const rows = await requestRows(client, user, undefined, { scope: 'active' });
+      const { selected_next_id } = (await client.query<QueueState>(
+        'SELECT selected_next_id FROM request_queue_state WHERE id=1',
+      )).rows[0];
+      return {
+        requests: await summaries(client, rows, user),
+        selectedNextId: selected_next_id,
+        pending: await submissions(client, user),
+        settings: await settings(client, true),
+      };
+    }));
+
   server.patch<{ Params: { id: string }; Body: {
-    action: PrintRequestAction; note?: string | null; expectedRevision?: number; printerId?: string | null;
+    action: PrintRequestAction; note?: string | null; expectedRevision?: number; printerId?: string | null; attemptId?: string;
   } }>('/requests/:id', {
     preHandler: auth.authenticate,
     schema: {
@@ -321,21 +383,25 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
       body: { type: 'object', additionalProperties: false, required: ['action'], properties: {
         action: { type: 'string', enum: Object.keys(transitions) },
         printerId: { type: ['string', 'null'], pattern: uuid },
-        note: noteSchema, expectedRevision: revisionSchema,
+        note: noteSchema, expectedRevision: revisionSchema, attemptId: idSchema,
       } },
     },
   }, async (request, reply) => {
     const user = auth.currentUser(request);
-    const { action, expectedRevision, printerId } = request.body;
+    const { action, expectedRevision, printerId, attemptId } = request.body;
     const note = text(request.body.note);
     if ((action === 'cancel' && user.role !== 'requester') ||
       (action !== 'cancel' && user.role !== 'operator')) {
       return reply.code(403).send({ error: action === 'cancel'
         ? 'Only the requester can cancel their request' : 'Operator access required' });
     }
+    const endsAttempt = action === 'fail' || action === 'complete';
+    if (endsAttempt !== (attemptId !== undefined) || (endsAttempt && expectedRevision === undefined)) {
+      return reply.code(400).send({ error: 'Only fail and complete require the active attempt ID and queue revision' });
+    }
     if ((action === 'assign' && printerId === undefined) ||
       (printerId !== undefined && action !== 'start' && action !== 'assign') ||
-      (expectedRevision === undefined && (printerId !== undefined || action === 'fail' || action === 'retry'))) {
+      (expectedRevision === undefined && (printerId !== undefined || action === 'retry'))) {
       return reply.code(400).send({ error: 'Use the current queue revision and provide a printer only for assignment or start' });
     }
     if (action === 'fail' && !note) return reply.code(400).send({ error: 'Provide a failure reason' });
@@ -388,13 +454,13 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
             [request.params.id, printer?.id ?? null, printer],
           );
           if (!attempt.rowCount) throw new RequestError(409, 'Printer or request already has a running attempt');
-        } else if (action === 'fail' || action === 'complete') {
+        } else if (endsAttempt) {
           const attempt = await client.query(
             `UPDATE print_attempts SET status=$2, ended_at=clock_timestamp(), reason=$3
-             WHERE request_id=$1 AND status='printing'`,
-            [request.params.id, transition.to, action === 'fail' ? note : null],
+             WHERE request_id=$1 AND status='printing' AND id=$4`,
+            [request.params.id, transition.to, action === 'fail' ? note : null, attemptId],
           );
-          if (!attempt.rowCount) throw new RequestError(409, 'No running attempt; refresh and retry');
+          if (!attempt.rowCount) throw new RequestError(409, 'Print attempt changed; review the current attempt', state.revision);
         }
         await client.query(
           `UPDATE print_requests SET status = $2, queue_position = $3, printer=$4, updated_at = now() WHERE id = $1`,

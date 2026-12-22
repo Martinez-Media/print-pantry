@@ -1,8 +1,33 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LegacyImportEntry, LegacyImportSession } from '@print-pantry/contracts';
 import { LibraryImport } from './LibraryImport.js';
+import { AiOrganization } from './AiOrganization.js';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+const first: LegacyImportSession = {
+  id: 'first', revision: 3, state: 'selecting', createdAt: '', updatedAt: '',
+  tree: { path: '', name: 'Library', kind: 'directory', fileCount: 1, modelCount: 1, sizeBytes: 12, suggested: false, evidence: [], children: [] },
+  selectedRoots: [''], layout: 'standardize', projects: [], issues: [], lastError: null,
+};
+const second: LegacyImportSession = { ...first, id: 'second', revision: 1, selectedRoots: [] };
+const aiSettings = { encryptedStorageReady: true, defaultProviderId: 'provider', providers: [{ id: 'provider', model: 'test-model', hasCredential: true }] };
+
+function importRouter(transport: (path: string, init?: RequestInit) => Promise<unknown>, query = '?session=first') {
+  async function request<T>(path: string, init?: RequestInit) { return await transport(path, init) as T; }
+  const router = createMemoryRouter([{ path: '/import-library', element: <LibraryImport request={request} /> }], {
+    initialEntries: [`/import-library${query}`],
+  });
+  render(<RouterProvider router={router} />);
+  return router;
+}
 
 function fixture(saved = false, multiple = false, failPlan = false, failLoad = false, proposalMode?: 'changed' | 'unchanged') {
   const file: LegacyImportEntry = { path: 'Tools/Holder/part.STL', name: 'part.STL', kind: 'file', fileCount: 1, modelCount: 1, sizeBytes: 12, suggested: false, evidence: [], children: [] };
@@ -60,6 +85,130 @@ function fixture(saved = false, multiple = false, failPlan = false, failLoad = f
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('guided legacy library import', () => {
+  it.each(['plan', 'refresh', 'AI'] as const)('ignores a late %s after switching sessions without unmounting the route', async (action) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const late = deferred<LegacyImportSession>();
+    let loaded = false;
+    const transport = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/admin/ai') return aiSettings;
+      if (path.endsWith('/second')) return second;
+      if (init?.method || action === 'refresh' && loaded) return late.promise;
+      loaded = true;
+      return action === 'AI' ? { ...first, state: 'planned' } : first;
+    });
+    const router = importRouter(transport);
+    const name = { plan: 'Review organization', refresh: 'Refresh import', AI: 'Generate proposal' }[action];
+    await waitFor(() => expect(screen.getByRole('button', { name })).toHaveProperty('disabled', false));
+    fireEvent.click(screen.getByRole('button', { name }));
+    const signal = transport.mock.calls.at(-1)?.[1]?.signal;
+    await act(() => router.navigate('?session=second'));
+    expect(await screen.findByText('0 projects selected')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Refresh import' })).toHaveProperty('disabled', false);
+    await act(async () => late.resolve({ ...first, state: 'organized', revision: 10 }));
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByText('0 projects selected')).toBeTruthy();
+    expect(router.state.location.search).toBe('?session=second');
+  });
+
+  it('keeps the new command locked and error-free when an old command fails after navigation', async () => {
+    const old = deferred<LegacyImportSession>();
+    const current = deferred<LegacyImportSession>();
+    const router = importRouter(async (path, init) => {
+      if (init?.method) return path.includes('/first/') ? old.promise : current.promise;
+      return path.endsWith('/first') ? first : { ...second, selectedRoots: [''] };
+    });
+    const plan = () => screen.findByRole('button', { name: 'Review organization' });
+    fireEvent.click(await plan());
+    await act(() => router.navigate('?session=second'));
+    fireEvent.click(await plan());
+    await act(async () => old.reject(new Error('Old error')));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(await plan()).toHaveProperty('disabled', true);
+    await act(async () => current.resolve({ ...second, state: 'planned', revision: 2 }));
+    expect(await screen.findByRole('button', { name: 'Prepare files' })).toHaveProperty('disabled', false);
+  });
+
+  it('does not let a slow refresh undo newer progress or stop polling', async () => {
+    const late = deferred<LegacyImportSession>();
+    let reads = 0;
+    let polls = 0;
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        importRouter(async (path) => {
+          if (path.endsWith('/progress')) {
+            polls++;
+            return { id: first.id, revision: first.revision + polls, state: polls === 1 ? 'organizing' : 'organized', prepared: 1 };
+          }
+          reads++;
+          if (reads === 2) return late.promise;
+          return reads === 1 ? { ...first, state: 'organizing' } : { ...first, revision: 5, state: 'organized' };
+        });
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh import' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+      await act(async () => late.resolve(first));
+      expect(screen.getByText('Preparing files…')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+      expect(screen.getByRole('heading', { name: 'Files organized' })).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not redirect history when an abandoned discovery finishes, and reuses the ID for a retry', async () => {
+    const late = deferred<LegacyImportSession>();
+    const ids: string[] = [];
+    const router = importRouter(async (path, init) => {
+      if (init?.method) {
+        ids.push(JSON.parse(String(init.body)).id);
+        if (ids.length === 1) throw new Error('Connection lost');
+        return late.promise;
+      }
+      return path.endsWith('/second') ? second : { sessions: [], configured: true };
+    }, '');
+    fireEvent.click(await screen.findByRole('button', { name: 'Browse folders' }));
+    await screen.findByText('Connection lost');
+    fireEvent.click(screen.getByRole('button', { name: 'Browse folders' }));
+    expect(ids).toEqual([expect.any(String), ids[0]]);
+    await act(() => router.navigate('?session=second'));
+    await screen.findByText('0 projects selected');
+    await act(async () => late.resolve(first));
+    expect(router.state.location.search).toBe('?session=second');
+    await act(() => router.navigate(-1));
+    expect(await screen.findByRole('button', { name: 'Browse folders' })).toHaveProperty('disabled', false);
+  });
+
+  it('cancels generation on revision change without disturbing the next revision’s retry', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const old = deferred<LegacyImportSession>();
+    const retry = deferred<LegacyImportSession>();
+    const ids: string[] = [];
+    const onSession = vi.fn();
+    async function request<T>(path: string, init?: RequestInit) {
+      if (path === '/api/admin/ai') return aiSettings as T;
+      ids.push(JSON.parse(String(init?.body)).requestId);
+      if (ids.length === 2) throw new Error('Connection lost');
+      return await (ids.length === 1 ? old.promise : retry.promise) as T;
+    }
+    const workspace = (revision: number) => <MemoryRouter><AiOrganization session={{ ...first, state: 'planned', revision }}
+      request={request} disabled={false} onSession={onSession} /></MemoryRouter>;
+    const view = render(workspace(3));
+    const generate = () => screen.getByRole('button', { name: 'Generate proposal' });
+    await waitFor(() => expect(generate()).toHaveProperty('disabled', false));
+    fireEvent.click(generate());
+    view.rerender(workspace(4));
+    expect(generate()).toHaveProperty('disabled', false);
+    fireEvent.click(generate());
+    await screen.findByText('Connection lost');
+    fireEvent.click(generate());
+    await act(async () => old.resolve({ ...first, revision: 8 }));
+    expect(onSession).not.toHaveBeenCalled();
+    expect(generate()).toHaveProperty('disabled', true);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(ids[2]).toBe(ids[1]);
+    await act(async () => retry.resolve({ ...first, revision: 5 }));
+    expect(onSession).toHaveBeenCalledExactlyOnceWith({ ...first, revision: 5 });
+  });
+
   it('discovers only on request and saves selected project roots before planning', async () => {
     const request = fixture();
     fireEvent.click(await screen.findByRole('button', { name: 'Browse folders' }));

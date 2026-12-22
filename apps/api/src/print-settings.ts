@@ -10,7 +10,7 @@ const label = { type: 'string', maxLength: 100, pattern: '\\S' };
 const project = { type: 'string', pattern: projectIdPattern };
 const optionFields = `id, project_id AS "projectId", name, is_default AS "isDefault", variant_note AS "variantNote", selected`;
 
-async function settings(client: Connection, operator: boolean): Promise<PrintSettings> {
+export async function settings(client: Connection, operator: boolean): Promise<PrintSettings> {
   const { revision } = (await client.query<{ revision: number }>(
     'SELECT revision FROM request_queue_state WHERE id = 1',
   )).rows[0];
