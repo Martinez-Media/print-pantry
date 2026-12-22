@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
+import { createPreviewWorker } from './preview-worker.js';
 import { createPool, runMigrations } from '@print-pantry/db';
 import type { ImportIntakeResult, ImportMetadata, ImportRequest } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
@@ -137,6 +139,48 @@ async function publish(id: string, confirmDuplicates = true) {
 }
 
 describe('operator manual import lifecycle', () => {
+  it('prepares both poster variants after commit without waiting for a browser, then reuses them on restart', async () => {
+    const previews = createPreviewWorker(pool);
+    const enqueue = vi.spyOn(previews, 'enqueue');
+    const config = { ...options, importStorage: { intakeRoot, managedRoot } };
+    const app = buildServer(pool, { ...config, previews });
+    const id = await accepted();
+    await prepare(id);
+    await upload(id, 'preview.stl', stl);
+    await plan(id);
+    const cache = join(intakeRoot, '.preview-cache');
+    let projectId: string;
+    try {
+      await app.ready();
+      const publish = () => app.inject({ method: 'POST', url: `/imports/${id}/publish`, headers: headers(),
+        payload: { expectedRevision: 0, confirmDuplicates: true } });
+      expect((await publish()).statusCode).toBe(409);
+      expect(enqueue).not.toHaveBeenCalled();
+      const response = await app.inject({ method: 'POST', url: `/imports/${id}/publish`, headers: headers(),
+        payload: { expectedRevision: await revisionOf(id), confirmDuplicates: true } });
+      expect(response.statusCode, response.body).toBe(200);
+      projectId = response.json().projectId;
+      expect(enqueue).toHaveBeenCalledWith(projectId);
+      expect((await publish()).statusCode).toBe(200);
+      expect(enqueue).toHaveBeenCalledOnce();
+      await vi.waitFor(async () => expect((await readdir(cache)).filter(n => n.endsWith('.poster'))).toHaveLength(2),
+        { timeout: 5000 });
+    } finally { await app.close(); }
+    const paths = (await readdir(cache)).map(n => join(cache, n));
+    const identities = () => Promise.all(paths.map(async path => (await stat(path)).ino));
+    const before = await identities();
+    const images = await Promise.all(paths.map(async path => (await readFile(path)).subarray(32)));
+    expect((await Promise.all(images.map(async b => (await sharp(b).metadata()).width))).sort()).toEqual([640, 960]);
+    const restarted = buildServer(pool, { ...config, previews: createPreviewWorker(pool) });
+    try {
+      const response = await restarted.inject({ url: `/catalog/projects/${projectId}/preview`, headers: headers() });
+      expect(response.statusCode).toBe(200);
+      expect(images.some(image => image.equals(response.rawPayload))).toBe(true);
+      expect(await identities()).toEqual(before);
+      expect((await restarted.inject({ url: `/catalog/projects/${projectId}/preview` })).statusCode).toBe(401);
+    } finally { await restarted.close(); }
+  });
+
   it('orders equivalent natural keys and unique part pairs consistently across independent ZIPs and catalog reads', async () => {
     const names = ['Buchse.stl', 'Büchse.stl', 'Öse.stl', 'Part 02.stl', 'Part 2.stl', 'Part 10.stl',
       'Small/steps/2.step', 'Small/stl/2.stl', 'Small/steps/10.step', 'Small/stl/10.stl', 'Zug.stl'];
@@ -493,7 +537,7 @@ describe('operator manual import lifecycle', () => {
       expect(recovered.statusCode).toBe(200);
       expect(recovered.json().intake.publishedPath).toBe(destination);
     } finally { await restarted.close(); }
-    expect((await readdir(join(managedRoot, 'projects'))).filter((path) => destination.endsWith(path))).toHaveLength(1);
+    expect((await readdir(join(managedRoot, 'projects'))).filter(path => destination === `projects/${path}`)).toHaveLength(1);
   });
 
   it('uses a database operation lock to prevent overlapping uploads and operator cancellation', async () => {

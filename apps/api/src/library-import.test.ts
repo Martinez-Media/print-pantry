@@ -602,11 +602,15 @@ describe('saved operator library imports', () => {
       const progress = await server.inject({ url: `/library/imports/${session.id}/progress`, headers: { cookie } });
       expect(progress.json()).toMatchObject({ prepared: 2, total: 2, published: 1, publicationState: 'publishing' });
       expect(progress.json()).not.toHaveProperty('tree');
-      const resumed = createLegacyImportService(pool, { root: source, importStorage: { intakeRoot: intake, managedRoot: managed } });
+      const enqueue = vi.fn();
+      const resumed = createLegacyImportService(pool, {
+        root: source, importStorage: { intakeRoot: intake, managedRoot: managed }, previews: { enqueue },
+      });
       await resumed.tick();
       session = await resumed.get(session.id);
       expect(session.publication?.state).toBe('published');
       const [existing, added] = session.publication!.projects;
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(added.projectId);
       ids.push(added.projectId);
       expect(existing.projectId).toBe(indexedId);
       expect(existing.managedPath).toBe(`projects/${indexedId}-holder`);

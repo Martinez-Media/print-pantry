@@ -183,9 +183,12 @@ is rendered from the complete build (up to 350,000 faces). STL renders use
 all faces up to 250,000. Excessive overdraw is rejected, not replaced by
 a perforated model. Restricted accounts receive static images no larger
 than 640 px without source metadata and cannot access geometry.
-The API keeps a bounded in-memory cache (64 MiB, 512 entries) of previews
-and geometry. Each request still checks permissions, version and file
-identity. Restarting the API clears the cache, not the library.
+The API caches previews and geometry in memory (64 MiB, 512 entries).
+Static posters also survive restarts in the private intake volume. A single
+background worker prepares project covers after publication or activation
+and fills missing covers on startup, without delaying an import. Each request
+still checks permissions, version and file identity. See the
+[cache limits and recovery procedure](docs/production-operations.md#preview-cache).
 
 **View in 3D** loads on demand for accounts with source access. The
 geometry endpoint returns JSON by default. The viewer requests

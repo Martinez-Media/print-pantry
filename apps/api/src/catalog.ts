@@ -10,7 +10,9 @@ import { clientPath, InvalidLibraryPathError, LibraryUnavailableError, ManagedFi
 import { InvalidMeshError, MeshChangedError, readStlGeometry } from './mesh-preview.js';
 import { meshResponse } from './mesh-response.js';
 import { renderMesh } from './mesh-render.js';
-import { createPreviewCache, type Preview } from './preview-cache.js';
+import { createPreviewCache, previewKey, type Preview } from './preview-cache.js';
+import { createPosterStore } from './poster-store.js';
+import type { PreviewWorker } from './preview-worker.js';
 import { validatedImageType } from './image-validation.js';
 import { createPreviewLimiter, PreviewBusyError } from './preview-limit.js';
 import type { createAuth } from './auth.js';
@@ -36,6 +38,7 @@ export type CatalogOptions = {
   managedClientMountPrefix?: string;
   read3mfThumbnail?: ThumbnailReader;
   read3mfGeometry?: GeometryReader;
+  previews?: PreviewWorker;
 };
 
 type ProjectRow = {
@@ -195,7 +198,7 @@ export function libraryError(reply: FastifyReply, error: unknown) {
   throw error;
 }
 
-export function registerCatalog(server: FastifyInstance, options: CatalogOptions, auth: Auth) {
+export function registerCatalog(server: FastifyInstance, options: CatalogOptions, auth: Auth, intakeRoot?: string) {
   const { pool, indexer } = options;
   function managedRoot(): string {
     if (!options.managedRoot) {
@@ -208,6 +211,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   // Admit a whole catalog page without running more than two decoders at once.
   const preview = createPreviewLimiter(2, 48);
   const cached = createPreviewCache();
+  const store = options.previews && intakeRoot ? createPosterStore(intakeRoot, server.log) : undefined;
   let rescanPending = false;
   let rescanError: string | null = null;
 
@@ -464,7 +468,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     }
   });
 
-  async function staticPreview(asset: AssetRow, handle: FileHandle, size: number, sourceAccess: boolean): Promise<Preview> {
+  async function staticPreview(asset: AssetRow, handle: FileHandle, size: number): Promise<Preview> {
     let image: Preview | null;
     if (asset.kind === 'image') {
       if (size > 8 * 1024 * 1024) throw new InvalidMeshError('Image is too large to preview');
@@ -480,18 +484,65 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       image = !stl && options.read3mfThumbnail ? await options.read3mfThumbnail(handle) : null;
       if (!image) {
         const geometry = stl ? await readStlGeometry(handle, size) : await read3mfRenderGeometryFromHandle(handle);
-        return { bytes: await renderMesh(geometry.triangles, sourceAccess ? 960 : 640), mimeType: 'image/webp' };
+        return { bytes: await renderMesh(geometry.triangles, 960), mimeType: 'image/webp' };
       }
     }
-    if (sourceAccess) return image;
+    return image;
+  }
+
+  async function restrictedPreview(asset: AssetRow, image: Preview): Promise<Preview> {
     try {
-      const bytes = await sharp(image.bytes, { limitInputPixels: 16_000_000 }).rotate()
-        .resize(640, 640, { fit: 'inside', withoutEnlargement: true }).png().toBuffer();
-      return { bytes, mimeType: 'image/png' };
+      const resized = sharp(image.bytes, { limitInputPixels: 16_000_000 }).rotate()
+        .resize(640, 640, { fit: 'inside', withoutEnlargement: true });
+      if (image.mimeType === 'image/webp' && asset.kind === 'mesh') {
+        return { bytes: await resized.webp({ quality: 90, effort: 2 }).toBuffer(), mimeType: 'image/webp' };
+      }
+      return { bytes: await resized.png().toBuffer(), mimeType: 'image/png' };
     } catch (error) {
       server.log.warn({ err: error, assetId: asset.id }, 'Could not generate a restricted image preview');
       throw new InvalidMeshError('Image cannot be rendered as a preview');
     }
+  }
+
+  function poster(asset: AssetRow, sourceAccess: boolean): Promise<Preview>;
+  function poster(asset: AssetRow, sourceAccess: boolean, backfill: boolean): Promise<Preview | undefined>;
+  async function poster(asset: AssetRow, sourceAccess: boolean, backfill?: boolean) {
+    const { handle, stats } = await openLibraryFile(managedRoot(), asset.relative_path);
+    try {
+      if (stats.size !== Number(asset.size_bytes) || Math.abs(stats.mtimeMs - Number(asset.mtime_ms)) > 1) {
+        throw new MeshChangedError('Preview source changed since indexing');
+      }
+      const key = `image:${asset.id}:${asset.current_version_id}:${asset.content_hash}`;
+      const variant = `${key}:${sourceAccess ? 'original' : 'restricted'}`;
+      // Skip existing entries by name during startup instead of reading the
+      // entire disk cache into memory. Actual requests always verify the bytes.
+      if (backfill !== undefined && store && await store.has(previewKey(variant, stats))) return;
+      // An unrestricted standalone photo is the original, not a derivative.
+      const primary = () => cached(`${key}:original`, handle, stats,
+        () => staticPreview(asset, handle, stats.size), asset.kind === 'image' ? undefined : store, backfill);
+      if (sourceAccess) return await primary();
+      return await cached(variant, handle, stats,
+        async () => restrictedPreview(asset, await primary()), store, backfill);
+    } finally {
+      await handle.close();
+    }
+  }
+
+  const worker = options.previews;
+  if (worker && store) {
+    server.addHook('onReady', async () => {
+      worker.start(async (id, backfill) => {
+        const project = await projectById(pool, id);
+        if (!project?.preview_asset_id || project.missing_at) return;
+        const asset = await assetById(pool, project.preview_asset_id);
+        if (!asset || asset.missing_at || !asset.current_version_id) return;
+        if (asset.extension.toLowerCase() === '.3mf' && !options.read3mfThumbnail) return;
+        // Re-enter the limiter between variants, leaving a slot for interactive requests.
+        if (asset.kind === 'mesh') await preview(() => poster(asset, true, backfill));
+        await preview(() => poster(asset, false, backfill));
+      }, store.full, server.log);
+    });
+    server.addHook('onClose', () => worker.stop());
   }
 
   async function servePreview(asset: AssetRow, reply: FastifyReply, sourceAccess: boolean) {
@@ -501,24 +552,15 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       return reply.code(422).send({ error: 'Indexed preview is invalid; inspect scan status' });
     }
     try {
-      const { handle, stats } = await openLibraryFile(managedRoot(), asset.relative_path);
-      try {
-        if (stats.size !== Number(asset.size_bytes) || Math.abs(stats.mtimeMs - Number(asset.mtime_ms)) > 1) {
-          return reply.code(409).send({ error: 'Preview source changed since indexing' });
-        }
-        const extension = asset.extension.toLowerCase();
-        if (asset.kind !== 'image' && extension !== '.stl' && !(extension === '.3mf' && options.read3mfThumbnail)) {
-          return reply.code(415).send({ error: 'Preview is not supported for this file type' });
-        }
-        const { bytes, mimeType } = await cached(`image:${asset.id}:${asset.current_version_id}:${sourceAccess}`,
-          handle, stats, () => staticPreview(asset, handle, stats.size, sourceAccess));
-        reply.header('Content-Type', mimeType);
-        reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
-        reply.header('X-Content-Type-Options', 'nosniff');
-        return reply.send(bytes);
-      } finally {
-        await handle.close();
+      const extension = asset.extension.toLowerCase();
+      if (asset.kind !== 'image' && extension !== '.stl' && !(extension === '.3mf' && options.read3mfThumbnail)) {
+        return reply.code(415).send({ error: 'Preview is not supported for this file type' });
       }
+      const { bytes, mimeType } = await poster(asset, sourceAccess);
+      reply.header('Content-Type', mimeType);
+      reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
+      reply.header('X-Content-Type-Options', 'nosniff');
+      return reply.send(bytes);
     } catch (error) {
       return libraryError(reply, error);
     }

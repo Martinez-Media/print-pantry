@@ -191,7 +191,7 @@ async function categoryId(client: PoolClient, category: string | null): Promise<
 
 export function registerImportIntake(
   server: FastifyInstance, pool: Pool, auth: ReturnType<typeof createAuth>,
-  legacyRoot: string | undefined, storage?: ImportStorage,
+  legacyRoot: string | undefined, storage?: ImportStorage, previews?: { enqueue(id: string): void },
 ) {
   server.addContentTypeParser('application/octet-stream', (_request, stream, done) => done(null, stream));
 
@@ -554,6 +554,7 @@ export function registerImportIntake(
         await client.query('UPDATE import_intakes SET last_error = NULL WHERE request_id = $1', [row.id]);
         await updateStatus(client, row, 'imported', auth.currentUser(request));
       });
+      previews?.enqueue(projectId);
       return result(client, row.id, true);
     } finally { await client.query('SELECT pg_advisory_unlock($1)', [libraryMutationLock]); }
   }));

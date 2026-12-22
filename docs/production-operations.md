@@ -248,6 +248,34 @@ unavailable, or partial mount must not mark an existing catalog as missing.
 
 ## Routine operations and upgrades
 
+### Preview cache
+
+Run one API/worker per intake volume. No new mount or migration is required.
+The service owns `IMPORT_STORAGE_ROOT/.preview-cache` (directory `0700`,
+files `0600`). Keep it private: cached covers can include the original
+embedded 3MF thumbnail. Restricted posters are separate, metadata-stripped
+images up to 640 px. Standalone original photos and interactive geometry
+are not written to this cache.
+
+After upload publication, guided publication, or migration activation commits,
+the worker prepares the chosen project cover for both access levels. It processes
+one project at a time using the shared preview limit. Startup checks the
+managed catalog in pages, including work missed during a restart. Additional
+file previews are cached on demand. Missing or rolled-back catalog assets
+cannot be served from the cache.
+
+The disk cache holds up to 512 MiB or 10,000 entries, whichever comes first;
+writes also reserve 256 MiB of free space. New imports and user requests may
+evict older entries. Startup prioritizes the 512 most recently updated
+projects even at capacity, then fills remaining space without evicting.
+Transient background failures get up to three retries. Corrupt images are
+regenerated on demand. An unavailable cache logs a warning and leaves
+on-demand rendering available in memory. Check free space, ownership and
+mounts before restarting. To rebuild, stop the API and move **only**
+`.preview-cache` aside, then start the API. Never remove intake originals,
+journals or the managed library. This directory alone may be omitted from
+backups; it contains no authoritative project or recovery data.
+
 ### Existing runtime-only NAS stack (image updates)
 
 Use this path for an **existing** internal-PostgreSQL deployment with protected
