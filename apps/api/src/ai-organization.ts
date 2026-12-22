@@ -1,4 +1,4 @@
-import { extname } from 'node:path';
+import { basename, extname } from 'node:path';
 import type { LegacyImportProject, LegacyImportSession } from '@print-pantry/contracts';
 import type { AiImage } from './ai-providers.js';
 import { AiError } from './ai-secrets.js';
@@ -14,11 +14,14 @@ For standardize layout, use only models/ (meshes and editable CAD), images/ (ind
 Correct organization only when originalPath/sourcePath and the inventory clearly show a deterministic mistake. Preserve meaningful variant/dependency subfolders and distinct parts; add grouping only when clearly needed. Do not invent archive folders beyond zip/backup/, links or format-only folders. Do not inspect or unpack archive/3MF contents. Leave uncertain files at their current destinations.
 For linked projects or preserve layout, retain every destination path exactly; this overrides all renaming/filing advice. Never separate referenced resources.
 Keep project titles/categories unless obvious cleanup or a clear misclassification is supported by the inventory. Do not invent taxonomy or repeat the project title in its category.
+For a clearly non-English project, suggest a separate englishTitle in English. Otherwise return null. Do not translate name, source paths or filenames. Keep brands, designer attribution, model numbers, dimensions, signs, units and versions verbatim. Keep an existing reviewed English title.
+Filename cleanup may normalize case, whitespace and separators or remove clearly repeated trailing copy markers such as "(1) (1)" or "final-FINAL". Do not remove single suffixes, change technical expressions or replace words; when uncertain keep the current path.
 Use portable relative paths: no traversal, backslashes, control characters, <>:"|?*, trailing dots/spaces or Windows device names. Maximum 700 characters/path, 12 components, 200 bytes/component. Avoid case-insensitive/Unicode-normalized collisions and file/directory conflicts.
 Return every project key and file ID exactly once, including unchanged files. Never add/drop files, merge/split projects, invent metadata or rewrite file contents. The operator reviews before applying.`;
 export const organizationSchema = { type: 'object', additionalProperties: false, required: ['projects'], properties: {
-  projects: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['key', 'name', 'category', 'paths'], properties: {
+  projects: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['key', 'name', 'category', 'englishTitle', 'paths'], properties: {
     key: { type: 'string' }, name: { type: 'string' }, category: { type: ['string', 'null'] },
+    englishTitle: { type: ['string', 'null'] },
     paths: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'path'], properties: { id: { type: 'string' }, path: { type: 'string' } } } },
   } } },
 } };
@@ -28,8 +31,25 @@ function object(value: unknown, keys: string[]): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 const hasControl = (value: string) => [...value].some((character) => character.charCodeAt(0) < 32);
+// Numeric identifiers and signed dimensions are data, not translation choices.
+const identifiers = (title: string) => (title.match(/(?:\b[xyz]\s*[:=]?\s*|[A-Za-z]+(?=\d))?[+\-\u2212±]?(?:\d+(?:[.,]\d+)*|[.,]\d+)(?:\s*(?:°|%|(?:mm|cm|inches|inch|in|deg)\b)|\p{L}*)/giu) ?? [])
+  .map((token) => token.replace(/\s+/g, '')).join('|');
 
-export function validateOrganization(text: string, projects: LegacyImportProject[], preserve: boolean): ProposalProjects {
+function safeFilenameCleanup(current: string, proposed: string) {
+  const stem = (path: string) => basename(path, extname(path)).normalize('NFC').toLowerCase();
+  const signature = (s: string) => `${s.replace(/[^\p{L}\p{M}\p{N}]+/gu, '')}|${identifiers(s)}`;
+  const target = signature(stem(proposed));
+  let original = stem(current);
+  while (true) {
+    if (signature(original) === target) return true;
+    const repeated = /(?:^|[\s_-]+)(final|\(\d+\))(?:[\s_-]*\1)+$/i.exec(original);
+    if (!repeated) return false;
+    original = original.slice(0, repeated.index);
+    if (signature(`${original} ${repeated[1]}`) === target) return true;
+  }
+}
+
+export function validateOrganization(text: string, projects: LegacyImportProject[], preserve: boolean, requireEnglishField = false): ProposalProjects {
   if (text.length > 1_000_000) throw new AiError('The AI proposal exceeds the response limit.', 502);
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { throw new AiError('The AI returned invalid JSON. Your plan is unchanged.', 502); }
@@ -37,10 +57,19 @@ export function validateOrganization(text: string, projects: LegacyImportProject
   if (!Array.isArray(proposed) || proposed.length !== projects.length) throw new AiError('The proposal must retain every selected project.', 502);
   const seen = new Set<string>();
   return proposed.map((value) => {
-    const entry = object(value, ['key', 'name', 'category', 'paths']);
+    const hasTitle = value !== null && typeof value === 'object' && 'englishTitle' in value;
+    const entry = object(value, ['key', 'name', 'category', 'paths', ...(requireEnglishField || hasTitle ? ['englishTitle'] : [])]);
     const project = projects.find((item) => item.key === entry.key);
     if (!project || seen.has(project.key)) throw new AiError('The proposal changed project identities.', 502);
     seen.add(project.key);
+    const title = entry.englishTitle;
+    if (hasTitle && title !== null && (typeof title !== 'string' || !title.trim() || title.length > 256 || hasControl(title) || title.includes('\x7f'))) {
+      throw new AiError('The proposal contains an invalid English title.', 502);
+    }
+    if (typeof title === 'string' && !project.englishTitle &&
+      identifiers(project.name) !== identifiers(title)) {
+      throw new AiError('The English title must retain technical identifiers and signed dimensions.', 502);
+    }
     if (typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 256 || hasControl(entry.name)) throw new AiError('The proposal contains an invalid project title.', 502);
     if (entry.category !== null && (typeof entry.category !== 'string' || entry.category.length > 512 || hasControl(entry.category) || entry.category.includes('\\') || entry.category.split('/').some((part) => !part.trim() || ['.', '..'].includes(part.trim())))) throw new AiError('The proposal contains an invalid category.', 502);
     if (!Array.isArray(entry.paths) || entry.paths.length !== project.files.length) throw new AiError('The proposal must retain every file.', 502);
@@ -51,13 +80,16 @@ export function validateOrganization(text: string, projects: LegacyImportProject
       if (!file || files.has(file.id) || typeof proposed.path !== 'string') throw new AiError('The proposal changed file identities.', 502);
       files.add(file.id);
       if (extname(proposed.path).toLowerCase() !== extname(file.path).toLowerCase()) throw new AiError('The proposal changed a file extension.', 502);
+      if (hasTitle && proposed.path !== file.path && !safeFilenameCleanup(file.path, proposed.path)) throw new AiError('The proposal rewrote a filename rather than cleaning its formatting.', 502);
       if ((project.linked || preserve) && proposed.path !== file.path) throw new AiError('The proposal changed a protected file layout.', 502);
       if (proposed.path !== file.path && isExplicitBackup(file.originalPath)) throw new AiError('The proposal changed a protected backup destination.', 502);
       return { id: file.id, path: proposed.path };
     });
     try { validatePlanPaths(paths.map((file) => ({ ...file, include: true }))); }
     catch { throw new AiError('The proposal contains unsafe or conflicting destinations.', 502); }
-    return { key: project.key, name: entry.name.trim(), category: typeof entry.category === 'string' ? entry.category.split('/').map((part) => part.trim()).join('/') : null, paths };
+    return { key: project.key, name: hasTitle ? project.name : entry.name.trim(),
+      ...(hasTitle ? { englishTitle: project.englishTitle || (typeof title === 'string' ? title.trim() : null) } : {}),
+      category: typeof entry.category === 'string' ? entry.category.split('/').map((part) => part.trim()).join('/') : null, paths };
   });
 }
 

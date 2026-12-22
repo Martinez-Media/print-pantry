@@ -1,0 +1,1 @@
+ALTER TABLE "projects" ADD COLUMN "english_title" varchar(256);

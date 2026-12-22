@@ -311,11 +311,12 @@ function MetadataEditor({
   onCancel,
 }: {
   project: Project;
-  onSave: (metadata: Pick<Project, 'description' | 'tags' | 'designer' | 'sourceUrl' | 'license' | 'notes'>) => Promise<void>;
+  onSave: (metadata: Pick<Project, 'description' | 'tags' | 'designer' | 'sourceUrl' | 'license' | 'notes' | 'englishTitle'>) => Promise<void>;
   busy: boolean;
   onCancel: () => void;
 }) {
   const [designer, setDesigner] = useState(project.designer || '');
+  const [englishTitle, setEnglishTitle] = useState(project.englishTitle ?? '');
   const [sourceUrl, setSourceUrl] = useState(project.sourceUrl || '');
   const [license, setLicense] = useState(project.license || '');
   const [notes, setNotes] = useState(project.notes || '');
@@ -328,6 +329,7 @@ function MetadataEditor({
       description,
       tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean),
       designer,
+      englishTitle: englishTitle.trim() || null,
       sourceUrl,
       license,
       notes,
@@ -337,6 +339,7 @@ function MetadataEditor({
   return (
     <form className="metadata-form" onSubmit={submit}>
       <h3>Edit project metadata</h3>
+      <label>English display title<input maxLength={256} placeholder={project.originalName} value={englishTitle} onChange={(event) => setEnglishTitle(event.target.value)} /></label>
       <label>Description<textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
       <label>Tags <span className="quiet">(comma separated)</span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>
       <label>Designer<input value={designer} onChange={(event) => setDesigner(event.target.value)} /></label>
@@ -895,7 +898,7 @@ function ProjectDetail({
     return () => controller.abort();
   }, [projectId]);
 
-  async function saveMetadata(metadata: Pick<Project, 'description' | 'tags' | 'designer' | 'sourceUrl' | 'license' | 'notes'>) {
+  async function saveMetadata(metadata: Pick<Project, 'description' | 'tags' | 'designer' | 'sourceUrl' | 'license' | 'notes' | 'englishTitle'>) {
     setActionBusy(true);
     setActionError('');
     setActionMessage('');
@@ -1002,6 +1005,7 @@ function ProjectDetail({
             <dl>
               <div><dt>Category</dt><dd>{[project.category, project.subcategory].filter(Boolean).join(' / ') || 'Uncategorized'}</dd></div>
               {project.designer && <div><dt>Designer</dt><dd>{project.designer}</dd></div>}
+              {project.originalName !== project.name && <div><dt>Original title</dt><dd>{project.originalName}</dd></div>}
               {project.license && <div><dt>License</dt><dd>{project.license}</dd></div>}
               {sourceUrl && <div><dt>Source</dt><dd><a href={sourceUrl} rel="noreferrer" target="_blank">{sourceUrl}</a></dd></div>}
               {isOperator && project.notes && <div><dt>Notes</dt><dd className="notes-text">{project.notes}</dd></div>}

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { displayNameSql } from './display-language.js';
 import { isProjectId, projectIdPattern, type ConfirmFulfillment, type PendingFulfillment,
   type SubmitFulfillment } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
@@ -14,7 +15,7 @@ async function submissions(client: Connection, user: User, id?: string) {
     `SELECT s.id, s.request_id AS "importId", s.source_url AS "sourceUrl", s.profile_id AS "profileId",
             s.notes, s.title, s.print, s.created_at AS "createdAt", 'print' AS intent,
             json_build_object('id',u.id,'username',u.username,'role',u.role) AS requester,
-            p.id AS "projectId", p.name AS "projectName", pr.id AS "printRequestId"
+            p.id AS "projectId", coalesce(pr.project_name, ${displayNameSql()}) AS "projectName", pr.id AS "printRequestId"
      FROM import_submissions s
      JOIN users u ON u.id=s.requester_id
      LEFT JOIN import_requests r ON r.id=s.request_id

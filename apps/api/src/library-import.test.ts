@@ -295,7 +295,7 @@ describe('saved operator library imports', () => {
   it('routes a proposal to the chosen profile without changing the site default or repeating inference', async () => {
     const generate = vi.fn(async (_profile: unknown, input: { prompt: string }) => {
       const inventory = JSON.parse(input.prompt);
-      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: project.name, category: project.category, paths: project.files.map(({ id, path }) => ({ id, path })) })) });
+      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: project.name, englishTitle: null, category: project.category, paths: project.files.map(({ id, path }) => ({ id, path })) })) });
     });
     const alternateId = randomUUID();
     const ai = await aiService(generate, alternateId);
@@ -316,7 +316,7 @@ describe('saved operator library imports', () => {
   it('persists a proposal without changing the plan, charges once per request ID and applies only explicitly', async () => {
     const generate = vi.fn(async (_profile: unknown, input: { prompt: string }) => {
       const inventory = JSON.parse(input.prompt);
-      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: 'AI desk holder', category: 'Home/Desk', paths: project.files.map(({ id, path }) => ({ id, path })) })) });
+      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: project.name, englishTitle: 'AI desk holder', category: 'Home/Desk', paths: project.files.map(({ id, path }) => ({ id, path })) })) });
     });
     const ai = await aiService(generate);
     const original = await plan();
@@ -327,7 +327,8 @@ describe('saved operator library imports', () => {
     expect((await ai.suggest(original.id, original.revision, requestId, [])).revision).toBe(proposed.revision);
     expect(generate).toHaveBeenCalledTimes(1);
     const applied = await ai.applySuggestion(proposed.id, proposed.revision, requestId);
-    expect(applied.projects[0].name).toBe('AI desk holder');
+    expect(applied.projects[0].name).toBe(original.projects[0].name);
+    expect(applied.projects[0].englishTitle).toBeUndefined();
     expect(applied.aiProposal?.status).toBe('applied');
     expect(await readdir(intake)).toEqual([]);
     expect(await readFile(join(source, 'Home/Holder/README.md'), 'utf8')).toBe('Instructions');
@@ -337,7 +338,7 @@ describe('saved operator library imports', () => {
   it('applies only selected AI destinations and retains current metadata and other files', async () => {
     const ai = await aiService(async (_profile, input) => {
       const inventory = JSON.parse(input.prompt);
-      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: 'AI title', category: 'AI category', paths: project.files.map(({ id, path }) => ({ id, path: path.replace(/([^/]+)$/, 'AI $1') })) })) });
+      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: 'AI title', englishTitle: 'English alias', category: 'AI category', paths: project.files.map(({ id, path }) => ({ id, path: path.replace(/([^/]+)$/, 'docs/$1') })) })) });
     });
     const original = await plan();
     const requestId = randomUUID();
@@ -346,6 +347,7 @@ describe('saved operator library imports', () => {
     const fileId = original.projects[0].files[0].id;
     const applied = await ai.applySuggestion(proposed.id, proposed.revision, requestId, { fileIds: [fileId], metadataKeys: [] });
     expect(applied.projects[0].name).toBe(original.projects[0].name);
+    expect(applied.projects[0].englishTitle).toBeUndefined();
     expect(applied.projects[0].category).toBe(original.projects[0].category);
     expect(applied.projects[0].files.find((file) => file.id === fileId)?.path).toBe(proposed.aiProposal!.projects[0].paths.find((file) => file.id === fileId)?.path);
     expect(applied.projects[0].files.filter((file) => file.id !== fileId)).toEqual(original.projects[0].files.filter((file) => file.id !== fileId));
@@ -355,12 +357,13 @@ describe('saved operator library imports', () => {
   });
 
   it('rejects conflicting mixed destinations atomically but accepts the complete AI rename set', async () => {
-    await writeFile(join(source, 'Home/Holder/Other.stl'), 'second synthetic mesh');
+    await mkdir(join(source, 'Home/Holder/variant'));
+    await writeFile(join(source, 'Home/Holder/variant/Part_02.stl'), 'second synthetic mesh');
     const ai = await aiService(async (_profile, input) => {
       const inventory = JSON.parse(input.prompt);
       return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => {
         const models = project.files.filter((file) => file.path.endsWith('.stl'));
-        return { key: project.key, name: 'AI title', category: project.category, paths: project.files.map(({ id, path }) => ({ id, path: id === models[0].id ? models[1].path : id === models[1].id ? models[0].path : path })) };
+        return { key: project.key, name: project.name, englishTitle: 'AI title', category: project.category, paths: project.files.map(({ id, path }) => ({ id, path: id === models[0].id ? models[1].path : id === models[1].id ? models[0].path : path })) };
       }) });
     });
     const original = await plan();
@@ -375,7 +378,7 @@ describe('saved operator library imports', () => {
       expectedRevision: proposed.revision, requestId, selection: { fileIds, metadataKeys: [original.projects[0].key] },
     } });
     expect(response.statusCode, response.body).toBe(200);
-    expect(response.json<LegacyImportSession>().projects[0].name).toBe('AI title');
+    expect(response.json<LegacyImportSession>().projects[0]).toMatchObject({ name: original.projects[0].name, englishTitle: 'AI title' });
     expect(response.json<LegacyImportSession>().aiProposal?.status).toBe('applied');
     await pool.query('DELETE FROM site_ai_settings');
   });
@@ -516,6 +519,7 @@ describe('saved operator library imports', () => {
     const indexedId = (await pool.query<{ id: string }>('SELECT id FROM projects WHERE relative_path=$1', [indexedPath])).rows[0].id;
     const identity = async (id: string) => (await pool.query('SELECT id,current_version_id FROM assets WHERE project_id=$1 ORDER BY id', [id])).rows;
     const indexedAssets = await identity(indexedId);
+    await pool.query('UPDATE projects SET english_title=$2 WHERE id=$1', [indexedId, 'Previous holder']);
     await mkdir(join(source, newPath, 'parts'), { recursive: true });
     await writeFile(join(source, newPath, 'parts/model.OBJ'), 'mtllib model.mtl');
     await writeFile(join(source, newPath, 'parts/model.mtl'), 'newmtl test');
@@ -533,6 +537,9 @@ describe('saved operator library imports', () => {
         { path: 'parts/README.txt', text: 'Print only alternate.stl; 1 copy' },
       ]));
       expect(session.projects[1].evidence?.printGuidance).toHaveLength(2);
+      const holder = session.projects[0];
+      expect(holder.englishTitle).toBe('Previous holder');
+      session = await command(session, 'edit', { key: holder.key, name: holder.name, category: holder.category, paths: [], englishTitle: 'Reviewed holder' });
       session = await command(session, 'organize');
       await writeFile(join(source, 'Unselected.txt'), 'Unselected change');
       await service.tick();
@@ -555,6 +562,7 @@ describe('saved operator library imports', () => {
       const addedAssets = await identity(added.projectId);
       const detail = await server.inject({ url: `/catalog/projects/${indexedId}`, headers: { cookie: requesterCookie } });
       expect(detail.statusCode, detail.body).toBe(200);
+      expect(detail.json().project).toMatchObject({ originalName: 'Holder', name: 'Reviewed holder' });
       expect(detail.json().project.files.map((file: { name: string }) => file.name).sort()).toEqual(['Thumbs.db', 'body v2.step', 'body v2.stl']);
       const mesh = detail.json().project.files.find((file: { name: string }) => file.name === 'body v2.stl');
       const downloadUrl = `/catalog/assets/${mesh.id}/download?versionId=${mesh.versionId}`;
@@ -581,6 +589,7 @@ describe('saved operator library imports', () => {
       await resumed.tick();
       session = await resumed.get(session.id);
       expect(session.publication?.state).toBe('rolled_back');
+      expect((await pool.query('SELECT english_title FROM projects WHERE id=$1', [indexedId])).rows[0].english_title).toBe('Previous holder');
       expect((await server.inject({ url: `/catalog/projects/${indexedId}`, headers: { cookie } })).statusCode).toBe(404);
       expect((await resumed.reconciliation(session.id)).projects.map(({ status, verified }) => [status, verified])).toEqual([['restored', true], ['restored', true]]);
       await indexer.rescan();

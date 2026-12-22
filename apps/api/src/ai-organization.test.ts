@@ -23,6 +23,37 @@ it('validates a complete proposal without mutating the current plan', () => {
   expect(validateOrganization(JSON.stringify(proposal()), [project], false)[0].name).toBe('Desk holder');
   expect(project.name).toBe('Holder');
 });
+it('keeps an English suggestion separate from the canonical title and validates it before review', () => {
+  const original = { ...project, name: 'Halter M3' };
+  const value = { ...proposal().projects[0], englishTitle: 'Holder M3' };
+  expect(validateOrganization(JSON.stringify({ projects: [value] }), [original], true)[0]).toMatchObject({
+    name: 'Halter M3', englishTitle: 'Holder M3', paths: value.paths,
+  });
+  const translated = { ...value, paths: value.paths.map((path) => ({ ...path, path: path.path.replace('one', 'uno') })) };
+  expect(() => validateOrganization(JSON.stringify({ projects: [translated] }), [original], false)).toThrow('rewrote a filename');
+  for (const englishTitle of [42, 'unclean\nname', 'x'.repeat(257)]) {
+    expect(() => validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle }] }), [original], true)).toThrow('English title');
+  }
+  const signed = { ...original, name: 'Halter M3 +2.5 mm' };
+  for (const englishTitle of ['Holder M3 -2.5 mm', 'Holder M5 +2.5 mm', 'Holder M3 2.5 mm']) {
+    expect(() => validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle }] }), [signed], true)).toThrow('identifiers');
+  }
+  expect(validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle: 'Bracket M3 +2.5 mm' }] }),
+    [{ ...signed, englishTitle: 'Reviewed holder M3 +2.5 mm' }], true)[0].englishTitle).toBe('Reviewed holder M3 +2.5 mm');
+  for (const [source, alias] of [['±2 mm', '2 mm'], ['±.5 mm', '+.5 mm'], ['+45°', '+45'], ['X +2 mm Y -3 mm', 'X -3 mm Y +2 mm']]) {
+    expect(() => validateOrganization(JSON.stringify({ projects: [{ ...value, englishTitle: alias }] }), [{ ...original, name: source }], true)).toThrow('identifiers');
+  }
+});
+it('allows removal of repeated copy noise but not signed or decimal filename data', () => {
+  const check = (before: string, after: string) => validateOrganization(JSON.stringify({ projects: [{
+    ...proposal().projects[0], englishTitle: null, paths: [{ id: 'first', path: `${after}.stl` }],
+  }] }), [{ ...project, files: [{ ...project.files[0], path: `${before}.stl` }] }], false);
+  expect(() => check('Offset -5mm (1) (1) final-FINAL', 'Offset -5mm')).not.toThrow();
+  for (const [before, after] of [['Offset -5mm (1) (1)', 'Offset 5mm'], ['Offset 0.4mm final-FINAL', 'Offset 04mm'],
+    ['offset+2.5mm', 'offset-2.5mm'], ['Offset -.5mm (1) (1) final-FINAL', 'Offset +.5mm'], ['Offset .5mm', 'Offset 5mm'], ['Offset (1)', 'Offset']]) {
+    expect(() => check(before, after)).toThrow('rewrote a filename');
+  }
+});
 it('instructs the model to leave backups untouched without ignoring ordinary archives or variants', () => {
   expect(organizationInstructions).toContain('Ignore clearly identified backup files');
   expect(organizationInstructions).toContain("Return each backup's file ID and current destination path exactly unchanged");

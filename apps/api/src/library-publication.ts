@@ -13,6 +13,7 @@ import { hashStoredFile, IntakeError, pathKey, projectSlug, safeDirectory, store
 type Connection = Pick<PoolClient, 'query'>;
 type CatalogProject = {
   id: string; relative_path: string; storage_kind: 'legacy' | 'managed'; name: string;
+  english_title: string | null;
   category_id: string | null; designer: string | null; source_url: string | null; missing_at: Date | null;
 };
 type CatalogAsset = {
@@ -24,7 +25,7 @@ type RegisteredFile = { id: string; versionId: string; originalPath: string; pat
 export type PublicationItem = {
   projectId: string;
   managedPath: string;
-  before: Pick<CatalogProject, 'name' | 'category_id' | 'designer' | 'source_url'> | null;
+  before: (Pick<CatalogProject, 'name' | 'category_id' | 'designer' | 'source_url'> & { english_title?: string | null }) | null;
   files: RegisteredFile[];
   publishedMetadata?: PublicationItem['before'];
   status: 'pending' | 'published' | 'restored';
@@ -109,7 +110,7 @@ export async function refreshReservation(client: Connection, roots: Roots, sessi
 }
 
 function metadata(project: CatalogProject): NonNullable<PublicationItem['before']> {
-  return { name: project.name, category_id: project.category_id, designer: project.designer, source_url: project.source_url };
+  return { name: project.name, english_title: project.english_title, category_id: project.category_id, designer: project.designer, source_url: project.source_url };
 }
 
 async function assertCatalog(client: Connection, project: LegacyImportProject, item: PublicationItem, managed: boolean, lock = false) {
@@ -119,9 +120,10 @@ async function assertCatalog(client: Connection, project: LegacyImportProject, i
     [item.projectId, managed ? 'managed' : 'legacy', root]);
   const current = rows[0];
   if (!managed && !item.before && item.status === 'pending' && !rows.length) return;
+  const expected = managed ? item.publishedMetadata : item.before ?? item.publishedMetadata;
   if (rows.length !== 1 || current.id !== item.projectId || current.relative_path !== root || current.missing_at !== null ||
     current.storage_kind !== (managed ? 'managed' : 'legacy') ||
-    !isDeepStrictEqual(metadata(current), managed ? item.publishedMetadata : item.before ?? item.publishedMetadata)) {
+    !expected || !isDeepStrictEqual(metadata(current), { english_title: null, ...expected })) {
     throw new IntakeError(`Catalog location or metadata changed for ${project.name}; review before continuing.`, 409);
   }
 
@@ -302,15 +304,16 @@ export async function switchCatalog(client: PoolClient, project: LegacyImportPro
   const uniqueAuthor = [...new Set(project.evidence?.author.map((entry) => entry.name))];
   const details = publish ? {
     name: project.name, category_id: await categoryId(client, project.category),
+    english_title: project.englishTitle === undefined ? item.before?.english_title ?? null : project.englishTitle,
     designer: item.before?.designer ?? (uniqueAuthor.length === 1 ? uniqueAuthor[0] : null),
     source_url: item.before?.source_url ?? (uniqueSource.length === 1 ? uniqueSource[0] : null),
   } : item.before ?? item.publishedMetadata!;
   if (publish && !item.before) {
-    await client.query(`INSERT INTO projects (id,storage_kind,relative_path,name,category_id,designer,source_url) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [item.projectId, kind, root, details.name, details.category_id, details.designer, details.source_url]);
+    await client.query(`INSERT INTO projects (id,storage_kind,relative_path,name,category_id,designer,source_url,english_title) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [item.projectId, kind, root, details.name, details.category_id, details.designer, details.source_url, details.english_title ?? null]);
   } else {
-    await client.query(`UPDATE projects SET storage_kind=$2,relative_path=$3,name=$4,category_id=$5,designer=$6,source_url=$7,updated_at=now() WHERE id=$1`,
-      [item.projectId, kind, root, details.name, details.category_id, details.designer, details.source_url]);
+    await client.query(`UPDATE projects SET storage_kind=$2,relative_path=$3,name=$4,category_id=$5,designer=$6,source_url=$7,english_title=$8,updated_at=now() WHERE id=$1`,
+      [item.projectId, kind, root, details.name, details.category_id, details.designer, details.source_url, details.english_title ?? null]);
   }
   for (const [index, file] of item.files.entries()) {
     const stat = stats[index];
