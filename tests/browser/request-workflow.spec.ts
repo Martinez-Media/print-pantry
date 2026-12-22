@@ -1,29 +1,11 @@
 import { lstat, readFile, realpath, rename } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative } from 'node:path';
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { join, relative } from 'node:path';
+import { expect, type Browser, type Page } from '@playwright/test';
 import { meshMediaType } from '@print-pantry/contracts';
+import { baseURL, chooseFiles as openProject, signIn, syntheticStorage, test } from './household';
 
-const baseURL = process.env.PANTRY_E2E_BASE_URL;
-const browserPath = process.env.PANTRY_E2E_BROWSER_PATH;
-const password = process.env.PANTRY_E2E_PASSWORD;
-const libraryRoot = process.env.PANTRY_E2E_SYNTHETIC_LIBRARY_ROOT;
-if (!baseURL || !password || !libraryRoot || process.env.PANTRY_E2E_SYNTHETIC !== '1' ||
-  new URL(baseURL).hostname !== '127.0.0.1') {
-  throw new Error('Browser tests require a localhost synthetic app, generated library and test-only accounts');
-}
-
-test.use({ baseURL, browserName: 'chromium', launchOptions: { executablePath: browserPath } });
 test.describe.configure({ mode: 'serial' });
 test.setTimeout(90_000);
-
-async function signIn(page: Page, username: string) {
-  await page.goto('/');
-  await page.getByLabel('Username').fill(username);
-  await page.getByLabel('Password').fill(password!);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Browse projects' })).toBeVisible();
-}
 
 async function submit(page: Page, fileName: string, note: string) {
   await page.getByRole('checkbox', { name: new RegExp(fileName, 'i') }).check();
@@ -39,15 +21,6 @@ async function submit(page: Page, fileName: string, note: string) {
   const body = await result.json() as { request: { id: string } };
   await expect(page.getByText(`Request ${body.request.id} submitted`, { exact: false })).toBeVisible();
   return body.request.id;
-}
-
-async function openProject(page: Page) {
-  await page.getByRole('link', { name: 'Library', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Search projects' }).fill('Desk Tray');
-  await page.getByRole('button', { name: 'Search', exact: true }).click();
-  await page.getByRole('button', { name: 'Open Desk Tray' }).click();
-  await expect(page.getByRole('heading', { name: 'Request this print' })).toBeVisible();
-  await page.getByLabel('Print option', { exact: true }).selectOption({ label: 'Choose exact files' });
 }
 
 async function createRequesterContext(browser: Browser, mobile: boolean) {
@@ -205,12 +178,7 @@ for (const mobile of [false, true]) {
 }
 
 test('missing managed bytes fail exact download without substituting a file', async ({ browser }, testInfo) => {
-  const resolvedRoot = await realpath(libraryRoot!);
-  const fixture = dirname(resolvedRoot);
-  if (basename(resolvedRoot) !== 'managed' || !basename(fixture).startsWith('print-pantry-e2e-') ||
-    dirname(fixture) !== await realpath(tmpdir())) {
-    throw new Error('Refusing to modify a library outside a dedicated synthetic fixture directory');
-  }
+  const { managed: resolvedRoot, fixture } = await syntheticStorage();
   const expected = [
     'solid tray two', 'facet normal 0 0 1', 'outer loop',
     'vertex 0 0 0', 'vertex 10 0 0', 'vertex 0 10 0',

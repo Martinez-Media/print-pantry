@@ -356,12 +356,18 @@ node scripts/browser-fixture.mjs
 
 The account needs permission to create databases. Do not point it at a live
 server. The runner creates a fresh random database, temporary stores and
-synthetic credentials, then indexes, copies and activates two projects with
-three distinct STLs. Desktop and mobile Chromium journeys exercise search,
-clipboard, downloads, requests, approvals, queue ordering, cancellation,
-decline, printing, completion and history. The recovery case removes only the
-selected generated file, expects HTTP 410, restores it, and verifies the exact
-downloaded bytes. The runner removes its fixtures on normal exit. Use
+synthetic operator, trusted requester and request-only accounts. It verifies
+startup recovery of an abandoned scan, then indexes, copies and activates
+15 generated projects spanning two catalog pages. Desktop and mobile Chromium
+journeys exercise search, previews, downloads, queue ordering and print history.
+Separate browser sessions race metadata and printer edits, replace print
+attempts, change recommended sets and palette choices, and join an import
+with over 100 submissions. A lost response is simulated **after** the API
+commits. Recovery checks temporarily move a generated STL and replace the
+fixture's intake directory, then restore them, publish and compare downloaded
+bytes before confirming the linked print. Run with one worker and a fresh
+fixture per suite; the tests change shared fixture state and never dispatch
+to a printer. The runner removes its fixtures on normal exit. Use
 `PANTRY_E2E_API_PORT` / `PANTRY_E2E_WEB_PORT` for alternate ports.
 
 For a host browser with a containerized app, mount an empty host temporary
@@ -373,7 +379,9 @@ paths for that same directory. Publish the web port to host loopback only, set
 `browser.json` password for `PANTRY_E2E_PASSWORD`, `PANTRY_E2E_SYNTHETIC=1`,
 `PANTRY_E2E_BASE_URL=http://127.0.0.1:<published-port>` and your installed
 `PANTRY_E2E_BROWSER_PATH` to run `npm run test:browser` on the host. Stop
-`--serve` with SIGINT or SIGTERM. No existing library or `.env` is required.
+`--serve` with SIGINT or SIGTERM. Start a new `--serve` process and use its
+new credentials and paths for each clean run. No existing library or `.env`
+is required.
 
 ## Development container
 
