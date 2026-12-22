@@ -248,6 +248,104 @@ unavailable, or partial mount must not mark an existing catalog as missing.
 
 ## Routine operations and upgrades
 
+### Existing runtime-only NAS stack (image updates)
+
+Use this path for an **existing** internal-PostgreSQL deployment with protected
+`compose.json` and `ingress.json` in the same directory, a unique Compose project,
+one healthy `db`, `api` and `web`, and revision-labelled app images. This is not
+initial provisioning or a replacement for the build-enabled `compose.prod.yml`.
+Keep the original UID, bind mounts, runtime secrets, private networks, ingress
+and mounted nginx configuration there. Review changes to these requirements
+separately: a mounted nginx file, for example, overrides the image's copy.
+
+On the **build host**, use Bash, Git, Podman with linux/amd64 build support,
+tar, gzip and `sha256sum` or `shasum`. From the repository root after tests:
+
+```sh
+export HOST_NPM_CONFIG_FILE=/absolute/path/to/approved/npmrc
+# Also export HOST_NPM_CA_FILE and HOST_NPM_PROXY_ENV_FILE if required.
+next=$(git rev-parse HEAD)
+scripts/release.sh
+bundle=".pantry-data/releases/$next"
+```
+
+The default refuses a dirty checkout. `scripts/release.sh "$next"` explicitly
+builds just that commit even with unrelated edits. Both use `git archive`,
+the two production Dockerfile targets and build-time secrets only. Each full
+commit gets an immutable-by-convention release directory containing
+`images.tar.gz` (Docker archive of API and web only), `images.json` and
+`SHA256SUMS`. Keep the protected bundle for retries; do not rebuild over it.
+Use only trusted local build output: checksums detect corruption, not provenance.
+Do not send npm files, source, or credentials to the NAS.
+
+Use an existing pinned SSH alias, noninteractive access, a POSIX login shell,
+`sha256sum`, and Docker with Compose v2.29 on the NAS. Verify the intended
+mounted storage and available space for the transfer, images and previous
+images first. Substitute the actual values below (simple paths without spaces).
+
+```sh
+export PP_SSH=pantry-host PP_PROJECT=pantry PP_DIR=/absolute/path/to/stack
+export PP_DOCKER=/absolute/path/to/docker   # omit if docker is on PATH
+before=$(git rev-parse 'previous-release^{commit}')  # replace with recorded deployed ref
+export PP_CURRENT="$before"
+scripts/deploy.sh dry-run "$bundle"  # offline; no SSH
+scripts/deploy.sh verify             # read-only check of the existing stack
+```
+
+The offline check compares the two commits' Drizzle tree, schema and migrator.
+**Schema changes require a separate reviewed migration and recovery plan**;
+there is no skip flag. Never supply a fictitious current ref. For a migration,
+quiesce writers, verify a coordinated recovery point, validate the target and
+rehearse on a restored copy. Follow the migration procedure below with your
+runtime Compose files and reviewed image override, not a NAS build. Retire
+the previous rollback record when changing the schema. Image rollback cannot
+undo database or filesystem changes.
+
+During a maintenance window, quiesce imports, edits and share writers, take and
+verify the coordinated backup described below, and record its ID. The gate is
+an operator attestation, not a backup or restore check. Keep access restricted
+until validation completes. Confirm the alias and project independently:
+
+```sh
+backup=verified-backup-identifier  # replace with this recovery point's actual ID
+PP_CONFIRM=pantry-host:pantry PP_VERIFIED_BACKUP="$backup" \
+  scripts/deploy.sh update "$bundle"
+scripts/deploy.sh verify "$bundle"
+```
+
+The updater checks the project directory, health, running image IDs and OCI
+revision labels (including the initial short-tag deployment), verifies the
+transfer checksum, loads the images and validates their platform and revision.
+It records one pre-update pair in `release.previous`, installs the image-only
+`release.json` last in the Compose file order, and recreates only API and web
+with no pulls, builds or dependency updates. It waits up to 180 seconds for
+Compose health and checks that the database container stayed put. Allow brief
+downtime. Never prune the previous images. For later manual operations include
+`-p "$PP_PROJECT" -f compose.json -f ingress.json -f release.json` from the
+stack directory; omitting the last file can revert the running version.
+
+Verify `/api/ready` via private ingress, sign in, check `/api/storage-health`
+and preview/download a known model. Record `next` as the deployed revision for
+the next update. If startup fails **after** the override changed or smoke tests
+fail, keep writers quiesced. After confirming data compatibility and the same
+backup, run:
+
+```sh
+PP_CONFIRM=pantry-host:pantry PP_VERIFIED_BACKUP="$backup" \
+  PP_CURRENT="$next" PP_PREVIOUS="$before" scripts/deploy.sh rollback
+PP_CURRENT="$before" scripts/deploy.sh verify
+```
+
+Rollback checks both revisions, the active override, database identity and
+saved image IDs; stopped or partially replaced app containers are supported.
+It never restores data. If a gate fails, inspect the stack and backup record;
+do not force the switch. An interrupted session may leave `.release-lock`:
+only clear it after confirming no deployment is active and inspecting state.
+If failure preceded activation, verify the original deployment instead.
+Run `bash scripts/deploy.test.sh` locally for the fake-engine, fake-SSH rehearsal.
+
+### Build-enabled Compose upgrades
+
 Keep the production Compose revision, environment file, password-file secret,
 library mount configuration, and database volume together as one deployment
 record. Before an upgrade, record the currently running image/revision and
@@ -294,6 +392,21 @@ Quiesce application and import/SMB writes while capturing a coordinated
 database dump and snapshots/copies of every filesystem store. A PostgreSQL dump is internally
 consistent, but it does not freeze a separately mounted library. Record both
 capture times and reject a pair if file content changed between captures.
+Preserve fractional file modification times: default tar formats can truncate
+them to whole seconds, invalidating restored file identity checks. For each
+store, use a filesystem snapshot preserving timestamps or a PAX-capable tar
+(for example GNU tar on the backup host), with an unused archive path and a
+new isolated restore directory on a filesystem with matching precision:
+
+```sh
+test ! -e "$archive" && test ! -L "$archive" &&
+  tar --format=pax -czf "$archive" -C "$quiesced_store" . &&
+  mkdir "$restore_copy" &&
+  tar -xzpf "$archive" -C "$restore_copy"
+```
+
+Compare exact mtimes as well as paths, sizes and digests before accepting the
+restore. Do not use `--touch` or rely on a seconds-only timestamp display.
 Retain backups and their restore evidence according to an owner-approved
 retention policy on storage independent of the live database/library; keep
 at least one previously verified recovery point across upgrades. The
