@@ -271,7 +271,10 @@ bundle=".pantry-data/releases/$next"
 
 The default refuses a dirty checkout. `scripts/release.sh "$next"` explicitly
 builds just that commit even with unrelated edits. Both use `git archive`,
-the two production Dockerfile targets and build-time secrets only. Each full
+the two production Dockerfile targets and build-time secrets only. Before
+export, the builder runs nginx's configuration check and loads the API as an
+unprivileged alternate UID without networking. Cross-platform builders must
+support running linux/amd64 images, not just exporting them. Each full
 commit gets an immutable-by-convention release directory containing
 `images.tar.gz` (Docker archive of API and web only), `images.json` and
 `SHA256SUMS`. Keep the protected bundle for retries; do not rebuild over it.

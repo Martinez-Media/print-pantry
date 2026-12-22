@@ -24,8 +24,10 @@ out=${PP_RELEASE_ROOT:-.pantry-data/releases}/$revision
 mkdir -p "$(dirname "$out")"
 mkdir "$out.build"
 trap 'rm -rf -- "$out.build"' EXIT
-mkdir "$out.build/context"
-git archive --format=tar "$revision" | tar -xf - -C "$out.build/context"
+mkdir "$out.build/context" "$out.build/bundle"
+# The enclosing directory stays private. Files copied into images must also
+# be readable by nginx and by a deployment's non-default service UID.
+git archive --format=tar "$revision" | (umask 022; tar -xf - -C "$out.build/context")
 release_tags "$revision"
 echo "Building Print Pantry $revision (committed files only)"
 (
@@ -37,9 +39,16 @@ echo "Building Print Pantry $revision (committed files only)"
   done
 )
 rm -rf -- "$out.build/context"
-podman save -m --format docker-archive "$api" "$web" | gzip > "$out.build/images.tar.gz"
-release_images "$api" "$web" > "$out.build/images.json"
-(cd "$out.build" && checksums > SHA256SUMS)
-mv "$out.build" "$out"
-trap - EXIT
+podman run --rm --pull=never --platform linux/amd64 --network none --read-only --tmpfs /tmp \
+  --entrypoint nginx "$web" -t
+podman run --rm --pull=never --platform linux/amd64 --network none --read-only --user 65534:65534 \
+  --entrypoint sh "$api" -ec 'test -r deploy/entrypoint.sh
+    test -r packages/db/drizzle/meta/_journal.json
+    node --input-type=module -e "import \"./apps/api/dist/server.js\";"'
+# Remote Podman may stage temporary build inputs beside the context. Only
+# publish the three explicitly constructed artifacts, never the staging tree.
+podman save -m --format docker-archive "$api" "$web" | gzip > "$out.build/bundle/images.tar.gz"
+release_images "$api" "$web" > "$out.build/bundle/images.json"
+(cd "$out.build/bundle" && checksums > SHA256SUMS)
+mv "$out.build/bundle" "$out"
 echo "Release: $out"
