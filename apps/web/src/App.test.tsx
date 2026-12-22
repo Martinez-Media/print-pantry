@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App.js';
+import { GalleryPreview, ProjectPreview } from './ProjectPreview.js';
 
 const project = {
   id: 'desk-organizer',
@@ -340,20 +341,73 @@ it('supports direct project links and browser history navigation', async () => {
   expect(await screen.findByRole('heading', { name: 'Desk Organizer' })).toBeTruthy();
 });
 
-it('loads mesh geometry only on demand and exposes interactive viewer controls', async () => {
-  const { calls } = await signIn();
+function mockWorker() {
+  const workers: {
+    postMessage: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn>;
+    onmessage: (event: { data: unknown }) => void;
+  }[] = [];
+  vi.stubGlobal('Worker', class {
+    postMessage = vi.fn();
+    terminate = vi.fn();
+    onmessage = vi.fn();
+    constructor() { workers.push(this); }
+  });
+  return workers;
+}
+
+it('only loads a nearby gallery image and preserves its opaque URL', () => {
+  let intersect!: (entries: { isIntersecting: boolean }[]) => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof intersect) { intersect = callback; }
+    observe = vi.fn();
+    disconnect = disconnect;
+  });
+  const { container } = render(<GalleryPreview index={9} url="/api/previews/opaque?version=a%2Fb" />);
+  expect(container.querySelector('img')).toBeNull();
+  act(() => intersect([{ isIntersecting: true }]));
+  expect(container.querySelector('img')?.getAttribute('src')).toBe('/api/previews/opaque?version=a%2Fb');
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it('opens the detail model on demand, cancels stale work, and keeps the selected poster when WebGL is unavailable', async () => {
+  const workers = mockWorker();
+  const project = { ...detail, originalName: detail.name, englishTitle: null, previewUrl: '/project',
+    files: detail.files.slice(0, 2).map(file => ({ ...file, fileType: 'mesh' as const, previewUrl: `/${file.id}`,
+      geometryUrl: `/opaque/${file.id}?token=a%2Fb` })) };
+  render(<ProjectPreview project={project} sourceAccess />);
+  expect(screen.getByRole('img').getAttribute('src')).toBe('/project');
+  expect(workers).toHaveLength(0);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => null);
+  fireEvent.click(screen.getByRole('button', { name: 'View in 3D' }));
+  expect(workers[0].postMessage).toHaveBeenCalledWith('/opaque/asset-10?token=a%2Fb');
+  fireEvent.change(screen.getByRole('combobox', { name: '3D model' }), { target: { value: 'asset-2' } });
+  expect(workers[0].terminate).toHaveBeenCalledOnce();
+  expect(workers[1].postMessage).toHaveBeenCalledWith('/opaque/asset-2?token=a%2Fb');
+  act(() => workers[1].onmessage({ data: { positions: new Float32Array(9), sampled: false, dimensions: [1, 1, 0] } }));
+  await screen.findByText(/3D graphics are unavailable/);
+  expect(screen.getByRole('img').getAttribute('src')).toBe('/asset-2');
+  expect(screen.queryByRole('button', { name: 'Reset view' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry preview' }));
+  expect(workers[2].postMessage).toHaveBeenCalledWith('/opaque/asset-2?token=a%2Fb');
+  fireEvent.click(screen.getByRole('button', { name: 'Show image' }));
+  expect(workers[2].terminate).toHaveBeenCalledOnce();
+});
+
+it('keeps file-level exploration available and warns before showing a sampled preview', async () => {
+  const workers = mockWorker();
+  await signIn();
   fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
   await screen.findByRole('heading', { name: 'Desk Organizer' });
-  expect(calls.filter(({ path }) => path.endsWith('/geometry'))).toHaveLength(0);
-
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => null);
+  expect(workers).toHaveLength(0);
+  expect(screen.getByRole('button', { name: 'View in 3D' })).toBeTruthy();
   const exploreButton = await screen.findByRole('button', { name: 'Explore 3D preview for part-2.stl' });
   fireEvent.click(exploreButton);
-  const canvas = await screen.findByRole('img', { name: /Interactive 3D preview of part-2\.stl/ });
-  expect(calls.filter(({ path }) => path.startsWith('/api/catalog/assets/asset-2/geometry'))).toHaveLength(1);
-  expect(screen.getByText(/Drag to rotate. Scroll or pinch to zoom/)).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Reset view' })).toBeTruthy();
-  expect(canvas.getAttribute('width')).toBe('720');
+  expect(workers[0].postMessage).toHaveBeenCalledWith('/api/catalog/assets/asset-2/geometry');
+  act(() => workers[0].onmessage({ data: { positions: new Float32Array(9), sampled: true, dimensions: null } }));
+  expect(await screen.findByRole('button', { name: 'View sample' })).toBeTruthy();
+  expect(screen.queryByText(/model units/)).toBeNull();
+  expect(screen.queryByRole('img', { name: /Interactive 3D preview/ })).toBeNull();
 });
 
 it('copies project and file paths when clipboard access succeeds', async () => {
@@ -463,6 +517,8 @@ it('shows requester history and permits cancellation before printing', async () 
     expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
     expect(screen.queryByText('Parts/part-2.stl')).toBeNull();
     expect(screen.queryByRole('button', { name: /Copy project path/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /3D/ })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: '3D model' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
     await screen.findByText(/Request request-1 submitted/);
     expect(JSON.parse(String(calls.find(c => c.path === '/api/requests' && c.init?.method === 'POST')?.init?.body))).toEqual({

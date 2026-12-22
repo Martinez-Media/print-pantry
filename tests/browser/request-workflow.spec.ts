@@ -2,6 +2,7 @@ import { lstat, readFile, realpath, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { meshMediaType } from '@print-pantry/contracts';
 
 const baseURL = process.env.PANTRY_E2E_BASE_URL;
 const browserPath = process.env.PANTRY_E2E_BROWSER_PATH;
@@ -59,6 +60,39 @@ async function createRequesterContext(browser: Browser, mobile: boolean) {
     acceptDownloads: true,
   });
 }
+
+test('frames the poster and keeps it usable when WebGL is unavailable', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: Parameters<typeof original>) {
+      return args[0] === 'webgl2' ? null : original.apply(this, args);
+    } as typeof original;
+  });
+  const geometry: string[] = [];
+  page.on('request', request => {
+    if (request.headers().accept === meshMediaType) geometry.push(request.url());
+  });
+  await signIn(page, 'syntheticrequester');
+  await openProject(page);
+  const preview = page.getByRole('region', { name: 'Project preview' });
+  const poster = preview.getByRole('img');
+  for (const width of [1060, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect.poll(() => poster.evaluate((image: HTMLImageElement) => {
+      const frame = image.parentElement!;
+      return image.naturalWidth > 0 && image.clientWidth <= frame.clientWidth &&
+        image.clientHeight <= frame.clientHeight && getComputedStyle(image).objectFit === 'contain';
+    })).toBe(true);
+  }
+  expect(geometry).toHaveLength(0);
+  await preview.getByRole('button', { name: 'View in 3D' }).click();
+  await expect(preview.getByRole('alert')).toContainText('WebGL', { timeout: 15_000 });
+  expect(geometry).toHaveLength(1);
+  await expect(poster).toBeVisible();
+  await expect(preview.locator('canvas')).toHaveCount(0);
+  await preview.getByRole('button', { name: 'Show image' }).click();
+  await expect(preview.getByRole('alert')).toHaveCount(0);
+});
 
 for (const mobile of [false, true]) {
   test(`${mobile ? 'mobile' : 'desktop'} household browser journey`, async ({ browser }, testInfo) => {

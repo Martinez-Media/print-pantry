@@ -1,5 +1,8 @@
 export { comparePaths, isArchiveOrBackup, isExplicitBackup, isOsMetadata, linkedLayout, matchParts, orderedFiles } from './file-paths.js';
 
+// Nine little-endian float64 coordinates per triangle; X-Mesh-Sampled is 0 or 1.
+export const meshMediaType = 'application/vnd.print-pantry.mesh';
+
 export type AiProviderKind = 'openai' | 'copilot';
 export type AiModel = { id: string; name: string; vision: boolean | null };
 export type AiProviderProfile = {

@@ -7,8 +7,8 @@ import { eq, inArray, like } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDatabase, createPool, runMigrations, schema } from '@print-pantry/db';
 import sharp from 'sharp';
-import { classifyLibraryExtension, createLibraryIndexer, inspectThreeMfKind, Invalid3mfError, read3mfGeometryFromHandle, read3mfThumbnail, read3mfThumbnailFromHandle,
-  readThreeMfThumbnail, ScanInProgressError } from './index.js';
+import { classifyLibraryExtension, createLibraryIndexer, inspectThreeMfKind, Invalid3mfError, read3mfGeometryFromHandle,
+  read3mfRenderGeometryFromHandle, read3mfThumbnail, read3mfThumbnailFromHandle, readThreeMfThumbnail, ScanInProgressError } from './index.js';
 import { inspectThreeMf } from './preview.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -203,6 +203,31 @@ describe('read-only catalog reconciliation', () => {
     }
   });
 
+  it('keeps complete 3MF builds through each preview budget and rejects oversized static renders', async () => {
+    const file = join(root, 'placements.3mf');
+    const face = '<triangle v1="0" v2="1" v3="2"/>';
+    for (const copies of [250, 350, 351]) {
+      const model = `<model><resources><object id="1"><mesh><vertices>
+        <vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/>
+        </vertices><triangles>${face.repeat(1000)}</triangles></mesh></object></resources>
+        <build>${'<item objectid="1"/>'.repeat(copies - 1)}
+        <item objectid="1" transform="1 0 0 0 1 0 0 0 1 7 0 0"/></build></model>`;
+      await writeFile(file, zipFixture({ '3D/3dmodel.model': Buffer.from(model) }));
+      const handle = await open(file);
+      try {
+        if (copies === 351) {
+          await expect(read3mfRenderGeometryFromHandle(handle)).rejects.toThrow('too many triangles');
+        } else {
+          const read = copies === 250 ? read3mfGeometryFromHandle : read3mfRenderGeometryFromHandle;
+          const { triangles, sampled } = await read(handle);
+          expect(sampled).toBe(false);
+          expect(triangles).toHaveLength(1000 * copies);
+          expect(triangles.at(-1)).toEqual([[7, 0, 0], [8, 0, 0], [7, 1, 0]]);
+        }
+      } finally { await handle.close(); }
+    }
+  });
+
   it('caps aggregate 3MF part bytes and mesh records independently', async () => {
     const file = join(root, 'aggregate.3mf');
     const part = Buffer.alloc(16 * 1024 * 1024 + 1, ' ');
@@ -325,9 +350,9 @@ describe('read-only catalog reconciliation', () => {
     }
   });
 
-  it('extracts transformed mesh geometry from a 3MF build', async () => {
+  it('extracts transformed mesh geometry in the native units of a 3MF build', async () => {
     const model = `<?xml version="1.0" encoding="UTF-8"?>
-      <model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+      <model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="inch">
         <resources>
           <object id="1" type="model"><mesh>
             <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>

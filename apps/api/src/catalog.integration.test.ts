@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
 import { createLibraryIndexer, read3mfGeometryFromHandle, read3mfThumbnailFromHandle } from '@print-pantry/indexer';
 import sharp from 'sharp';
@@ -352,12 +353,35 @@ describe('authenticated catalog and local files', () => {
       method: 'GET', url: `/catalog/assets/${assetId}/preview`, headers: { cookie: requesterCookie },
     });
     expect(preview.statusCode).toBe(200);
-    expect(preview.headers['content-type']).toContain('image/svg+xml');
+    expect(preview.headers['content-type']).toBe('image/webp');
+    expect(await sharp(preview.rawPayload).metadata()).toMatchObject({ width: 960, height: 960 });
     const geometry = await server.inject({
       method: 'GET', url: `/catalog/assets/${assetId}/geometry`, headers: { cookie: requesterCookie },
     });
     expect(geometry.statusCode).toBe(200);
     expect(geometry.json().triangles).toHaveLength(1);
+    const compressed = await server.inject({
+      url: `/catalog/assets/${assetId}/geometry`, headers: { cookie: operatorCookie, 'accept-encoding': 'gzip, br' },
+    });
+    expect(compressed.headers['content-encoding']).toBe('gzip');
+    expect(JSON.parse(gunzipSync(compressed.rawPayload).toString())).toEqual(geometry.json());
+    const identity = await server.inject({
+      url: `/catalog/assets/${assetId}/geometry`, headers: { cookie: operatorCookie, 'accept-encoding': 'gzip;q=0' },
+    });
+    expect(identity.headers['content-encoding']).toBeUndefined();
+    expect(identity.json()).toEqual(geometry.json());
+    const accept = 'application/vnd.print-pantry.mesh';
+    const packed = await server.inject({
+      url: `/catalog/assets/${assetId}/geometry`, headers: { cookie: operatorCookie, accept, 'accept-encoding': 'gzip' },
+    });
+    expect(packed.headers['content-type']).toBe(accept);
+    expect(packed.headers['x-mesh-sampled']).toBe('0');
+    const payload = gunzipSync(packed.rawPayload);
+    expect(payload.length).toBe(9 * 8);
+    expect(Array.from({ length: 9 }, (_, i) => payload.readDoubleLE(i * 8))).toEqual(geometry.json().triangles.flat(2));
+    expect((await server.inject({
+      url: `/catalog/assets/${assetId}/geometry`, headers: { cookie: restrictedCookie, accept, 'accept-encoding': 'gzip' },
+    })).statusCode).toBe(403);
     expect((await server.inject({
       method: 'GET', url: `/catalog/assets/${assetId}/geometry`,
     })).statusCode).toBe(401);
@@ -378,6 +402,10 @@ describe('authenticated catalog and local files', () => {
     try {
       await writeFile(file, replacement);
       await utimes(file, before.atimeMs / 1000, before.mtimeMs / 1000);
+      const refreshed = await server.inject({
+        url: `/catalog/assets/${assetId}/geometry`, headers: { cookie: operatorCookie },
+      });
+      expect(refreshed.json().triangles[0][1][0]).toBe(9);
       for (const query of ['', `?versionId=${versionId}`]) {
         const download = await server.inject({
           method: 'GET', url: `/catalog/assets/${assetId}/download${query}`,
@@ -451,15 +479,44 @@ describe('authenticated catalog and local files', () => {
       method: 'GET', url: `/catalog/projects/${projectId}/preview`, headers: { cookie: requesterCookie },
     });
     expect(preview.statusCode).toBe(200);
-    expect(preview.headers['content-type']).toContain('image/svg+xml');
+    expect(preview.headers['content-type']).toBe('image/webp');
     await writeFile(cover, valid);
     expect((await scanLibrary()).status).toBe('succeeded');
+  });
+
+  it('renders a 3MF without an embedded image and shares the result only within the same access level', async () => {
+    const id = (await pool.query("SELECT id FROM assets WHERE project_id=$1 AND name='slicer.3mf'", [projectId])).rows[0].id;
+    const thumbnail = vi.fn(async () => null);
+    const fallback = buildServer(pool, {
+      pool, root, indexer, managedRoot: root, secureCookie: false, read3mfThumbnail: thumbnail,
+    });
+    const url = `/catalog/assets/${id}/preview`;
+    const read = (cookie: string) => fallback.inject({ url, headers: { cookie } });
+    try {
+      const images = await Promise.all([read(operatorCookie), read(requesterCookie)]);
+      expect(thumbnail).toHaveBeenCalledTimes(1);
+      for (const image of images) {
+        expect(image.headers['content-type']).toBe('image/webp');
+        expect(image.headers['cache-control']).toBe('private, no-store');
+        expect((await sharp(image.rawPayload).metadata()).width).toBe(960);
+      }
+      const restricted = await read(restrictedCookie);
+      expect((await sharp(restricted.rawPayload).metadata()).width).toBe(640);
+      expect((await read(restrictedCookie)).rawPayload).toEqual(restricted.rawPayload);
+      expect(thumbnail).toHaveBeenCalledTimes(2);
+      expect((await fallback.inject({ url })).statusCode).toBe(401);
+    } finally {
+      await fallback.close();
+    }
   });
 
   it('rejects symlink escapes and marks historical versions unavailable', async () => {
     const file = path.join(root, rootName, 'Gadgets', 'Desk Lamp', 'files', 'part 02.stl');
     await rm(file);
     await symlink(path.join(outside, 'private.stl'), file);
+    expect((await server.inject({
+      url: `/catalog/assets/${assetId}/preview`, headers: { cookie: operatorCookie },
+    })).statusCode).toBe(422);
     expect((await server.inject({
       method: 'GET', url: `/catalog/assets/${assetId}/download`, headers: { cookie: operatorCookie },
     })).statusCode).toBe(422);

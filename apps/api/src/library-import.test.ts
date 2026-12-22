@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
 import { createLibraryIndexer } from '@print-pantry/indexer';
@@ -445,6 +446,20 @@ describe('saved operator library imports', () => {
       expect((await server.inject(route)).statusCode).toBe(401);
       expect((await server.inject({ ...route, headers: { cookie: requesterCookie } })).statusCode).toBe(403);
     }
+  });
+
+  it('serves the selected import as packed geometry and rechecks it before every render', async () => {
+    const path = join(source, 'Home/Holder/files/Part_02.STL');
+    await writeFile(path, 'solid lamp\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid lamp');
+    const session = await plan();
+    const file = session.projects[0].files.find(item => item.originalPath.endsWith('.STL'))!;
+    const url = `/library/imports/${session.id}/files/${file.id}/geometry`;
+    const headers = { cookie, accept: 'application/vnd.print-pantry.mesh', 'accept-encoding': 'gzip' };
+    const result = await server.inject({ url, headers });
+    expect(result.headers['x-mesh-sampled']).toBe('0');
+    expect(gunzipSync(result.rawPayload).readDoubleLE(24)).toBe(2);
+    await writeFile(path, 'changed');
+    expect((await server.inject({ url, headers })).statusCode).toBe(409);
   });
 
   it('creates verified recovery and organized copies and resumes from a new service instance without publishing', async () => {

@@ -30,6 +30,8 @@ jobs:
       - run: npm run build
       - run: npm run lint
       - run: npm test
+      - name: Rehearse image updates and rollback offline
+        run: bash scripts/deploy.test.sh
       - name: Verify synthetic desktop, mobile and missing-file recovery journeys
         env:
           PANTRY_E2E_ADMIN_URL: postgresql://pantry:development-only@127.0.0.1:5432/postgres

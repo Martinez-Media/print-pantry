@@ -3,13 +3,14 @@ import { displayNameSql, englishTitleSchema } from './display-language.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { FileHandle } from 'node:fs/promises';
 import type { createPool } from '@print-pantry/db';
-import { Invalid3mfError } from '@print-pantry/indexer';
+import { Invalid3mfError, read3mfRenderGeometryFromHandle } from '@print-pantry/indexer';
 import sharp from 'sharp';
 import { clientPath, InvalidLibraryPathError, LibraryUnavailableError, ManagedFileChangedError,
   openLibraryFile, openManagedFile, validateRelativePath } from './files.js';
-import {
-  interactivePreviewTriangles, InvalidMeshError, MeshChangedError, readStlTriangles, renderStlPreview,
-} from './mesh-preview.js';
+import { InvalidMeshError, MeshChangedError, readStlGeometry } from './mesh-preview.js';
+import { meshResponse } from './mesh-response.js';
+import { renderMesh } from './mesh-render.js';
+import { createPreviewCache, type Preview } from './preview-cache.js';
 import { validatedImageType } from './image-validation.js';
 import { createPreviewLimiter, PreviewBusyError } from './preview-limit.js';
 import type { createAuth } from './auth.js';
@@ -85,7 +86,7 @@ function summary(row: ProjectRow, mount?: string) {
     subcategory: segments.slice(1).join('/') || null,
     description: row.description, tags: row.tags, available: !row.missing_at,
     assetCount: Number(row.asset_count), clientPath: clientPath(mount, row.relative_path),
-    previewUrl: row.preview_asset_id ? `/api/catalog/projects/${row.id}/preview?renderer=3` : null,
+    previewUrl: row.preview_asset_id ? `/api/catalog/projects/${row.id}/preview?renderer=4` : null,
   };
 }
 
@@ -163,7 +164,7 @@ function assetResponse(row: AssetRow, sourceAccess: boolean, mount?: string) {
     previewUrl: previewEligible && !!row.current_version_id && ((row.kind === 'image' &&
       ['.png', '.jpg', '.jpeg', '.gif', '.webp'].includes(extension)) ||
       (row.kind === 'mesh' && ['.stl', '.3mf'].includes(extension))) ?
-      `/api/catalog/assets/${row.id}/preview?renderer=3` : null,
+      `/api/catalog/assets/${row.id}/preview?renderer=4` : null,
     geometryUrl: sourceAccess && previewEligible && row.kind === 'mesh' && ['.stl', '.3mf'].includes(extension) ?
       `/api/catalog/assets/${row.id}/geometry` : null,
   };
@@ -204,7 +205,9 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     }
     return options.managedRoot;
   }
-  const preview = createPreviewLimiter();
+  // Admit a whole catalog page without running more than two decoders at once.
+  const preview = createPreviewLimiter(2, 48);
+  const cached = createPreviewCache();
   let rescanPending = false;
   let rescanError: string | null = null;
 
@@ -461,6 +464,36 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     }
   });
 
+  async function staticPreview(asset: AssetRow, handle: FileHandle, size: number, sourceAccess: boolean): Promise<Preview> {
+    let image: Preview | null;
+    if (asset.kind === 'image') {
+      if (size > 8 * 1024 * 1024) throw new InvalidMeshError('Image is too large to preview');
+      const bytes = Buffer.alloc(size);
+      if ((await handle.read(bytes, 0, size, 0)).bytesRead !== size) {
+        throw new MeshChangedError('Image changed during preview');
+      }
+      const mimeType = validatedImageType(bytes);
+      if (!mimeType) throw new InvalidMeshError('Image content is unsupported or invalid');
+      image = { bytes, mimeType };
+    } else {
+      const stl = asset.extension.toLowerCase() === '.stl';
+      image = !stl && options.read3mfThumbnail ? await options.read3mfThumbnail(handle) : null;
+      if (!image) {
+        const geometry = stl ? await readStlGeometry(handle, size) : await read3mfRenderGeometryFromHandle(handle);
+        return { bytes: await renderMesh(geometry.triangles, sourceAccess ? 960 : 640), mimeType: 'image/webp' };
+      }
+    }
+    if (sourceAccess) return image;
+    try {
+      const bytes = await sharp(image.bytes, { limitInputPixels: 16_000_000 }).rotate()
+        .resize(640, 640, { fit: 'inside', withoutEnlargement: true }).png().toBuffer();
+      return { bytes, mimeType: 'image/png' };
+    } catch (error) {
+      server.log.warn({ err: error, assetId: asset.id }, 'Could not generate a restricted image preview');
+      throw new InvalidMeshError('Image cannot be rendered as a preview');
+    }
+  }
+
   async function servePreview(asset: AssetRow, reply: FastifyReply, sourceAccess: boolean) {
     if (asset.missing_at || !asset.current_version_id) return reply.code(410).send({ error: 'Preview source is unavailable' });
     // 3MF readers validate the current archive, independently of prior thumbnail selection rules.
@@ -473,35 +506,12 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         if (stats.size !== Number(asset.size_bytes) || Math.abs(stats.mtimeMs - Number(asset.mtime_ms)) > 1) {
           return reply.code(409).send({ error: 'Preview source changed since indexing' });
         }
-        let bytes: Buffer;
-        let mimeType: string;
-        if (asset.kind === 'image') {
-          if (stats.size > 8 * 1024 * 1024) return reply.code(422).send({ error: 'Image is too large to preview' });
-          bytes = Buffer.alloc(stats.size);
-          if ((await handle.read(bytes, 0, stats.size, 0)).bytesRead !== stats.size) {
-            return reply.code(409).send({ error: 'Image changed during preview' });
-          }
-          mimeType = validatedImageType(bytes) ?? '';
-          if (!mimeType) return reply.code(422).send({ error: 'Image content is unsupported or invalid' });
-        } else if (asset.extension.toLowerCase() === '.stl') {
-          bytes = await renderStlPreview(handle, stats.size);
-          mimeType = 'image/svg+xml';
-        } else if (asset.extension.toLowerCase() === '.3mf' && options.read3mfThumbnail) {
-          const thumbnail = await options.read3mfThumbnail(handle);
-          if (!thumbnail) return reply.code(422).send({ error: 'No validated 3MF thumbnail is available' });
-          bytes = thumbnail.bytes;
-          mimeType = thumbnail.mimeType;
-        } else return reply.code(415).send({ error: 'Preview is not supported for this file type' });
-        if (!sourceAccess && mimeType !== 'image/svg+xml') {
-          try {
-            bytes = await sharp(bytes, { limitInputPixels: 16_000_000 }).rotate()
-              .resize(640, 640, { fit: 'inside', withoutEnlargement: true }).png().toBuffer();
-            mimeType = 'image/png';
-          } catch (error) {
-            reply.log.warn({ err: error, assetId: asset.id }, 'Could not generate a restricted image preview');
-            return reply.code(422).send({ error: 'Image cannot be rendered as a preview' });
-          }
+        const extension = asset.extension.toLowerCase();
+        if (asset.kind !== 'image' && extension !== '.stl' && !(extension === '.3mf' && options.read3mfThumbnail)) {
+          return reply.code(415).send({ error: 'Preview is not supported for this file type' });
         }
+        const { bytes, mimeType } = await cached(`image:${asset.id}:${asset.current_version_id}:${sourceAccess}`,
+          handle, stats, () => staticPreview(asset, handle, stats.size, sourceAccess));
         reply.header('Content-Type', mimeType);
         reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
         reply.header('X-Content-Type-Options', 'nosniff');
@@ -548,13 +558,15 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
           if (stats.size !== Number(asset.size_bytes) || Math.abs(stats.mtimeMs - Number(asset.mtime_ms)) > 1) {
             return reply.code(409).send({ error: 'Managed mesh changed; inspect storage before previewing' });
           }
-          const geometry = extension === '.3mf'
-            ? await options.read3mfGeometry!(handle)
-            : await (async () => {
-              const triangles = await readStlTriangles(handle, stats.size, interactivePreviewTriangles);
-              return { triangles, sampled: triangles.length >= interactivePreviewTriangles };
-            })();
-          return geometry;
+          const mesh = meshResponse(request, reply);
+          const result = await cached(`${mesh.variant}:${asset.id}:${asset.current_version_id}`,
+            handle, stats, async () => {
+              const geometry = extension === '.3mf'
+                ? await options.read3mfGeometry!(handle)
+                : await readStlGeometry(handle, stats.size);
+              return mesh.encode(geometry);
+            });
+          return mesh.send(result);
         } finally {
           await handle.close();
         }
