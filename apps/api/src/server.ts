@@ -61,10 +61,10 @@ export function buildServer(
     }
     const ai = createAiSettingsService(catalog.pool, { listModels: listAiModels, ...catalog.ai });
     registerAiSettings(server, ai, auth);
-    registerCatalog(server, catalog, auth);
+    registerCatalog(server, catalog, auth, catalog.importStorage?.intakeRoot);
     registerRequests(server, catalog.pool, auth, catalog.managedRoot);
     registerImports(server, catalog.pool, auth);
-    registerImportIntake(server, catalog.pool, auth, catalog.root, catalog.importStorage);
+    registerImportIntake(server, catalog.pool, auth, catalog.root, catalog.importStorage, catalog.previews);
     registerSourceDiscovery(server, catalog.pool, auth, catalog);
     registerLibraryManagement(server, catalog.pool, auth, catalog, (id) => libraryMigrationForPlan(catalog.pool, id));
     registerLibraryMigrations(server, catalog.pool, auth, catalog);

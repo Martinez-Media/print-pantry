@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from './auth.js';
 import { fixtureZip } from './import-fixture.js';
 import { buildServer } from './server.js';
+import { createPreviewWorker } from './preview-worker.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url || new URL(url).pathname !== '/print_pantry_test') {
@@ -503,10 +504,48 @@ describe('authenticated catalog and local files', () => {
       const restricted = await read(restrictedCookie);
       expect((await sharp(restricted.rawPayload).metadata()).width).toBe(640);
       expect((await read(restrictedCookie)).rawPayload).toEqual(restricted.rawPayload);
-      expect(thumbnail).toHaveBeenCalledTimes(2);
+      expect(thumbnail).toHaveBeenCalledTimes(1);
       expect((await fallback.inject({ url })).statusCode).toBe(401);
     } finally {
       await fallback.close();
+    }
+  });
+
+  it('warms an existing cover without a request, then enforces role and source checks on disk hits', async () => {
+    const file = (await pool.query<{ id: string; relative_path: string }>(
+      "SELECT id,relative_path FROM assets WHERE project_id=$1 AND name='slicer.3mf'", [projectId])).rows[0];
+    await pool.query('UPDATE projects SET preview_asset_id=$2 WHERE id=$1', [projectId, file.id]);
+    const thumbnail = vi.fn(read3mfThumbnailFromHandle);
+    const start = () => buildServer(pool, {
+      pool, root, indexer, managedRoot: root, secureCookie: false, read3mfThumbnail: thumbnail,
+      importStorage: { intakeRoot: intake, managedRoot: root }, previews: createPreviewWorker(pool),
+    });
+    const url = `/catalog/projects/${projectId}/preview`;
+    const source = path.join(root, file.relative_path);
+    let app = start();
+    try {
+      await app.ready();
+      await vi.waitFor(async () => {
+        const names = await readdir(path.join(intake, '.preview-cache'));
+        expect(names.filter(name => name.endsWith('.poster'))).toHaveLength(2);
+      }, { timeout: 5000 });
+      expect(thumbnail).toHaveBeenCalledOnce();
+      await app.close();
+      app = start();
+      const restricted = await app.inject({ url, headers: { cookie: restrictedCookie } });
+      const trusted = await app.inject({ url, headers: { cookie: operatorCookie } });
+      const small = await sharp(restricted.rawPayload).metadata();
+      expect(small.width).toBe(640);
+      expect(small.exif).toBeUndefined();
+      expect((await sharp(trusted.rawPayload).metadata()).exif).toBeDefined();
+      expect(thumbnail).toHaveBeenCalledOnce();
+      await rename(source, `${source}.offline`);
+      try {
+        expect((await app.inject({ url, headers: { cookie: restrictedCookie } })).statusCode).toBe(410);
+      } finally { await rename(`${source}.offline`, source); }
+    } finally {
+      await app.close();
+      await pool.query('UPDATE projects SET preview_asset_id=NULL WHERE id=$1', [projectId]);
     }
   });
 

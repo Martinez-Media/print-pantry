@@ -8,6 +8,7 @@ import { createLibraryIndexer, ScanInProgressError } from '@print-pantry/indexer
 import type { LibraryManagementResponse, LibraryMigrationJob, LibraryReorganizationPlan } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
 import { buildServer } from './server.js';
+import { createPreviewWorker } from './preview-worker.js';
 import { projectSlug } from './import-storage.js';
 import * as importStorage from './import-storage.js';
 
@@ -321,13 +322,17 @@ describe('read-only library management and saved migration dry runs', () => {
       }
       expect((await catalogSnapshot(owner.id)).project.storage_kind).toBe('legacy');
       expect(await readFile(join(managedRoot, plan.projects[0].destinationPath, file.path))).toEqual(file.bytes);
-      const restarted = buildServer(pool, { pool, root, managedRoot, indexer, secureCookie: false });
+      const previews = createPreviewWorker(pool);
+      const enqueue = vi.spyOn(previews, 'enqueue');
+      const restarted = buildServer(pool, { pool, root, managedRoot, indexer, secureCookie: false, previews });
       try {
         job = await migrationStatus(job.id, restarted);
         expect(job.projects[0].status).toBe('copied');
+        expect(enqueue).not.toHaveBeenCalled();
         const activated = await successfulAction(job, owner.id, 'activate', restarted);
         expect(activated.projects[0].status).toBe('activated');
         expect(await successfulAction(job, owner.id, 'activate', restarted)).toEqual(activated);
+        expect(enqueue).toHaveBeenCalledExactlyOnceWith(owner.id);
         expect((await catalogSnapshot(owner.id)).assets[0].id).toBe(file.id);
       } finally { await restarted.close(); }
     });

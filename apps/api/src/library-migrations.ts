@@ -372,6 +372,7 @@ export function createLibraryMigrationService(pool: Pool, options: CatalogOption
             await client.query("UPDATE library_migration_projects SET status='activated',last_error=NULL WHERE id=$1", [item.id]);
             await audit(client, job, actorId, 'activated', item.project_id);
           });
+          options.previews?.enqueue(item.project_id);
         } else {
           if (item.status !== 'activated') throw new IntakeError('Only an activated project can be restored', 409);
           await sourceInventory(job, item);

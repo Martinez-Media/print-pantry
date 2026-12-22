@@ -10,6 +10,7 @@ import { createLibraryAdoptionRunner } from './library-adoption.js';
 import { createLegacyImportRunner } from './library-import.js';
 import { loadAiEncryptionKey } from './ai-secrets.js';
 import { displayNameSql } from './display-language.js';
+import { createPreviewWorker } from './preview-worker.js';
 
 displayNameSql();
 const pool = createPool(process.env.DATABASE_URL ?? '');
@@ -48,15 +49,16 @@ const indexer = root ? createLibraryIndexer({
   getStatus: () => ({ running: false, lastScan: null }),
   rescan: async () => { throw new Error('Configure LEGACY_LIBRARY_ROOT to index a library for migration'); },
 };
+const previews = createPreviewWorker(pool);
 const server = buildServer(pool, {
   pool, root,
   indexer, read3mfGeometry: read3mfGeometryFromHandle,
   read3mfThumbnail: read3mfThumbnailFromHandle, secureCookie: cookieSecure === 'true',
   managedRoot, managedClientMountPrefix: process.env.MANAGED_CLIENT_MOUNT_PREFIX,
-  importStorage, ai: { encryptionKey },
+  importStorage, previews, ai: { encryptionKey },
 }, publicOrigin);
-const adoption = createLibraryAdoptionRunner(pool, { pool, root, managedRoot, indexer }, server.log);
-const legacyImports = createLegacyImportRunner(pool, { root, importStorage, ignoredDirectories: ignoredDirectoryNames }, server.log);
+const adoption = createLibraryAdoptionRunner(pool, { pool, root, managedRoot, indexer, previews }, server.log);
+const legacyImports = createLegacyImportRunner(pool, { root, importStorage, previews, ignoredDirectories: ignoredDirectoryNames }, server.log);
 const port = Number(process.env.API_PORT ?? 3000);
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('API_PORT must be a valid TCP port');

@@ -212,6 +212,7 @@ export async function discoverLegacyLibrary(root: string, ignoredDirectories: st
 
 type Pool = ReturnType<typeof createPool>;
 export type LegacyImportOptions = { root?: string; importStorage?: ImportStorage; ignoredDirectories?: string[];
+  previews?: { enqueue(id: string): void };
   read3mfGeometry?: GeometryReader; ai?: AiSettingsService;
   generate?: (profile: Awaited<ReturnType<AiSettingsService['runtime']>>, input: AiGeneration) => Promise<string> };
 type Snapshot = {
@@ -364,6 +365,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         await client.query('ROLLBACK');
         throw error;
       }
+      if (publish) options.previews?.enqueue(item.projectId);
     });
   }
   const service = {
