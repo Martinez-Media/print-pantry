@@ -42,7 +42,8 @@ rm -rf -- "$out.build/context"
 podman run --rm --pull=never --platform linux/amd64 --network none --read-only --tmpfs /tmp \
   --entrypoint nginx "$web" -t
 podman run --rm --pull=never --platform linux/amd64 --network none --read-only --user 65534:65534 \
-  --entrypoint sh "$api" -ec 'test -r deploy/entrypoint.sh && test -r packages/db/drizzle/meta/_journal.json
+  --entrypoint sh "$api" -ec 'test -r deploy/entrypoint.sh
+    test -r packages/db/drizzle/meta/_journal.json
     node --input-type=module -e "import \"./apps/api/dist/server.js\";"'
 # Remote Podman may stage temporary build inputs beside the context. Only
 # publish the three explicitly constructed artifacts, never the staging tree.
