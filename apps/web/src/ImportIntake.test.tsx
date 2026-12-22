@@ -76,6 +76,17 @@ async function open() {
 }
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+it('keeps linked destinations read-only while allowing project metadata edits', async () => {
+  setup({ prepared: true, plan: { ...plan, files: ['Assembly.CATProduct', 'files/Shaft.CATPart'].map((name) =>
+    ({ ...plan.files[0], id: name, originalPath: name, path: `models/${name}` })) } });
+  await open();
+  expect(await screen.findByText(/Linked files must stay together/)).toBeTruthy();
+  expect(screen.getByText('→ models/files/Shaft.CATPart')).toBeTruthy();
+  expect(screen.queryByLabelText(/Proposed path for/)).toBeNull();
+  expect(screen.queryByLabelText('Include files/Shaft.CATPart')).toBeNull();
+  expect(screen.getByLabelText('Project title').matches(':enabled')).toBe(true);
+});
+
 it('loads lazily and truthfully blocks unconfigured storage', async () => {
   const { fetchMock } = setup({ configured: false });
   expect(fetchMock).not.toHaveBeenCalled();

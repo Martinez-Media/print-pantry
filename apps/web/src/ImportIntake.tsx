@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { isOsMetadata, linkedLayout } from '@print-pantry/contracts';
 import type { ImportIntakeResult, ImportMetadata, ImportPlanFile, ImportRequest } from '@print-pantry/contracts';
 
 class IntakeError extends Error {
@@ -33,7 +34,9 @@ function ImportFileSections({ files, onFileChange }: {
   files: ImportPlanFile[];
   onFileChange?: (id: string, change: { include: boolean } | { path: string }) => void;
 }) {
+  const linked = linkedLayout(files.map((file) => file.originalPath)).folder;
   return <div className="import-plan-groups">
+    {linked && onFileChange && <p className="small-note">Linked files must stay together. To change their names or layout, correct the source and upload it again.</p>}
     {[true, false].map((include) => {
       const group = files.filter((file) => file.include === include);
       const label = include ? 'Included' : 'Excluded';
@@ -42,7 +45,7 @@ function ImportFileSections({ files, onFileChange }: {
         {!include && group.length > 0 && <p className="small-note quiet">Retained in original uploads; not published to the library.</p>}
         {group.length === 0 ? <p className="small-note quiet">No {label.toLowerCase()} files.</p> :
           <ul className="import-plan-files">{group.map((file) => <li className="import-plan-file" key={file.id}>
-            {onFileChange ? <>
+            {onFileChange && (!linked || isOsMetadata(file.originalPath)) ? <>
               <label className="import-include"><input type="checkbox" checked={file.include} onChange={(event) => onFileChange(file.id, { include: event.target.checked })} />Include {file.originalPath}</label>
               <span className="small-note quiet">{file.kind} · {file.size} bytes</span>
               {include && <label>Proposed path for {file.originalPath}<input required value={file.path} onChange={(event) => onFileChange(file.id, { path: event.target.value })} /></label>}

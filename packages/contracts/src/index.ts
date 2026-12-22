@@ -1,3 +1,5 @@
+export { comparePaths, isArchiveOrBackup, isExplicitBackup, isOsMetadata, linkedLayout, matchParts, orderedFiles } from './file-paths.js';
+
 export type AiProviderKind = 'openai' | 'copilot';
 export type AiModel = { id: string; name: string; vision: boolean | null };
 export type AiProviderProfile = {

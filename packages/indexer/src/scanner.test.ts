@@ -243,6 +243,16 @@ describe('read-only catalog reconciliation', () => {
       .toEqual(['mesh', 'source', 'image', 'document', 'print', 'other']);
   });
 
+  it('indexes natural path ties and unique STEP/STL pairs in deterministic part order', async () => {
+    const names = ['Buchse.stl', 'Büchse.stl', 'Öse.stl', 'Part 02.stl', 'Part 2.stl', 'Part 10.stl',
+      'Small/steps/2.step', 'Small/stl/2.stl', 'Small/steps/10.step', 'Small/stl/10.stl', 'Zug.stl'];
+    for (const name of [...names].reverse()) await fixture(`Models/Project/${name}`);
+    const result = await scan(createLibraryIndexer({ db, root }));
+    expect(result.status).toBe('succeeded');
+    const assets = await db.select().from(schema.assets).where(like(schema.assets.relativePath, `${prefix}/Models/Project/%`));
+    expect(assets.sort((a, b) => a.sortOrder - b.sortOrder).map((asset) => asset.projectRelativePath)).toEqual(names);
+  });
+
   it('isolates managed records with colliding paths across successful, empty and offline legacy scans', async () => {
     await fixture('Models/Project/part.stl');
     const [category] = await db.insert(schema.categories).values({

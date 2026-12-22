@@ -11,6 +11,7 @@ import { createLegacyImportService, discoverLegacyLibrary, planLegacySelection, 
 import { buildServer } from './server.js';
 import { hashPassword } from './auth.js';
 import { createAiSettingsService } from './ai-settings.js';
+import { validateOrganization } from './ai-organization.js';
 import { openManagedFile } from './files.js';
 
 vi.mock(import('node:fs/promises'), { spy: true });
@@ -98,6 +99,28 @@ it('pairs only unique cross-format matches without collapsing dimensions or vari
   ]));
   expect(plan.partMatches).toHaveLength(2);
   expect(plan.files.filter((file) => file.originalPath.startsWith('Small/')).map((file) => file.path.split('/').at(-1)).sort()).toEqual(['body v2.step', 'body v2.stl']);
+});
+
+it('preserves signs, fractional dimensions and distinct numeric variants in standardized names', async () => {
+  const names = ['Offset -5mm.stl', 'Offset 5mm.step', 'Gap -.25mm.stl', 'Gap .25mm.step',
+    '幅 +0.5mm.stl', '幅 0.5mm.step', 'Arm-2.stl', 'Arm_2.step', 'Öse 02.stl', 'Öse 2.stp',
+    'Mount_+5mm/plate.stl', 'Mount_5mm/plate.step', 'Tilt_-1.5.stl', 'Tilt -1.5.step'];
+  const root = await fixture(Object.fromEntries(names.map((name) => [`Project/${name}`, name])));
+  const [plan] = planLegacySelection(await discoverLegacyLibrary(root), ['Project'], 'standardize');
+  expect(plan.partMatches).toEqual([{ status: 'paired', label: 'Tilt -1.5', paths: expect.arrayContaining(['Tilt_-1.5.stl', 'Tilt -1.5.step']) }]);
+  expect(plan.files.map((file) => file.path).sort()).toEqual(names.map((name) => `models/${name.replaceAll('_', ' ')}`).sort());
+  expect(plan.blockers).toEqual([]);
+});
+
+it('orders confirmed pairs by part without changing variant directories or keep-layout destinations', async () => {
+  const names = ['Large/stl/2.stl', 'Small/steps/2.step', 'Small/stl/2.stl', 'Small/steps/10.step', 'Small/stl/10.stl'];
+  const root = await fixture(Object.fromEntries(names.map((name) => [`Project/${name}`, name])));
+  const discovery = await discoverLegacyLibrary(root);
+  for (const layout of ['standardize', 'preserve'] as const) {
+    const [plan] = planLegacySelection(discovery, ['Project'], layout);
+    expect(plan.files.map((file) => file.originalPath)).toEqual(names);
+    expect(plan.files.map((file) => file.path)).toEqual(names.map((name) => layout === 'preserve' ? name : `models/${name}`));
+  }
 });
 
 it('applies discovery depth limits inside the requested scope, not unrelated folders', async () => {
@@ -247,6 +270,20 @@ describe('saved operator library imports', () => {
   function restart() {
     return createLegacyImportService(pool, { root: source, importStorage: { intakeRoot: intake, managedRoot: managed } });
   }
+
+  it('protects linked CAD dependencies from manual and AI changes', async () => {
+    await writeFile(join(source, 'Home/Holder/Assembly.CATProduct'), 'files/Shaft.CATPart');
+    await writeFile(join(source, 'Home/Holder/files/Shaft.CATPart'), 'part');
+    const session = await plan();
+    const project = session.projects[0];
+    expect(project.linked).toBe(true);
+    expect(project.files.every((file) => file.path === `models/${file.originalPath}`)).toBe(true);
+    const paths = project.files.map(({ id, path }) => ({ id, path: path.replace('files/Shaft', 'Shaft') }));
+    await expect(service.edit(session.id, session.revision, project.key, project.name, project.category, paths)).rejects.toThrow('Linked resources');
+    const { key, name, category } = project;
+    expect(() => validateOrganization(JSON.stringify({ projects: [{ key, name, category, paths }] }), [project], false)).toThrow('protected');
+    expect((await service.get(session.id)).projects).toEqual(session.projects);
+  });
 
   it('requires operator access and never exposes host paths in session responses', async () => {
     const session = await create();

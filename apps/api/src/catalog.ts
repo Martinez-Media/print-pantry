@@ -1,4 +1,4 @@
-import { isProjectId, projectIdPattern } from '@print-pantry/contracts';
+import { isProjectId, orderedFiles, projectIdPattern } from '@print-pantry/contracts';
 import { displayNameSql, englishTitleSchema } from './display-language.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { FileHandle } from 'node:fs/promises';
@@ -60,7 +60,6 @@ type ScanRow = {
 const uuid = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: uuid } } } as const;
 const projectParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: projectIdPattern } } } as const;
-const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const previewable = `a.current_version_id IS NOT NULL AND
   NOT EXISTS (SELECT 1 FROM asset_versions v WHERE v.id = a.current_version_id AND v.validation_error IS NOT NULL)
   AND ((a.kind = 'image' AND lower(a.extension) IN ('.png','.jpg','.jpeg','.gif','.webp'))
@@ -312,8 +311,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       ...summary(row, user.canAccessSourceFiles ? options.managedClientMountPrefix : undefined),
       designer: row.designer, sourceUrl: safeSource(row.source_url),
       license: row.license, notes: user.role === 'operator' ? row.notes : null, isBoundary: row.is_boundary,
-      files: assets.rows.sort((a, b) =>
-        a.sort_order - b.sort_order || natural.compare(a.project_relative_path, b.project_relative_path))
+      files: orderedFiles(assets.rows, (asset) => asset.project_relative_path)
         .map((asset) => assetResponse(asset, user.canAccessSourceFiles, options.managedClientMountPrefix)),
     } };
   });
