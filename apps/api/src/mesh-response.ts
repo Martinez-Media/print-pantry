@@ -1,0 +1,46 @@
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { meshMediaType } from '@print-pantry/contracts';
+import type { Triangle } from './mesh-preview.js';
+import type { Preview } from './preview-cache.js';
+
+const compress = promisify(gzip);
+
+function packMesh(triangles: Triangle[]) {
+  const bytes = Buffer.alloc(triangles.length * 9 * 8);
+  let offset = 0;
+  for (const triangle of triangles) {
+    for (const [x, y, z] of triangle) {
+      offset = bytes.writeDoubleLE(x, offset);
+      offset = bytes.writeDoubleLE(y, offset);
+      offset = bytes.writeDoubleLE(z, offset);
+    }
+  }
+  return bytes;
+}
+
+export function meshResponse(request: FastifyRequest, reply: FastifyReply) {
+  const binary = request.headers.accept === meshMediaType;
+  const gzipAccepted = request.headers['accept-encoding']?.split(',').some(entry => {
+    const match = /^\s*gzip\s*(?:;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/i.exec(entry);
+    return match && (match[1] === undefined || Number(match[1]) > 0);
+  }) ?? false;
+  return {
+    variant: `mesh:${gzipAccepted}:${binary}`,
+    async encode(geometry: { triangles: Triangle[]; sampled: boolean }): Promise<Preview> {
+      const payload = binary ? packMesh(geometry.triangles) : Buffer.from(JSON.stringify(geometry));
+      return {
+        bytes: gzipAccepted ? await compress(payload, { level: 2 }) : payload,
+        mimeType: binary ? meshMediaType : 'application/json',
+        sampled: geometry.sampled,
+      };
+    },
+    send(result: Preview) {
+      reply.header('Vary', 'Accept, Accept-Encoding');
+      if (binary) reply.header('X-Mesh-Sampled', result.sampled ? '1' : '0');
+      if (gzipAccepted) reply.header('Content-Encoding', 'gzip');
+      return reply.type(result.mimeType).send(result.bytes);
+    },
+  };
+}

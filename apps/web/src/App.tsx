@@ -1,14 +1,14 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BrowserRouter, Link, matchPath, useLocation, useNavigate } from 'react-router-dom';
 import { orderedFiles } from '@print-pantry/contracts';
-import type { MeshGeometry, Point3D, Triangle } from './MeshViewer.js';
+import { FilePreview, GalleryPreview, ProjectPreview } from './ProjectPreview.js';
 import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
 import { LibraryManagement } from './LibraryManagement.js';
 import { LibraryImport } from './LibraryImport.js';
 import { AiSettings } from './AiSettings.js';
 import type { CatalogFile as ProjectFile, CatalogPage as CatalogResponse, CatalogProjectDetail, CatalogProjectSummary, HouseholdUser, PendingFulfillment, Printer, PrintOption, PrintRequestAction, PrintRequestDetail, PrintRequestEvent, PrintRequestPage, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSettings, SubmitFulfillment, SubmitPrintRequest } from '@print-pantry/contracts';
-import { ApiError, apiRequest, errorMessage, useResource } from './api.js';
+import { ApiError, apiRequest, errorMessage, safeSameOriginUrl, useResource } from './api.js';
 import { defaultIntent, preferenceName, PrintChoices } from './PrintChoices.js';
 import { FulfillmentReview, OptionEditor, FarmSettings, OwnedImports } from './PrintOperations.js';
 
@@ -22,18 +22,7 @@ type ProjectResponse = { project: Project };
 const pageSize = 12;
 const catalogFiles = (files: ProjectFile[]) => files.some((file) => !file.relativePath)
   ? files : orderedFiles(files, (file) => file.relativePath!);
-const InteractiveMesh = lazy(() => import('./MeshViewer.js'));
 const requestableFileTypes = new Set(['mesh', 'source', 'print']);
-
-function safeSameOriginUrl(value?: string | null): string | undefined {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value, window.location.origin);
-    return url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function formatSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return 'Size unavailable';
@@ -90,91 +79,6 @@ function unavailableSourceMessage(reason?: string | null): string {
     library_offline: 'Library storage is offline; the source cannot be checked right now.',
   };
   return messages[reason ?? ''] ?? 'One or more requested source files are no longer available.';
-}
-
-function isPoint3D(value: unknown): value is Point3D {
-  return Array.isArray(value)
-    && value.length === 3
-    && value.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate));
-}
-
-function parseMeshGeometry(value: unknown): MeshGeometry {
-  if (!value || typeof value !== 'object') throw new Error('The preview response was invalid.');
-  const response = value as { triangles?: unknown; sampled?: unknown };
-  if (!Array.isArray(response.triangles) || response.triangles.length === 0 || response.triangles.length > 75_000) {
-    throw new Error('No supported mesh geometry was returned.');
-  }
-  const triangles: Triangle[] = [];
-  for (const triangle of response.triangles) {
-    if (!Array.isArray(triangle) || triangle.length !== 3 || !triangle.every(isPoint3D)) {
-      throw new Error('The preview contained invalid mesh geometry.');
-    }
-    triangles.push([triangle[0], triangle[1], triangle[2]]);
-  }
-  return { triangles, sampled: response.sampled === true };
-}
-
-function MeshPreview({ file }: { file: ProjectFile }) {
-  const geometryUrl = safeSameOriginUrl(file.geometryUrl);
-  const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [geometry, setGeometry] = useState<MeshGeometry | null>(null);
-  const [error, setError] = useState('');
-
-  async function loadGeometry() {
-    if (!geometryUrl) return;
-    setLoading(true);
-    setError('');
-    try {
-      const separator = geometryUrl.includes('?') ? '&' : '?';
-      const response = await apiRequest<unknown>(`${geometryUrl}${separator}quality=interactive-v3`);
-      setGeometry(parseMeshGeometry(response));
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  function togglePreview() {
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    setOpen(true);
-    if (!geometry) void loadGeometry();
-  }
-
-  if (file.fileType.toLowerCase() !== 'mesh' || !['.stl', '.3mf'].includes(file.extension.toLowerCase())) return null;
-  if (!geometryUrl) {
-    return <span className="mesh-unavailable" role="status">3D preview unavailable</span>;
-  }
-
-  return (
-    <div className={`mesh-preview-control ${open ? 'mesh-preview-open' : ''}`}>
-      <button
-        aria-label={`${open ? 'Hide' : 'Explore'} 3D preview for ${file.name}`}
-        className="button button-small button-outline"
-        disabled={loading}
-        onClick={togglePreview}
-        type="button"
-      >
-        {loading ? 'Loading 3D…' : open ? 'Hide 3D' : 'Explore 3D'}
-      </button>
-      {open && loading && <p className="mesh-state" role="status">Loading 3D preview…</p>}
-      {open && error && (
-        <div className="mesh-error">
-          <p role="alert">3D preview could not be loaded: {error}</p>
-          <button className="button button-small button-quiet" onClick={() => void loadGeometry()} type="button">Retry preview</button>
-        </div>
-      )}
-      {open && geometry && (
-        <Suspense fallback={<p className="mesh-state" role="status">Starting 3D viewer…</p>}>
-          <InteractiveMesh fileName={file.name} geometry={geometry} />
-        </Suspense>
-      )}
-    </div>
-  );
 }
 
 function LoginForm({
@@ -238,19 +142,12 @@ function LoginForm({
   );
 }
 
-function ProjectPreview({ url, alt }: { url: string | null; alt: string }) {
-  const src = safeSameOriginUrl(url);
-  const [failed, setFailed] = useState<string>();
-  return src && src !== failed ? <img alt={alt} loading="lazy" decoding="async" src={src} onError={() => setFailed(src)} />
-    : <span className="image-placeholder"><span aria-hidden="true">✳</span><small>No preview available</small></span>;
-}
-
-function ProjectCard({ project, onOpen, onTag }: { project: CatalogProjectSummary; onOpen: () => void; onTag: (tag: string) => void }) {
+function ProjectCard({ project, index, onOpen, onTag }: { project: CatalogProjectSummary; index: number; onOpen: () => void; onTag: (tag: string) => void }) {
   return (
     <article className="project-card">
       <button className="project-card-button" onClick={onOpen} type="button" aria-label={`Open ${project.name}`}>
         <span className="project-image">
-          <ProjectPreview url={project.previewUrl} alt="" />
+          <GalleryPreview url={project.previewUrl} index={index} />
           {!project.available && <span className="image-unavailable">Files unavailable</span>}
         </span>
         <span className="project-card-copy">
@@ -470,7 +367,7 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
                         </div>
                       )}
                     </div>
-                    {file.available && <MeshPreview file={file} />}
+                    {file.available && <FilePreview file={file} />}
                   </div>
                 );
               })}
@@ -963,9 +860,7 @@ function ProjectDetail({
 
       <div className="detail-layout">
         <div className="detail-main">
-          <div className="detail-preview">
-            <ProjectPreview url={project.previewUrl} alt={`Preview of ${project.name}`} />
-          </div>
+          <ProjectPreview key={project.id} project={project} sourceAccess={sourceAccess} />
           <RequestForm project={project} sourceAccess={sourceAccess} operator={isOperator} />
           {sourceAccess && otherFiles.length > 0 && <section className="files-section" aria-labelledby="files-heading">
             <div className="section-heading">
@@ -1282,8 +1177,8 @@ function RoutedApp() {
             {!catalogError && catalog && catalog.items.length > 0 && (
               <>
                 <div className="project-grid">
-                  {catalog.items.map((project) => (
-                    <ProjectCard key={project.id} project={project} onOpen={() => navigate(`/projects/${project.id}`)}
+                  {catalog.items.map((project, index) => (
+                    <ProjectCard key={project.id} project={project} index={index} onOpen={() => navigate(`/projects/${project.id}`)}
                       onTag={tag => { setPage(1); setSearchText(tag); setSearchTerm(tag); }} />
                   ))}
                 </div>

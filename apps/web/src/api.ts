@@ -1,5 +1,17 @@
 import { useEffect, useState } from 'react';
 
+export function safeSameOriginUrl(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value, window.location.origin);
+    if (url.origin === window.location.origin && url.protocol === window.location.protocol && !url.pathname.startsWith('//')) {
+      return `${url.pathname}${url.search}${url.hash}`;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly currentRevision?: number) { super(message); }
 }

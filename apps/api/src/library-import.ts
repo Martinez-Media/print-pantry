@@ -19,7 +19,8 @@ import type { AiSettingsService } from './ai-settings.js';
 import { generateAiOrganization, type AiGeneration } from './ai-providers.js';
 import { AiError } from './ai-secrets.js';
 import { organizationImages, organizationInstructions, organizationSchema, validateOrganization, type RenderAttachment } from './ai-organization.js';
-import { interactivePreviewTriangles, readStlTriangles } from './mesh-preview.js';
+import { readStlGeometry } from './mesh-preview.js';
+import { meshResponse } from './mesh-response.js';
 import { createPreviewLimiter, PreviewBusyError } from './preview-limit.js';
 import { inspectLegacyEvidence } from './library-import-evidence.js';
 import { checkRetainedSource, prepareManaged, putVerifiedFile, reconcilePublication, refreshReservation, reservation, switchCatalog, syncDirectoryChain, verifyOriginals, verifyPublicationTarget, verifyRollback, type PublicationItem } from './library-publication.js';
@@ -539,8 +540,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           if (!options.read3mfGeometry) throw new IntakeError('3MF previews are unavailable.', 415);
           return await options.read3mfGeometry(handle);
         }
-        const triangles = await readStlTriangles(handle, stats.size, interactivePreviewTriangles);
-        return { triangles, sampled: triangles.length >= interactivePreviewTriangles };
+        return await readStlGeometry(handle, stats.size);
       } finally { await handle.close(); }
     },
     async organize(id: string, revision: number) {
@@ -742,7 +742,11 @@ export function registerLegacyImports(server: FastifyInstance, pool: Pool, auth:
     preHandler: auth.operatorOnly, schema: { params: { type: 'object', required: ['id', 'fileId'], properties: { id: { type: 'string', pattern: uuidPattern }, fileId: { type: 'string', pattern: uuidPattern } } } },
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    try { return await preview(() => service.geometry(request.params.id, request.params.fileId)); }
+    const mesh = meshResponse(request, reply);
+    try {
+      const result = await preview(async () => mesh.encode(await service.geometry(request.params.id, request.params.fileId)));
+      return mesh.send(result);
+    }
     catch (error) { return reply.code(error instanceof IntakeError ? error.status : error instanceof PreviewBusyError ? 503 : 422).send({ error: error instanceof IntakeError || error instanceof PreviewBusyError ? error.message : 'This file could not be previewed safely.' }); }
   });
   server.get('/library/imports', { preHandler: auth.operatorOnly }, () => service.list());

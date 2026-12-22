@@ -173,16 +173,29 @@ version returns 410 rather than silently substituting a different file.
 Operator metadata edits use `PATCH /api/catalog/projects/:id`; explicit
 project-boundary overrides use `PUT /api/library/legacy-boundaries`. Authentication
 uses `/api/auth/login`, `/api/auth/me`, and `/api/auth/logout`. Frontend and
-external clients must forward the session cookie. Generated STL thumbnails,
-validated images, embedded 3MF thumbnails, and sampled STL/3MF geometry are
+external clients must forward the session cookie. Generated mesh thumbnails,
+validated images, embedded 3MF thumbnails, and interactive STL/3MF geometry are
 served only through authenticated routes with bounded processing. For 3MF
 thumbnails, the primary thumbnail takes precedence, then the lowest numbered
 Bambu/Orca plate (full image before no-light and small variants; PNG before
-JPEG within a variant). Restricted accounts receive resized,
-metadata-stripped static images and cannot access geometry.
+JPEG within a variant). If no thumbnail is embedded, a depth-tested WebP
+is rendered from the complete build (up to 350,000 faces). STL renders use
+all faces up to 250,000. Excessive overdraw is rejected, not replaced by
+a perforated model. Restricted accounts receive static images no larger
+than 640 px without source metadata and cannot access geometry.
+The API keeps a bounded in-memory cache (64 MiB, 512 entries) of previews
+and geometry. Each request still checks permissions, version and file
+identity. Restarting the API clears the cache, not the library.
+
+**View in 3D** loads on demand for accounts with source access. The
+geometry endpoint returns JSON by default. The viewer requests
+`application/vnd.print-pantry.mesh` (nine little-endian float64 values per
+triangle, `X-Mesh-Sampled: 0` or `1`); both formats support gzip.
+Dimensions are native model units, not guaranteed millimeters.
 3MF geometry streams up to 32 MiB of model XML and 750,000 combined vertex
 and triangle records, with separate bounds on XML and component expansion.
-It returns at most 75,000 triangles; unsupported geometry leaves any valid
+Interactive geometry is complete up to 250,000 faces; larger supported
+3MF builds return a flagged 75,000-face sample. Unsupported geometry leaves any valid
 static preview and source downloads available according to permissions. The app
 does not scrape external sites; operators can upload files through Imports.
 

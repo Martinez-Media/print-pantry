@@ -16,7 +16,9 @@ const MAX_MODEL_RECORDS = 750_000;
 const MAX_MODEL_REFERENCES = 25_000;
 const MAX_BUILD_VISITS = 100_000;
 const MAX_BUILD_TRIANGLES = 1_000_000;
-const PREVIEW_TRIANGLES = 75_000;
+const MAX_RENDER_TRIANGLES = 350_000;
+const MAX_INTERACTIVE_TRIANGLES = 250_000;
+const SAMPLE_TRIANGLES = 75_000;
 export type Point3mf = [number, number, number];
 export type Triangle3mf = [Point3mf, Point3mf, Point3mf];
 
@@ -408,10 +410,14 @@ function compose(inner: Transform3mf, outer: Transform3mf): Transform3mf {
   return linear;
 }
 
-async function sampleBuild(
+type GeometryMode = 'interactive' | 'render';
+
+async function expandBuild(
   parts: Map<string, ModelPart>, root: ModelPart, vertices: Triples, faces: Triples,
+  mode: GeometryMode,
 ): Promise<{ triangles: Triangle3mf[]; sampled: boolean }> {
   const placements: { mesh: Mesh; matrix: Transform3mf }[] = [];
+  const maxTriangles = mode === 'render' ? MAX_RENDER_TRIANGLES : MAX_BUILD_TRIANGLES;
   let count = 0;
   let visits = 0;
   const ancestry = new Set<ModelObject>();
@@ -424,7 +430,7 @@ async function sampleBuild(
     const matrix = compose(reference.matrix, parent);
     if (object.mesh) {
       count += object.mesh.faceCount;
-      if (count > MAX_BUILD_TRIANGLES) throw new Invalid3mfError('3MF build has too many triangles');
+      if (count > maxTriangles) throw new Invalid3mfError('3MF build has too many triangles');
       if (object.mesh.faceCount > 0) placements.push({ mesh: object.mesh, matrix });
     } else {
       ancestry.add(object);
@@ -436,7 +442,7 @@ async function sampleBuild(
   if (!count) throw new Invalid3mfError('3MF model has no mesh triangles');
 
   const triangles: Triangle3mf[] = [];
-  const limit = Math.min(count, PREVIEW_TRIANGLES);
+  const limit = mode === 'interactive' && count > MAX_INTERACTIVE_TRIANGLES ? SAMPLE_TRIANGLES : count;
   let start = 0;
   for (const { mesh, matrix } of placements) {
     const end = start + mesh.faceCount;
@@ -454,8 +460,8 @@ async function sampleBuild(
   return { triangles, sampled: count > limit };
 }
 
-export async function read3mfGeometryFromHandle(
-  handle: FileHandle,
+async function readGeometry(
+  handle: FileHandle, mode: GeometryMode,
 ): Promise<{ triangles: Triangle3mf[]; sampled: boolean }> {
   const zip = await openZip(handle);
   const entries = await listEntries(zip);
@@ -473,5 +479,13 @@ export async function read3mfGeometryFromHandle(
     parts.set(model.fileName, await parseModel(zip, model, vertices, faces, budget));
   }
   const root = models.find((model) => /^3D\/3dmodel\.model$/i.test(model.fileName)) ?? models[0];
-  return sampleBuild(parts, parts.get(root.fileName)!, vertices, faces);
+  return expandBuild(parts, parts.get(root.fileName)!, vertices, faces, mode);
+}
+
+export function read3mfGeometryFromHandle(handle: FileHandle) {
+  return readGeometry(handle, 'interactive');
+}
+
+export function read3mfRenderGeometryFromHandle(handle: FileHandle) {
+  return readGeometry(handle, 'render');
 }
