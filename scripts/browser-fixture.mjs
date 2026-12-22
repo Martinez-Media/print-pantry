@@ -72,32 +72,45 @@ try {
   await admin.query(`CREATE DATABASE ${dbName} TEMPLATE template0`);
   created = true;
   await runMigrations(url.href);
+  const interruptedScan = randomUUID();
   const db = createPool(url.href);
   try {
     const hash = await hashPassword(password);
-    for (const role of ['operator', 'requester']) {
-      await db.query('INSERT INTO users (username,password_hash,role) VALUES ($1,$2,$3)', [`synthetic${role}`, hash, role]);
+    for (const [name, role] of [['operator', 'operator'], ['requester', 'requester'], ['guest', 'requester']]) {
+      await db.query('INSERT INTO users (username,password_hash,role) VALUES ($1,$2,$3)', [`synthetic${name}`, hash, role]);
     }
     const trusted = await db.query("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='can_access_source_files'");
     if (trusted.rowCount) await db.query("UPDATE users SET can_access_source_files=true WHERE username='syntheticrequester'");
+    // Simulate a prior process exiting after persisting a scan but before completing it.
+    await db.query("INSERT INTO scan_runs (id, status) VALUES ($1, 'running')", [interruptedScan]);
   } finally { await db.end(); }
-  for (const [name, files] of [['Desk Tray', ['part 01.stl', 'part 02.stl']], ['Cable Clip', ['clip.stl']]]) {
+  const projects = [
+    ['Desk Tray', ['part 01.stl', 'part 02.stl']], ['Cable Clip', ['clip.stl']],
+    ...Array.from({ length: 13 }, (_, index) => [`Boundary ${String(index + 1).padStart(2, '0')}`, ['sample.stl']]),
+  ];
+  for (const [name, files] of projects) {
     const dir = join(legacy, 'Household', name);
     await mkdir(dir, { recursive: true });
     for (const file of files) {
-      const solid = file === 'part 01.stl' ? 'tray one' : file === 'part 02.stl' ? 'tray two' : 'clip';
+      const solid = file === 'part 01.stl' ? 'tray one' : file === 'part 02.stl' ? 'tray two' : name;
       await writeFile(join(dir, file), `solid ${solid}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid ${solid}\n`);
     }
   }
   await mkdir(managed);
   await mkdir(env.IMPORT_STORAGE_ROOT);
   await ready(start(['apps/api/dist/index.js']), `${apiURL}/ready`);
+  const recovery = createPool(url.href);
+  try {
+    const { rows } = await recovery.query(`SELECT r.id, r.status, r.finished_at IS NOT NULL AS finished, e.code
+      FROM scan_runs r LEFT JOIN scan_errors e ON e.run_id = r.id`);
+    assert.deepEqual(rows, [{ id: interruptedScan, status: 'failed', finished: true, code: 'SCAN_INTERRUPTED' }]);
+  } finally { await recovery.end(); }
   await library('index');
   const plan = await library('plan');
-  assert.equal(plan.total, 2);
+  assert.equal(plan.total, projects.length);
   await library('copy', plan.id, '--fingerprint', plan.fingerprint, '--confirm-retained-copies', '--acknowledge-warnings');
   const activated = await library('activate', plan.id, '--fingerprint', plan.fingerprint, '--confirm-activation');
-  assert.equal(activated.counts.activated, 2);
+  assert.equal(activated.counts.activated, projects.length);
   // Keep Vite's process-level shutdown handlers out of the fixture owner.
   await ready(start(['--input-type=module', '-e', `
     import { createServer } from 'vite';
