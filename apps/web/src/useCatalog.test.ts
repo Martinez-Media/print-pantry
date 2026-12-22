@@ -11,11 +11,13 @@ function response(page: number, ...ids: string[]) {
 it('restarts rather than combining pages when a concurrent insert shifts the alphabetical boundary', async () => {
   const page = (snapshot: string, number: number, ...ids: string[]) =>
     Response.json({ snapshot, page: number, pageSize: 2, total: snapshot === 'old' ? 4 : 5, items: ids.map(id => ({ id })) });
+  let finish!: (response: Response) => void;
+  const last = new Promise<Response>(resolve => { finish = resolve; });
   const fetch = vi.fn().mockResolvedValueOnce(page('old', 1, 'b', 'c'))
     .mockResolvedValueOnce(page('new', 2, 'c', 'd'))
     .mockResolvedValueOnce(page('new', 1, 'a', 'b'))
     .mockResolvedValueOnce(page('new', 2, 'c', 'd'))
-    .mockResolvedValueOnce(page('new', 3, 'e'));
+    .mockReturnValueOnce(last);
   vi.stubGlobal('fetch', fetch);
   const { result } = renderHook(() => useCatalog(true));
   await waitFor(() => expect(result.current.catalog?.snapshot).toBe('old'));
@@ -25,8 +27,11 @@ it('restarts rather than combining pages when a concurrent insert shifts the alp
   act(() => result.current.loadMore());
   await waitFor(() => expect(result.current.catalog?.page).toBe(2));
   act(() => result.current.loadMore());
-  await waitFor(() => expect(result.current.hasMore).toBe(false));
-  expect(result.current.catalog?.items.map(item => item.id)).toEqual(['a', 'b', 'c', 'd', 'e']);
+  expect(result.current.catalogLoading).toBe(true);
+  expect(result.current.hasMore).toBe(true);
+  finish(page('new', 3, 'e'));
+  await waitFor(() => expect(result.current.catalog?.items.map(item => item.id)).toEqual(['a', 'b', 'c', 'd', 'e']));
+  expect(result.current.hasMore).toBe(false);
 });
 
 it('ignores a late append when invalidating a filtered catalog offscreen', async () => {

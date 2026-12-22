@@ -8,13 +8,13 @@ const pageSize = 12;
 export function useCatalog(active: boolean) {
   const [filters, setFilters] = useState(emptyFilters);
   const [searchText, setSearchText] = useState('');
-  const [{ page, snapshot }, setPage] = useState<Pick<CatalogPage, 'page'> & { snapshot?: string }>({ page: 1 });
+  const [{ page, snapshot }, setPage] = useState<{ page: number; snapshot?: string }>({ page: 1 });
   const [catalog, setCatalog] = useState<CatalogPage | null>(null);
   const [catalogError, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const catalogEndRef = useRef<HTMLDivElement>(null);
   const catalogLoading = active && !catalogError && catalog?.page !== page;
-  const hasMore = !!catalog && page * catalog.pageSize < catalog.total;
+  const hasMore = !!catalog && catalog.page * catalog.pageSize < catalog.total;
 
   function invalidate() {
     setCatalog(null);
