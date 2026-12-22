@@ -19,6 +19,7 @@ const initial: ImportRequest = {
   title: 'Desk tray',
   status: 'submitted',
   revision: 1,
+  membershipVersion: 'a'.repeat(64),
   projectId: null,
   createdAt: '2026-10-01T10:00:00.000Z',
   updatedAt: '2026-10-01T10:00:00.000Z',
@@ -27,6 +28,12 @@ const initial: ImportRequest = {
     notes: 'Please use the small profile.', createdAt: '2026-10-01T10:00:00.000Z',
   }],
   history: [{ id: 'event-1', actor: user, status: 'submitted', note: null, createdAt: '2026-10-01T10:00:00.000Z' }],
+};
+const joined: ImportRequest = {
+  ...initial, membershipVersion: 'b'.repeat(64),
+  submissions: [...initial.submissions, {
+    ...initial.submissions[0], id: 'submission-2', requester: { ...user, id: 'user-2', username: 'follower' },
+  }],
 };
 
 function response(body: unknown, status = 200) {
@@ -38,6 +45,8 @@ function setup(options: {
   match?: Partial<ImportMatch>;
   failSubmit?: boolean;
   conflict?: boolean;
+  membershipConflict?: boolean;
+  swatchConflict?: boolean;
   total?: number;
   failList?: boolean;
   items?: ImportRequest[];
@@ -50,7 +59,9 @@ function setup(options: {
     const method = init?.method || 'GET';
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
     calls.push({ path, method, body });
-    if (path === '/api/print-settings') return response({revision: 1, swatches: [], printers: []});
+    if (path === '/api/print-settings') return response({revision: 1, swatches: options.swatchConflict ? [{
+      id: 'swatch', version: failed ? 'new' : 'old', material: 'PLA', color: failed ? 'Green' : 'Blue', available: true,
+    }] : [], printers: []});
     if (path.startsWith('/api/imports?')) {
       if (options.failList && !failed) { failed = true; return response({ error: 'Import service unavailable' }, 503); }
       const page = Number(new URL(path, 'http://localhost').searchParams.get('page'));
@@ -59,9 +70,15 @@ function setup(options: {
     if (path === '/api/imports/check') return response({ source, projects: [], pending: null, ...options.match });
     if (path === '/api/imports' && method === 'POST') {
       if (options.failSubmit && !failed) { failed = true; throw new TypeError('Network unavailable'); }
+      if (options.swatchConflict && !failed) { failed = true; return response({ error: 'Swatch changed' }, 409); }
       return response({ request: current, joined: Boolean(options.match?.pending) }, 201);
     }
     if (path === '/api/imports/import-1' && method === 'PATCH') {
+      if (options.membershipConflict && !failed) {
+        failed = true;
+        current = joined;
+        return response({ error: 'Import submissions changed' }, 409);
+      }
       if (options.conflict && !failed) {
         failed = true;
         current = { ...current, revision: 2, status: 'awaiting_files' };
@@ -164,6 +181,25 @@ it('invalidates a source check when its URL changes', async () => {
   expect(calls.filter((call) => call.path === '/api/imports/check')).toHaveLength(1);
 });
 
+it('refreshes the palette after a conflict and requires reselecting a changed swatch', async () => {
+  const { calls } = setup({ swatchConflict: true, items: [] });
+  fireEvent.click(await screen.findByLabelText('PLA · Blue'));
+  await checkSource();
+  const submit = screen.getByRole('button', { name: 'Submit import' });
+  fireEvent.click(submit);
+  const green = await screen.findByLabelText('PLA · Green');
+  expect(green).toHaveProperty('checked', false);
+  fireEvent.click(submit);
+  expect(calls.filter(c => c.path === '/api/imports')).toHaveLength(1);
+  fireEvent.click(green);
+  fireEvent.click(submit);
+  await screen.findByText('Import submitted for operator review.');
+  expect(calls.filter(c => c.path === '/api/imports').map(c => c.body)).toMatchObject([
+    { print: { preference: { swatchId: 'swatch', swatchVersion: 'old' } } },
+    { print: { preference: { swatchId: 'swatch', swatchVersion: 'new' } } },
+  ]);
+});
+
 it('shows requester submissions and source links but no operator controls', async () => {
   setup();
   const card = await screen.findByRole('article', { name: 'Desk tray' });
@@ -187,6 +223,21 @@ it('accepts into Awaiting files without implying any files were acquired', async
   expect(screen.getAllByRole('link', { name: /Open website/ }).length).toBeGreaterThan(0);
 });
 
+it('withholds shared decisions until the operator can see everyone on the last page', async () => {
+  const { fetchMock } = setup({ operator: true, items: [{ ...initial, membershipVersion: undefined, nextSubmissions: 'more' }] });
+  const decline = await screen.findByRole('button', { name: 'Decline import' });
+  expect(decline.hasAttribute('disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Cancel import for everyone' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByText('Household submissions and history'));
+  fetchMock.mockResolvedValueOnce(response({ request: { ...joined, submissions: joined.submissions.slice(1) } }));
+  fireEvent.click(screen.getByRole('button', { name: 'Load more submissions' }));
+  await screen.findByText('follower');
+  fireEvent.change(screen.getByLabelText(/Decision note/), { target: { value: 'Unable to print' } });
+  fireEvent.click(decline);
+  const confirmation = screen.getByRole('group', { name: 'Confirm shared decision' });
+  expect(confirmation.textContent).toContain('maker, follower');
+});
+
 it.each(['decline', 'cancel'] as const)('requires a note to %s a shared import', async (action) => {
   const { calls } = setup({ operator: true });
   const name = action === 'decline' ? 'Decline import' : 'Cancel import for everyone';
@@ -198,7 +249,43 @@ it.each(['decline', 'cancel'] as const)('requires a note to %s a shared import',
   expect(calls.some(call => call.method === 'PATCH')).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: `Confirm ${action}` }));
   await screen.findByText(action === 'decline' ? 'Declined' : 'Canceled');
-  expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ action, expectedRevision: 1, note: 'Not suitable for our printer' });
+  expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({
+    action, expectedRevision: 1, expectedMembershipVersion: initial.membershipVersion, note: 'Not suitable for our printer',
+  });
+});
+
+it('invalidates a pending decision after a membership-only list refresh', async () => {
+  const items = [initial];
+  const { calls } = setup({ operator: true, items });
+  fireEvent.change(await screen.findByLabelText(/Decision note/), { target: { value: 'Not suitable' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel import for everyone' }));
+  expect(screen.getByRole('button', { name: 'Confirm cancel' })).toBeTruthy();
+  items[0] = joined;
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh imports' }));
+  await screen.findByText(/Review the submissions before confirming again/);
+  expect(screen.queryByRole('button', { name: 'Confirm cancel' })).toBeNull();
+  expect(calls.some(c => c.method === 'PATCH')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel import for everyone' }));
+  expect(screen.getByRole('group', { name: 'Confirm shared decision' }).textContent).toContain('follower');
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm cancel' }));
+  await waitFor(() => expect(calls.find(c => c.method === 'PATCH')?.body).toMatchObject({
+    action: 'cancel', expectedRevision: 1, expectedMembershipVersion: joined.membershipVersion,
+  }));
+});
+
+it('requires a fresh confirmation after a follower joins between review and decline', async () => {
+  const { calls } = setup({ operator: true, membershipConflict: true });
+  fireEvent.change(await screen.findByLabelText(/Decision note/), { target: { value: 'Not suitable' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Decline import' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm decline' }));
+  await screen.findByText('follower');
+  expect(screen.queryByRole('button', { name: 'Confirm decline' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Decline import' }));
+  expect(calls.filter(c => c.method === 'PATCH')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm decline' }));
+  await screen.findByText('Declined');
+  expect(calls.filter(c => c.method === 'PATCH').map(c => c.body?.expectedMembershipVersion))
+    .toEqual([initial.membershipVersion, joined.membershipVersion]);
 });
 
 it('refreshes stale revisions, retains the warning, and uses the latest revision on retry', async () => {

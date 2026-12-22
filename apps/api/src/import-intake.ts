@@ -1,23 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { displayNameSql } from './display-language.js';
-import { lstat, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
-import { libraryMutationLock, type createPool } from '@print-pantry/db';
+import { inTransaction, libraryMutationLock, withAdvisoryLock, withLockedClient, type createPool } from '@print-pantry/db';
 import {
   comparePaths, linkedLayout, orderedFiles, type ImportIntakeResult, type ImportMetadata, type ImportPlan, type ImportStatus,
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
-import { openLibraryFile } from './files.js';
+import { LibraryUnavailableError, openLibraryFile } from './files.js';
 import { importSource } from './import-sources.js';
 import { findImportMatches } from './imports.js';
+import { categoryId } from './library-publication.js';
+import { storedDirectories, syncDirectoryChain, syncStoredTree } from './publication-storage.js';
 import {
   hashStoredFile, importLimits, IntakeError, normalizeImportPath, organizeFiles, portablePath,
-  projectSlug, receiveUpload, safeDirectory, storageKey, storeStream, validateLinkedLayout, validatePlanPaths,
-  validateStorage, type ImportStorage, type StoredFile,
+  projectSlug, receiveUpload, safeDirectory, storageKey, storeJson, storeStream, validateLinkedLayout, validatePlanPaths,
+  validateStorage, type ImportStorage, type StorageIdentity, type StoredFile,
 } from './import-storage.js';
 
 type Pool = ReturnType<typeof createPool>;
@@ -25,9 +27,16 @@ type RequestRow = {
   id: string; status: ImportStatus; revision: number; title: string | null;
   source_url: string; source_key: string; project_id: string | null;
 };
+// Keep the root binding when edits invalidate the plan. The public plan and its original manifest digest stay unchanged.
+type IntakeSnapshot = { schemaVersion: 2; storage: StorageIdentity; plan: ImportPlan | null };
 type IntakeRow = {
-  request_id: string; plan: ImportPlan | null; last_error: string | null;
+  request_id: string; plan: IntakeSnapshot | ImportPlan | null; last_error: string | null;
   reserved_project_id: string | null; published_path: string | null;
+};
+type IntakeStorage = {
+  identity: StorageIdentity;
+  intake?: IntakeRow;
+  recheck(): Promise<void>;
 };
 type FileRow = {
   id: string; original_path: string; stored_path: string; content_hash: string; size_bytes: string;
@@ -52,28 +61,28 @@ const metadataSchema = {
   },
 } as const;
 
-async function transaction<T>(client: PoolClient, work: () => Promise<T>): Promise<T> {
-  await client.query('BEGIN');
-  try {
-    const value = await work();
-    await client.query('COMMIT');
-    return value;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  }
-}
-
 async function requestRow(client: PoolClient, id: string): Promise<RequestRow> {
   const result = await client.query<RequestRow>('SELECT * FROM import_requests WHERE id = $1', [id]);
   if (!result.rows[0]) throw new IntakeError('Import request not found', 404);
   return result.rows[0];
 }
 
-async function intakeRow(client: PoolClient, id: string): Promise<IntakeRow> {
+async function findIntake(client: PoolClient, id: string): Promise<IntakeRow | undefined> {
   const result = await client.query<IntakeRow>('SELECT * FROM import_intakes WHERE request_id = $1', [id]);
-  if (!result.rows[0]) throw new IntakeError('Prepare the import folder before uploading or processing files', 409);
   return result.rows[0];
+}
+
+function requireIntake(intake?: IntakeRow) {
+  if (!intake) throw new IntakeError('Prepare the import folder before uploading or processing files', 409);
+  return intake;
+}
+
+function reviewedPlan(value: IntakeRow['plan']) {
+  return value?.schemaVersion === 2 ? value.plan : value;
+}
+
+function snapshot(storage: StorageIdentity, plan: ImportPlan | null = null): IntakeSnapshot {
+  return { schemaVersion: 2, storage, plan };
 }
 
 async function activeFiles(client: PoolClient, id: string): Promise<StoredFile[]> {
@@ -89,24 +98,25 @@ async function activeFiles(client: PoolClient, id: string): Promise<StoredFile[]
 
 async function verifyInventory(root: string, directory: string, expected: string[]) {
   const remaining = new Set(expected);
+  const folders = storedDirectories(expected);
   let visited = 0;
   async function walk(path: string) {
     if (++visited > 16000) throw new IntakeError('Published directory exceeds inventory limits', 409);
     for (const entry of await readdir(join(root, directory, path), { withFileTypes: true })) {
       const relativePath = path ? `${path}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) await walk(relativePath);
+      if (entry.isDirectory() && folders.delete(relativePath)) await walk(relativePath);
       else if (!entry.isFile() || !remaining.delete(relativePath)) {
         throw new IntakeError('Published directory has unexpected files or symlinks; it will not be overwritten', 409);
       }
     }
   }
   await walk('');
-  if (remaining.size) throw new IntakeError('Published directory is incomplete; restore its expected files before retrying', 409);
+  if (remaining.size || folders.size) throw new IntakeError('Published directory is incomplete; restore its expected files before retrying', 409);
 }
 
 async function result(client: PoolClient, id: string, configured: boolean): Promise<ImportIntakeResult> {
   const row = await requestRow(client, id);
-  const intake = (await client.query<IntakeRow>('SELECT * FROM import_intakes WHERE request_id = $1', [id])).rows[0];
+  const intake = await findIntake(client, id);
   const uploads = await client.query<{ id: string; name: string; size: string; file_count: number }>(
     `SELECT u.id, u.name, u.size_bytes AS size,
        (SELECT count(*)::int FROM import_files f WHERE f.upload_id = u.id) AS file_count
@@ -118,7 +128,7 @@ async function result(client: PoolClient, id: string, configured: boolean): Prom
       configured, prepared: !!intake,
       uploads: uploads.rows.sort((a, b) => comparePaths(a.name, b.name))
         .map((u) => ({ id: u.id, name: u.name, size: Number(u.size), fileCount: u.file_count })),
-      plan: intake?.plan ?? null, lastError: intake?.last_error ?? null, publishedPath: intake?.published_path ?? null,
+      plan: reviewedPlan(intake?.plan ?? null), lastError: intake?.last_error ?? null, publishedPath: intake?.published_path ?? null,
     },
   };
 }
@@ -174,19 +184,30 @@ function normalizeMetadata(input: ImportMetadata): ImportMetadata {
   };
 }
 
-async function categoryId(client: PoolClient, category: string | null): Promise<string | null> {
-  if (!category) return null;
-  let parentId: string | null = null;
-  const parts = category.split('/');
-  for (let i = 0; i < parts.length; i++) {
-    const row: { rows: Array<{ id: string }> } = await client.query(
-      `INSERT INTO categories (name, relative_path, parent_id) VALUES ($1,$2,$3)
-       ON CONFLICT (relative_path) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
-      [parts[i], parts.slice(0, i + 1).join('/'), parentId],
-    );
-    parentId = row.rows[0].id;
+async function verifyLegacyIntake(client: PoolClient, id: string, root: string) {
+  // Older rows have no mount identity. Require evidence for retained originals (including removed uploads)
+  // and extracted files before accepting this root for any further writes.
+  const { rows } = await client.query<{ stored_path: string; content_hash: string; size_bytes: string }>(
+    `SELECT stored_path, content_hash, size_bytes FROM import_uploads WHERE request_id=$1
+     UNION SELECT stored_path, content_hash, size_bytes FROM import_files WHERE request_id=$1`, [id],
+  );
+  for (const file of rows) {
+    const current = await hashStoredFile(root, file.stored_path, { sync: true });
+    if (current.hash !== file.content_hash || current.size !== Number(file.size_bytes)) {
+      throw new IntakeError('Restore the original intake files before continuing this older import', 409);
+    }
   }
-  return parentId;
+  if (rows.length) await syncStoredTree(root, id, storedDirectories(rows.map((file) => file.stored_path.slice(id.length + 1))));
+}
+
+function intakeFailure(error: unknown) {
+  if (error instanceof IntakeError) return error;
+  const code = error instanceof Error && 'code' in error ? String(error.code) : '';
+  if (error instanceof LibraryUnavailableError ||
+      ['ENOSPC', 'EDQUOT', 'EROFS', 'EACCES', 'ENOENT', 'EIO', 'ENOTDIR', 'ESTALE', 'ENODEV', 'ENOTCONN'].includes(code)) {
+    return new IntakeError(`Import storage is unavailable${code ? ` (${code})` : ''}; verify mounts, permissions, and free space. Originals are retained.`, 503);
+  }
+  return new IntakeError('Import failed; originals are retained. Check the server log and retry the operation.', 500);
 }
 
 export function registerImportIntake(
@@ -195,66 +216,59 @@ export function registerImportIntake(
 ) {
   server.addContentTypeParser('application/octet-stream', (_request, stream, done) => done(null, stream));
 
-  async function operation<T>(
-    id: string, reply: FastifyReply,
-    work: (client: PoolClient) => Promise<T>, requiresStorage = true,
-  ) {
-    const client = await pool.connect();
-    let locked = false;
+  async function operation<T>(id: string, reply: FastifyReply, work: (client: PoolClient) => Promise<T>) {
     try {
-      const claim = await client.query<{ locked: boolean }>(
-        'SELECT pg_try_advisory_lock(hashtextextended($1,98419)) AS locked', [id],
-      );
-      locked = claim.rows[0].locked;
-      if (!locked) throw new IntakeError('Another operation is working on this import; refresh and retry', 409);
-      await requestRow(client, id);
-      if (requiresStorage) {
-        if (!storage) throw new IntakeError('Configure IMPORT_STORAGE_ROOT and MANAGED_LIBRARY_ROOT to enable file intake', 503);
-        await validateStorage(storage, legacyRoot);
-      }
-      return await work(client);
+      return await withLockedClient(pool, { id, namespace: 98419 }, async (client) => {
+        await requestRow(client, id);
+        try { return await work(client); }
+        catch (error) {
+          const failure = intakeFailure(error);
+          try { await client.query('UPDATE import_intakes SET last_error = $2 WHERE request_id = $1', [id, failure.message]); }
+          catch (recordError) { server.log.error({ err: recordError, importId: id }, 'Could not record import failure'); }
+          throw error;
+        }
+      }, () => { throw new IntakeError('Another operation is working on this import; refresh and retry', 409); });
     } catch (error) {
       server.log.error({ err: error, importId: id }, 'Import operation failed');
-      let message: string;
-      let status: number;
-      if (error instanceof IntakeError) {
-        message = error.message; status = error.status;
-      } else if (error instanceof Error && 'code' in error &&
-          ['ENOSPC', 'EROFS', 'EACCES', 'ENOENT', 'EIO', 'ENOTDIR'].includes(String(error.code))) {
-        message = `Import storage is unavailable (${error.code}); verify mounts, permissions, and free space. Originals are retained.`;
-        status = 503;
-      } else {
-        message = 'Import failed; originals are retained. Check the server log and retry the operation.';
-        status = 500;
-      }
-      if (locked) {
-        try { await client.query('UPDATE import_intakes SET last_error = $2 WHERE request_id = $1', [id, message]); }
-        catch (recordError) { server.log.error({ err: recordError, importId: id }, 'Could not record import failure'); }
-      }
-      return reply.code(status).send({ error: message });
-    } finally {
-      try {
-        if (locked) await client.query('SELECT pg_advisory_unlock(hashtextextended($1,98419))', [id]);
-      } finally { client.release(); }
+      const failure = intakeFailure(error);
+      return reply.code(failure.status).send({ error: failure.message });
     }
+  }
+
+  function storedOperation<T>(id: string, reply: FastifyReply, work: (client: PoolClient, roots: IntakeStorage) => Promise<T>) {
+    return operation(id, reply, async (client) => {
+      if (!storage) throw new IntakeError('Configure IMPORT_STORAGE_ROOT and MANAGED_LIBRARY_ROOT to enable file intake', 503);
+      const intake = await findIntake(client, id);
+      const identity = await validateStorage(storage, legacyRoot);
+      const check = (expected: StorageIdentity) => {
+        if (!isDeepStrictEqual(identity, expected)) {
+          throw new IntakeError('Import storage changed. Restore the approved intake and managed mounts before retrying.', 409);
+        }
+      };
+      if (intake?.plan?.schemaVersion === 2) check(intake.plan.storage);
+      else if (intake) await verifyLegacyIntake(client, intake.request_id, storage.intakeRoot);
+      const recheck = async () => check(await validateStorage(storage, legacyRoot));
+      return work(client, { identity, intake, recheck });
+    });
   }
 
   server.get<{ Params: { id: string } }>('/imports/:id/intake', {
     preHandler: auth.operatorOnly, schema: { params: idParams },
   }, async (request, reply) => operation(request.params.id, reply,
-    (client) => result(client, request.params.id, !!storage), false));
+    (client) => result(client, request.params.id, !!storage)));
 
   server.get<{ Params: { id: string; uploadId: string } }>('/imports/:id/files/:uploadId/original', {
     preHandler: auth.operatorOnly,
     schema: { params: { ...idParams, required: ['id', 'uploadId'], properties: {
       ...idParams.properties, uploadId: { type: 'string', pattern: uuid },
     } } },
-  }, async (request, reply) => operation(request.params.id, reply, async (client) => {
+  }, async (request, reply) => storedOperation(request.params.id, reply, async (client, roots) => {
     const upload = (await client.query<{ stored_path: string; name: string }>(
       'SELECT stored_path, name FROM import_uploads WHERE id = $1 AND request_id = $2',
       [request.params.uploadId, request.params.id],
     )).rows[0];
     if (!upload) throw new IntakeError('Original upload not found', 404);
+    await roots.recheck();
     const { handle } = await openLibraryFile(storage!.intakeRoot, upload.stored_path);
     reply.header('Content-Type', 'application/octet-stream');
     reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(upload.name.split('/').at(-1)!)}`);
@@ -265,11 +279,14 @@ export function registerImportIntake(
 
   server.post<{ Params: { id: string }; Body: { expectedRevision: number } }>('/imports/:id/prepare', {
     preHandler: auth.operatorOnly, schema: { params: idParams, body: revisionBody },
-  }, async (request, reply) => operation(request.params.id, reply, async (client) => {
+  }, async (request, reply) => storedOperation(request.params.id, reply, async (client, roots) => {
     const row = await requestRow(client, request.params.id);
     checkEditable(row, request.body.expectedRevision);
     await safeDirectory(storage!.intakeRoot, row.id);
-    await client.query('INSERT INTO import_intakes (request_id) VALUES ($1) ON CONFLICT DO NOTHING', [row.id]);
+    await syncDirectoryChain(storage!.intakeRoot, row.id);
+    await roots.recheck();
+    await client.query(`INSERT INTO import_intakes (request_id, plan) VALUES ($1,$2)
+      ON CONFLICT (request_id) DO UPDATE SET plan = EXCLUDED.plan WHERE import_intakes.plan IS NULL`, [row.id, snapshot(roots.identity)]);
     return result(client, row.id, true);
   }));
 
@@ -289,13 +306,13 @@ export function registerImportIntake(
           uploadKey: { type: 'string', pattern: uuid }, expectedRevision: revision,
         },
       } },
-    }, async (request, reply) => operation(request.params.id, reply, async (client) => {
+    }, async (request, reply) => storedOperation(request.params.id, reply, async (client, roots) => {
       const row = await requestRow(client, request.params.id);
       const prior = (await client.query<UploadRow>('SELECT * FROM import_uploads WHERE id = $1 AND request_id = $2',
         [request.query.uploadKey, row.id])).rows[0];
       if (!prior) checkEditable(row, request.query.expectedRevision);
       else if (!['awaiting_files', 'ready_for_review'].includes(row.status)) throw new IntakeError('This import is no longer accepting uploads', 409);
-      await intakeRow(client, row.id);
+      requireIntake(roots.intake);
       if (!request.body || typeof request.body.pipe !== 'function') throw new IntakeError('Upload files with application/octet-stream content type', 415);
       const totals = await client.query<{ count: number; bytes: string; files: number; expanded_bytes: string }>(
         `SELECT count(*)::int AS count, coalesce(sum(size_bytes),0)::text AS bytes,
@@ -306,7 +323,9 @@ export function registerImportIntake(
       if (!prior && (totals.rows[0].count >= importLimits.uploads || Number(totals.rows[0].bytes) >= importLimits.totalBytes)) {
         throw new IntakeError('This import reached its retained-upload count or size limit', 413);
       }
+      await roots.recheck();
       const received = await receiveUpload(request.body, storage!.intakeRoot, row.id, request.query.name);
+      await roots.recheck();
       if (prior) {
         await rm(join(storage!.intakeRoot, dirname(received.original.path)), { recursive: true, force: true });
         if (prior.content_hash !== received.original.hash || prior.name !== request.query.name || prior.removed_at) {
@@ -323,12 +342,15 @@ export function registerImportIntake(
         await rm(join(storage!.intakeRoot, dirname(received.original.path)), { recursive: true, force: true });
         throw new IntakeError('This import exceeds its total expanded-data limit', 413);
       }
-      await writeFile(join(storage!.intakeRoot, dirname(received.original.path), 'recovery.json'), JSON.stringify({
+      const batch = dirname(received.original.path);
+      await storeJson(join(storage!.intakeRoot, batch), 'recovery.json', {
         schemaVersion: 1, importId: row.id, uploadId: request.query.uploadKey,
         originalName: request.query.name, source: importSource(row.source_url),
         original: received.original, files: received.files,
-      }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-      await transaction(client, async () => {
+      });
+      const folders = storedDirectories(received.files.map((file) => file.storedPath.slice(batch.length + 1)));
+      await syncStoredTree(storage!.intakeRoot, batch, folders);
+      await inTransaction(client, async () => {
         await client.query(
           `INSERT INTO import_uploads (id, request_id, name, stored_path, content_hash, size_bytes)
            VALUES ($1,$2,$3,$4,$5,$6)`,
@@ -339,8 +361,9 @@ export function registerImportIntake(
            VALUES ($1,$2,$3,$4,$5,$6,$7)`,
           [file.id, row.id, request.query.uploadKey, file.originalPath, file.storedPath, file.hash, file.size],
         );
-        await client.query('UPDATE import_intakes SET plan = NULL, last_error = NULL WHERE request_id = $1', [row.id]);
+        await client.query('UPDATE import_intakes SET plan = $2, last_error = NULL WHERE request_id = $1', [row.id, snapshot(roots.identity)]);
         await updateStatus(client, row, 'awaiting_files', auth.currentUser(request));
+        await roots.recheck();
       });
       return result(client, row.id, true);
     }),
@@ -351,17 +374,18 @@ export function registerImportIntake(
     schema: { params: { ...idParams, required: ['id', 'uploadId'], properties: {
       ...idParams.properties, uploadId: { type: 'string', pattern: uuid },
     } }, body: revisionBody },
-  }, async (request, reply) => operation(request.params.id, reply, async (client) => {
+  }, async (request, reply) => storedOperation(request.params.id, reply, async (client, roots) => {
     const row = await requestRow(client, request.params.id);
     checkEditable(row, request.body.expectedRevision);
-    await transaction(client, async () => {
+    await inTransaction(client, async () => {
       const removed = await client.query(
         'UPDATE import_uploads SET removed_at = now() WHERE id = $1 AND request_id = $2 AND removed_at IS NULL RETURNING id',
         [request.params.uploadId, row.id],
       );
       if (!removed.rowCount) throw new IntakeError('Active upload not found', 404);
-      await client.query('UPDATE import_intakes SET plan = NULL, last_error = NULL WHERE request_id = $1', [row.id]);
+      await client.query('UPDATE import_intakes SET plan = $2, last_error = NULL WHERE request_id = $1', [row.id, snapshot(roots.identity)]);
       await updateStatus(client, row, 'awaiting_files', auth.currentUser(request));
+      await roots.recheck();
     });
     return result(client, row.id, true);
   }));
@@ -379,10 +403,10 @@ export function registerImportIntake(
         } },
       },
     } },
-  }, async (request, reply) => operation(request.params.id, reply, async (client) => {
+  }, async (request, reply) => storedOperation(request.params.id, reply, async (client, roots) => {
     const row = await requestRow(client, request.params.id);
     checkEditable(row, request.body.expectedRevision);
-    await intakeRow(client, row.id);
+    requireIntake(roots.intake);
     const files = await activeFiles(client, row.id);
     if (!files.length) throw new IntakeError('Upload model files before processing');
     for (const file of files) {
@@ -419,9 +443,10 @@ export function registerImportIntake(
       ...organized, duplicates: [],
     };
     plan.duplicates = await duplicates(client, row, plan);
-    await transaction(client, async () => {
-      await client.query('UPDATE import_intakes SET plan = $2, last_error = NULL WHERE request_id = $1', [row.id, JSON.stringify(plan)]);
+    await inTransaction(client, async () => {
+      await client.query('UPDATE import_intakes SET plan = $2, last_error = NULL WHERE request_id = $1', [row.id, snapshot(roots.identity, plan)]);
       await updateStatus(client, row, 'ready_for_review', auth.currentUser(request));
+      await roots.recheck();
     });
     return result(client, row.id, true);
   }));
@@ -431,34 +456,35 @@ export function registerImportIntake(
       ...revisionBody, required: ['expectedRevision', 'confirmDuplicates'],
       properties: { ...revisionBody.properties, confirmDuplicates: { type: 'boolean' } },
     } },
-  }, async (request, reply) => operation(request.params.id, reply, async (client) => {
+  }, async (request, reply) => storedOperation(request.params.id, reply, async (client, roots) => {
     let row = await requestRow(client, request.params.id);
     if (row.status === 'imported') return result(client, row.id, true);
     if (row.revision !== request.body.expectedRevision ||
         !['ready_for_review', 'publishing', 'catalog_pending'].includes(row.status)) {
       throw new IntakeError('Import changed or has no approved plan; refresh and review before publishing', 409);
     }
-    let intake = await intakeRow(client, row.id);
-    if (!intake.plan) throw new IntakeError('Process and review the files before publishing', 409);
-    const plan = intake.plan;
+    let intake = requireIntake(roots.intake);
+    const plan = reviewedPlan(intake.plan);
+    if (!plan) throw new IntakeError('Process and review the files before publishing', 409);
+    const legacy = intake.plan?.schemaVersion !== 2;
+    if (legacy && !intake.reserved_project_id) throw new IntakeError('Save and review this older plan again to approve the storage mounts', 409);
     if (row.status === 'ready_for_review') validateLinkedLayout(plan.files);
     validatePlanPaths(plan.files);
-    const claim = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1) AS locked', [libraryMutationLock]);
-    if (!claim.rows[0].locked) throw new IntakeError('A scan, publication, or migration is running; retry after it finishes', 409);
-    try {
+    return withAdvisoryLock(client, libraryMutationLock, async () => {
       const currentDuplicates = await duplicates(client, row, plan, intake.reserved_project_id ?? undefined);
       if (currentDuplicates.length && !request.body.confirmDuplicates) {
         throw new IntakeError('Matching source or file content already exists. Regenerate/review the plan and explicitly confirm a separate project', 409);
       }
+      await roots.recheck();
       if (!intake.reserved_project_id) {
-        await transaction(client, async () => {
+        await inTransaction(client, async () => {
           const id = (await client.query<{ id: string }>("SELECT nextval('project_id_seq')::text AS id")).rows[0].id;
           const path = `projects/${id}-${projectSlug(plan.metadata.name)}`;
           await client.query('UPDATE import_intakes SET reserved_project_id = $2, published_path = $3, last_error = NULL WHERE request_id = $1', [row.id, id, path]);
           await updateStatus(client, row, 'publishing', auth.currentUser(request));
         });
         row = await requestRow(client, row.id);
-        intake = await intakeRow(client, row.id);
+        intake = requireIntake(await findIntake(client, row.id));
       }
       const projectId = intake.reserved_project_id!;
       const finalPath = storageKey(intake.published_path!);
@@ -468,17 +494,23 @@ export function registerImportIntake(
         ...plan.metadata, source: importSource(row.source_url),
         files: plan.files.filter((file) => file.include),
       };
+      const paths = ['project.json', ...expectedManifest.files.map((file) => file.path)];
+      const folders = storedDirectories(paths);
       let exists = true;
       try { await lstat(join(storage!.managedRoot, finalPath)); } catch (error) {
         if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
         exists = false;
       }
       if (!exists) {
+        if (legacy || row.status === 'catalog_pending') {
+          throw new IntakeError('The reserved publication is missing. Restore its managed directory before retrying.', 409);
+        }
         const stage = `.staging/${row.id}-${randomUUID()}`;
+        await roots.recheck();
         const stageRoot = await safeDirectory(storage!.managedRoot, stage);
         try {
           const sourceFiles = new Map((await activeFiles(client, row.id)).map((file) => [file.id, file]));
-          for (const file of plan.files.filter((entry) => entry.include)) {
+          for (const file of expectedManifest.files) {
             const source = sourceFiles.get(file.id);
             if (!source) throw new IntakeError('The approved input inventory no longer exists', 409);
             const { handle } = await openLibraryFile(storage!.intakeRoot, source.storedPath);
@@ -487,16 +519,18 @@ export function registerImportIntake(
               if (copied.hash !== file.hash || copied.size !== file.size) throw new IntakeError('An original changed after review; publication stopped without replacing library files', 409);
             } finally { await handle.close(); }
           }
-          const manifestPath = join(storage!.managedRoot, stage, 'project.json');
-          await writeFile(manifestPath, JSON.stringify(expectedManifest, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-          const manifestHandle = await open(manifestPath, 'r');
-          try { await manifestHandle.sync(); } finally { await manifestHandle.close(); }
+          await storeJson(stageRoot, 'project.json', expectedManifest);
+          await syncStoredTree(storage!.managedRoot, stage, folders);
+          await roots.recheck();
           await safeDirectory(storage!.managedRoot, 'projects');
-          await rename(join(storage!.managedRoot, stage), join(storage!.managedRoot, finalPath));
-        } finally {
-          await rm(join(storage!.managedRoot, stage), { recursive: true, force: true });
+          await rename(stageRoot, join(storage!.managedRoot, finalPath));
+        } catch (error) {
+          await roots.recheck();
+          await rm(stageRoot, { recursive: true, force: true });
+          throw error;
         }
       }
+      await roots.recheck();
       const { handle: manifestHandle, stats: manifestStats } = await openLibraryFile(storage!.managedRoot, `${finalPath}/project.json`);
       try {
         if (manifestStats.size > importLimits.planBytes) throw new IntakeError('Published manifest exceeds its validation limit', 409);
@@ -505,28 +539,34 @@ export function registerImportIntake(
           throw new IntakeError('Destination is not the verified publication for this import; it will not be overwritten', 409);
         }
       } finally { await manifestHandle.close(); }
-      await verifyInventory(storage!.managedRoot, finalPath, [
-        'project.json', ...plan.files.filter((file) => file.include).map((file) => file.path),
-      ]);
+      await verifyInventory(storage!.managedRoot, finalPath, paths);
       const registered: Array<{
         id: string; versionId: string; path: string; hash: string; size: number;
         kind: ImportPlan['files'][number]['kind']; stats: Awaited<ReturnType<typeof hashStoredFile>>['stats'];
       }> = [];
-      for (const file of plan.files.filter((entry) => entry.include)) {
-        const verified = await hashStoredFile(storage!.managedRoot, `${finalPath}/${file.path}`);
+      for (const file of expectedManifest.files) {
+        const verified = await hashStoredFile(storage!.managedRoot, `${finalPath}/${file.path}`, { sync: true });
         if (verified.hash !== file.hash || verified.size !== file.size) throw new IntakeError('Published content differs from the approved plan; nothing will be overwritten', 409);
         registered.push({ ...file, stats: verified.stats });
       }
-      const generated = await hashStoredFile(storage!.managedRoot, `${finalPath}/project.json`);
+      const generated = await hashStoredFile(storage!.managedRoot, `${finalPath}/project.json`, { sync: true });
       registered.push({
         id: randomUUID(), versionId: randomUUID(), path: 'project.json',
         hash: generated.hash, size: generated.size, kind: 'document', stats: generated.stats,
       });
-      if (row.status !== 'catalog_pending') {
-        await transaction(client, () => updateStatus(client, row, 'catalog_pending', auth.currentUser(request)));
+      // A crash can leave the verified destination visible without either rename parent being durable.
+      // Repeat both barriers on recovery; never discard or replace the promoted tree on failure.
+      await syncStoredTree(storage!.managedRoot, finalPath, folders);
+      await syncDirectoryChain(storage!.managedRoot, '.staging');
+      await roots.recheck();
+      if (row.status !== 'catalog_pending' || legacy) {
+        await inTransaction(client, async () => {
+          if (legacy) await client.query('UPDATE import_intakes SET plan = $2 WHERE request_id = $1', [row.id, snapshot(roots.identity, plan)]);
+          if (row.status !== 'catalog_pending') await updateStatus(client, row, 'catalog_pending', auth.currentUser(request));
+        });
         row = await requestRow(client, row.id);
       }
-      await transaction(client, async () => {
+      await inTransaction(client, async () => {
         const category = await categoryId(client, plan.metadata.category);
         await client.query(
           `INSERT INTO projects (id, storage_kind, relative_path, name, category_id, description, tags, designer, source_url, license, notes)
@@ -558,9 +598,10 @@ export function registerImportIntake(
         await client.query('UPDATE import_requests SET project_id = $2, title = $3 WHERE id = $1', [row.id, projectId, plan.metadata.name]);
         await client.query('UPDATE import_intakes SET last_error = NULL WHERE request_id = $1', [row.id]);
         await updateStatus(client, row, 'imported', auth.currentUser(request));
+        await roots.recheck();
       });
       previews?.enqueue(projectId);
       return result(client, row.id, true);
-    } finally { await client.query('SELECT pg_advisory_unlock($1)', [libraryMutationLock]); }
+    }, () => { throw new IntakeError('A scan, publication, or migration is running; retry after it finishes', 409); });
   }));
 }

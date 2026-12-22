@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { LegacyLibraryScan } from './LegacyLibraryScan.js';
 
@@ -33,4 +33,28 @@ it('surfaces failed indexing instead of pretending it succeeded', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Index legacy library for migration' }));
   expect((await screen.findByRole('alert')).textContent).toContain('holding the library lock');
   expect(onIndexed).not.toHaveBeenCalled();
+});
+
+it('recovers from a polling error and re-enables indexing after an interrupted worker', async () => {
+  vi.useFakeTimers();
+  try {
+    const next = (state: string, lastError: string | null = null) =>
+      ({ configured: true, scan: { state, lastError, errors: [] } });
+    const request = vi.fn()
+      .mockResolvedValueOnce(next('running'))
+      .mockRejectedValueOnce(new Error('Temporarily offline'))
+      .mockResolvedValueOnce(next('failed', 'Legacy indexing was interrupted.'));
+    const onIndexed = vi.fn();
+    await act(async () => { render(<LegacyLibraryScan request={request} refresh={0} onIndexed={onIndexed} />); });
+    const button = screen.getByRole('button', { name: 'Index legacy library for migration' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(screen.getByRole('alert').textContent).toContain('Temporarily offline');
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(screen.getByRole('alert').textContent).toContain('interrupted');
+    expect(button.disabled).toBe(false);
+    expect(onIndexed).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(request).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
 });

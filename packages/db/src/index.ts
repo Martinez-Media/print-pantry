@@ -4,6 +4,8 @@ import * as schema from './schema.js';
 
 export { schema };
 export { runMigrations } from './migrate.js';
+export { assertMigrationHead } from './migration-ledger.js';
+export { inTransaction, transaction, withAdvisoryLock, withLockedClient } from './connection.js';
 export const libraryMutationLock = 98420;
 
 export function createPool(connectionString: string): Pool {

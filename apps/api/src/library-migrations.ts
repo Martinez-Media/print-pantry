@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
-import { libraryMutationLock, type createPool } from '@print-pantry/db';
+import { inTransaction as transaction, libraryMutationLock, withLockedClient, type createPool } from '@print-pantry/db';
 import {
   isProjectId, projectIdPattern, type LibraryMigrationJob, type LibraryMigrationProjectStatus,
   type LibraryReorganizationPlan, type LibraryReorganizationProject,
@@ -15,8 +15,7 @@ import type { CatalogOptions } from './catalog.js';
 import { openLibraryFile } from './files.js';
 import { hashStoredFile, IntakeError, pathKey, portablePath, safeDirectory, storageKey, storeStream, validatePlanPaths } from './import-storage.js';
 import {
-  inspectLibraryProject, libraryFileSelect, libraryPreviewLimits, libraryProjectSelect,
-  type LibraryFileRow, type LibraryProjectRow,
+  inspectLibraryProject, libraryFileSelect, libraryInventory, libraryPreviewLimits, type LibraryFileRow,
 } from './library-management.js';
 
 type Pool = ReturnType<typeof createPool>;
@@ -41,11 +40,6 @@ const identity = (stats: { dev: number; ino: number }) => ({ dev: String(stats.d
 const stagePath = (item: Item) => `projects/.migration-${item.id}`;
 const retainedPath = (item: Item) => `projects/.retained-${item.id}`;
 
-async function transaction<T>(client: PoolClient, work: () => Promise<T>) {
-  await client.query('BEGIN');
-  try { const result = await work(); await client.query('COMMIT'); return result; }
-  catch (error) { await client.query('ROLLBACK'); throw error; }
-}
 async function roots(options: CatalogOptions): Promise<RootIdentities> {
   if (!options.root) throw new IntakeError('Configure LEGACY_LIBRARY_ROOT to migrate an existing library', 503);
   if (!options.managedRoot) throw new IntakeError('Managed storage is not configured', 503);
@@ -95,13 +89,12 @@ async function jobRow(client: Connection, id: string) {
   return row;
 }
 async function catalog(client: Connection, ids: string[]) {
-  const rows = (await client.query<LibraryProjectRow>(`${libraryProjectSelect} WHERE p.id=ANY($1::bigint[]) ORDER BY p.id`, [ids])).rows;
-  if (rows.length !== ids.length || rows.some((row) => row.storage_kind !== 'legacy' || row.file_count > libraryPreviewLimits.files)) {
+  const inventory = await libraryInventory(client, ids);
+  if (inventory.rows.length !== ids.length || inventory.rows.some((row, i) =>
+    row.storage_kind !== 'legacy' || row.file_count !== inventory.files[i].length)) {
     throw new IntakeError('Project identity, storage, or inventory changed. Generate a fresh dry run.', 409);
   }
-  const files: LibraryFileRow[][] = [];
-  for (const row of rows) files.push((await client.query<LibraryFileRow>(libraryFileSelect, [row.id, libraryPreviewLimits.files + 1])).rows);
-  return { rows, files, fingerprint: digest([rows, ...files]) };
+  return inventory;
 }
 async function originalCatalog(client: Connection, item: Item) {
   const current = await catalog(client, [item.project_id]);
@@ -229,16 +222,8 @@ export class MigrationBusyError extends IntakeError {}
 
 export function createLibraryMigrationService(pool: Pool, options: CatalogOptions) {
   async function operation<T>(work: (client: PoolClient) => Promise<T>) {
-    const client = await pool.connect();
-    let locked = false;
-    try {
-      locked = (await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1) AS locked', [libraryMutationLock])).rows[0].locked;
-      if (!locked || options.indexer.getStatus().running) throw new MigrationBusyError('A scan, publication, or migration is running; retry after it finishes', 409);
-      return await work(client);
-    } finally {
-      try { if (locked) await client.query('SELECT pg_advisory_unlock($1)', [libraryMutationLock]); }
-      finally { client.release(); }
-    }
+    const busy = (): never => { throw new MigrationBusyError('A scan, publication, or migration is running; retry after it finishes', 409); };
+    return withLockedClient(pool, libraryMutationLock, client => options.indexer.getStatus().running ? busy() : work(client), busy);
   }
   return {
     get: async (id: string) => publicJob(pool, await jobRow(pool, id)),

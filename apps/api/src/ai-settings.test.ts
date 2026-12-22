@@ -18,6 +18,23 @@ beforeAll(async () => { await runMigrations(database); });
 beforeEach(async () => { await pool.query('DELETE FROM site_ai_settings'); listModels.mockClear(); });
 afterAll(async () => { await pool.query('DELETE FROM site_ai_settings'); await pool.end(); });
 
+it('allows edits during a slow provider call and rejects its stale result', async () => {
+  const id = randomUUID();
+  const saved = await service.save(0, id, update);
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const list = vi.fn(async () => { await pending; return [{ id: 'obsolete', name: 'Old', vision: false }]; });
+  const delayed = createAiSettingsService(pool, { encryptionKey, listModels: list });
+  const refresh = delayed.refreshModels(saved.revision, id);
+  await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+  try {
+    const change = await service.save(saved.revision, id, { ...update, name: 'New provider' });
+    expect(change.revision).toBe(saved.revision + 1);
+  } finally { finish(); }
+  await expect(refresh).rejects.toMatchObject({ status: 409 });
+  expect((await service.get()).providers[0]).toMatchObject({ name: 'New provider', models: [] });
+});
+
 it('encrypts stored credentials and never returns them to settings clients', async () => {
   const id = randomUUID();
   const saved = await service.save(0, id, update);

@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import type { FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
-import type { createPool } from '@print-pantry/db';
+import { transaction, type createPool } from '@print-pantry/db';
 import type { PrintIntent, PrintPreference, PrintSwatch } from '@print-pantry/contracts';
 import type { User } from './auth.js';
 import { libraryError } from './catalog.js';
@@ -11,6 +12,7 @@ type QueueState = { revision: number; selected_next_id: string | null };
 
 export const uuid = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 export const idSchema = { type: 'string', pattern: uuid } as const;
+export const choiceVersionSchema = { type: 'string', minLength: 1, maxLength: 128 } as const;
 export const idParams = { type: 'object', required: ['id'], properties: { id: idSchema } } as const;
 export const revisionSchema = { type: 'integer', minimum: 0 } as const;
 export const noteSchema = { type: ['string', 'null'], maxLength: 2000 } as const;
@@ -23,11 +25,11 @@ export const preferenceSchema = {
   type: 'object', additionalProperties: false, required: ['kind'],
   properties: {
     kind: { type: 'string', enum: ['operator', 'swatch', 'special'] },
-    swatchId: idSchema, description: { type: 'string', pattern: '\\S', maxLength: 2000 },
+    swatchId: idSchema, swatchVersion: choiceVersionSchema, description: { type: 'string', pattern: '\\S', maxLength: 2000 },
   },
   oneOf: [
     { properties: { kind: { const: 'operator' } }, maxProperties: 1 },
-    { properties: { kind: { const: 'swatch' } }, required: ['swatchId'], maxProperties: 2 },
+    { properties: { kind: { const: 'swatch' }, description: false }, required: ['swatchId'] },
     { properties: { kind: { const: 'special' } }, required: ['description'], maxProperties: 2 },
   ],
 } as const;
@@ -37,7 +39,7 @@ export const intentSchema = {
 } as const;
 
 export class RequestError extends Error {
-  constructor(readonly status: number, message: string, readonly currentRevision?: number) {
+  constructor(readonly status: number, message: string, readonly currentRevision?: number, readonly code?: 'file_unavailable') {
     super(message);
   }
 }
@@ -46,6 +48,7 @@ export function errorReply(reply: FastifyReply, error: unknown) {
   if (!(error instanceof RequestError)) return libraryError(reply, error);
   return reply.code(error.status).send({
     error: error.message,
+    code: error.code,
     ...(error.currentRevision === undefined ? {} : { currentRevision: error.currentRevision }),
   });
 }
@@ -78,28 +81,25 @@ export async function recordProjectSubmission(
   return rows[0].id;
 }
 
+export function choiceVersion(...fields: unknown[]) {
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+}
+
+export function swatchVersion({ id, material, color, hex, available }: PrintSwatch) {
+  return choiceVersion(id, material, color, hex, available);
+}
+
 export async function swatchFor(client: PoolClient, preference?: PrintPreference) {
   if (preference?.kind !== 'swatch') return null;
   const [swatch] = (await client.query<PrintSwatch>(
     'SELECT * FROM print_swatches WHERE id = $1 AND available FOR SHARE', [preference.swatchId],
   )).rows;
   if (!swatch) throw new RequestError(409, 'Swatch is unavailable; refresh and choose another preference');
-  return swatch;
-}
-
-export async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>, readOnly = false): Promise<T> {
-  const client = await pool.connect();
-  try {
-    await client.query(readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
-    const result = await work(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
+  // Check after replay lookup so already accepted, pre-version submissions still replay.
+  if (preference.swatchVersion !== swatchVersion(swatch)) {
+    throw new RequestError(409, 'Swatch changed; refresh and choose the material and color again');
   }
+  return swatch;
 }
 
 export function readQueue<T>(pool: Pool, work: (client: PoolClient) => Promise<T>) {

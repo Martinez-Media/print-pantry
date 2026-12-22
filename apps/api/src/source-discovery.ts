@@ -3,7 +3,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
-import type { createPool } from '@print-pantry/db';
+import { inTransaction, withLockedClient, type createPool } from '@print-pantry/db';
 import { isProjectId, projectIdPattern, type SourceDiscoveryCandidate, type SourceDiscoveryPreview } from '@print-pantry/contracts';
 import type { createAuth } from './auth.js';
 import { openLibraryFile } from './files.js';
@@ -83,21 +83,15 @@ export function registerSourceDiscovery(
 ) {
   const rootOf = (project: Inputs['project']) => project.storage_kind === 'managed' ? roots.managedRoot : roots.root;
   async function operation<T>(id: string, reply: FastifyReply, work: (client: PoolClient) => Promise<T>) {
-    const client = await pool.connect();
-    let locked = false;
     try {
-      const result = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(hashtextextended($1,98421)) AS locked', [id]);
-      locked = result.rows[0].locked;
-      if (!locked) throw new DiscoveryError('Source discovery is already running for this project; retry shortly', 409);
-      return await work(client);
+      return await withLockedClient(pool, { id, namespace: 98421 }, work, () => {
+        throw new DiscoveryError('Source discovery is already running for this project; retry shortly', 409);
+      });
     } catch (error) {
       server.log.error({ err: error, projectId: id }, 'Source discovery operation failed');
       return reply.code(error instanceof DiscoveryError ? error.status : 500).send({
         error: error instanceof DiscoveryError ? error.message : 'Source discovery failed. No library files were changed; check the server log.',
       });
-    } finally {
-      try { if (locked) await client.query('SELECT pg_advisory_unlock(hashtextextended($1,98421))', [id]); }
-      finally { client.release(); }
     }
   }
 
@@ -221,8 +215,7 @@ export function registerSourceDiscovery(
           throw new DiscoveryError('Source evidence is unavailable or changed; restore storage and discover again before approving', 409);
         }
       }
-      await client.query('BEGIN');
-      try {
+      return inTransaction(client, async () => {
         await client.query('SELECT id FROM projects WHERE id=$1 FOR UPDATE', [state.project.id]);
         if (fingerprint(await inputs(client, state.project.id)) !== row.snapshot.fingerprint) throw new DiscoveryError('Project changed during approval; discover again', 409);
         for (const candidate of selected) {
@@ -239,12 +232,8 @@ export function registerSourceDiscovery(
            WHERE id=$1 RETURNING snapshot,approved_candidate_ids,applied_at`,
           [request.params.previewId, JSON.stringify(ids), auth.currentUser(request).id],
         );
-        await client.query('COMMIT');
         return publicPreview(saved.rows[0]);
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-      }
+      });
     }),
   );
 }

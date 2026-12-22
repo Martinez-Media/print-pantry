@@ -30,7 +30,7 @@ function setup(options: { prepared?: boolean; plan?: ImportPlan; configured?: bo
   const calls: Array<{ path: string; init?: RequestInit; body?: Record<string, unknown> }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
-    const body = init?.headers && (init.headers as Record<string, string>)['Content-Type'] === 'application/json'
+    const body = init && new Headers(init.headers).get('Content-Type') === 'application/json'
       ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
     calls.push({ path, init, body });
     if (!init?.method) return response(structuredClone(result));
@@ -110,7 +110,9 @@ it('prepares, uploads ZIP and regular files sequentially, then explicitly proces
   expect(uploads.map((call) => new URL(call.path, 'http://localhost').searchParams.get('expectedRevision'))).toEqual(['2', '3']);
   expect(uploads[0].init?.body).toBe(archive);
   expect(uploads[1].init?.body).toBe(mesh);
-  expect(uploads[0].init?.headers).toEqual({ 'Content-Type': 'application/octet-stream', 'X-Expected-Operator': 'operator-1' });
+  const headers = new Headers(uploads[0].init?.headers);
+  expect(headers.get('Content-Type')).toBe('application/octet-stream');
+  expect(headers.get('X-Expected-Operator')).toBe('operator-1');
   expect(calls.some((call) => call.path.endsWith('/plan'))).toBe(false);
   expect((screen.getByRole('button', { name: 'Process files' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Project title'), { target: { value: 'My assembly' } });

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, extname, join, relative, resolve } from 'node:path';
+import { lstat, mkdir, open, realpath, rm } from 'node:fs/promises';
+import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
@@ -108,13 +108,17 @@ export function projectSlug(name: string) {
     .toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 90).replace(/_+$/g, '') || 'print';
 }
 
-export async function safeDirectory(root: string, path = '') {
-  const targetRoot = resolve(root);
-  await mkdir(targetRoot, { recursive: true, mode: 0o700 });
-  if (!(await lstat(targetRoot)).isDirectory() || await realpath(targetRoot) !== targetRoot) {
+async function rootIdentity(root: string) {
+  const path = resolve(root);
+  const stats = await lstat(path, { bigint: true });
+  if (!stats.isDirectory() || await realpath(path) !== path) {
     throw new IntakeError('Import storage root must be a real directory without symlink components', 503);
   }
-  let current = targetRoot;
+  return { path, dev: String(stats.dev), ino: String(stats.ino) };
+}
+
+export async function safeDirectory(root: string, path = '') {
+  let current = (await rootIdentity(root)).path;
   if (path) for (const part of storageKey(path).split('/')) {
     current = join(current, part);
     await mkdir(current, { mode: 0o700 }).catch((error: unknown) => {
@@ -125,39 +129,59 @@ export async function safeDirectory(root: string, path = '') {
   return current;
 }
 
-export async function validateStorage(storage: ImportStorage, legacyRoot?: string) {
+function checkSeparation(storage: ImportStorage, legacyRoot?: string) {
   const roots = [storage.intakeRoot, storage.managedRoot, ...(legacyRoot ? [legacyRoot] : [])].map((root) => resolve(root));
-  function separate(paths: string[]) {
-    for (let i = 0; i < paths.length; i++) for (let j = i + 1; j < paths.length; j++) {
-      const path = relative(paths[i], paths[j]);
-      const reverse = relative(paths[j], paths[i]);
-      if (!path || (!path.startsWith('..') && path !== '..') || (!reverse.startsWith('..') && reverse !== '..')) {
-        throw new IntakeError('Intake, managed, and legacy storage roots must be separate, non-nested directories', 503);
-      }
+  for (const [i, root] of roots.entries()) for (const [j, other] of roots.entries()) {
+    const path = relative(root, other);
+    if (i !== j && path !== '..' && !path.startsWith(`..${sep}`)) {
+      throw new IntakeError('Intake, managed, and legacy storage roots must be separate, non-nested directories', 503);
     }
   }
-  separate(roots);
-  await safeDirectory(storage.intakeRoot);
-  await safeDirectory(storage.managedRoot);
-  const writableIdentities = await Promise.all([storage.intakeRoot, storage.managedRoot].map((root) => lstat(root)));
-  if (writableIdentities[0].dev === writableIdentities[1].dev && writableIdentities[0].ino === writableIdentities[1].ino) {
-    throw new IntakeError('Intake and managed roots must not be mounts of the same directory', 503);
-  }
-  if (!legacyRoot) {
-    separate([await realpath(storage.intakeRoot), await realpath(storage.managedRoot)]);
-    return;
-  }
-  let canonicalLegacy = roots[2];
+}
+
+async function checkLegacy(storage: ImportStorage, legacyRoot?: string) {
+  checkSeparation(storage, legacyRoot);
+  if (!legacyRoot) return;
   try {
-    canonicalLegacy = await realpath(legacyRoot);
-    const legacyIdentity = await lstat(canonicalLegacy);
-    if (writableIdentities.some((stats) => stats.dev === legacyIdentity.dev && stats.ino === legacyIdentity.ino)) {
-      throw new IntakeError('Writable storage must not be another mount of the legacy source directory', 503);
-    }
+    const canonical = await realpath(legacyRoot);
+    checkSeparation(storage, canonical);
+    return await rootIdentity(canonical);
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
   }
-  separate([await realpath(storage.intakeRoot), await realpath(storage.managedRoot), canonicalLegacy]);
+}
+
+// Only explicit development/test setup may create the configured roots.
+export async function provisionStorage(storage: ImportStorage, legacyRoot?: string) {
+  await checkLegacy(storage, legacyRoot);
+  for (const root of [storage.intakeRoot, storage.managedRoot]) {
+    const missing: string[] = [];
+    let parent = resolve(root);
+    for (;;) {
+      try { await rootIdentity(parent); break; }
+      catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT') || dirname(parent) === parent) throw error;
+        missing.push(parent);
+        parent = dirname(parent);
+      }
+    }
+    for (const path of missing.reverse()) await mkdir(path, { mode: 0o700 });
+  }
+  return validateStorage(storage, legacyRoot);
+}
+
+export type StorageIdentity = Awaited<ReturnType<typeof validateStorage>>;
+
+export async function validateStorage(storage: ImportStorage, legacyRoot?: string) {
+  const legacy = await checkLegacy(storage, legacyRoot);
+  const [intake, managed] = await Promise.all([rootIdentity(storage.intakeRoot), rootIdentity(storage.managedRoot)]);
+  if (intake.dev === managed.dev && intake.ino === managed.ino) {
+    throw new IntakeError('Intake and managed roots must not be mounts of the same directory', 503);
+  }
+  if (legacy && [intake, managed].some((root) => root.dev === legacy.dev && root.ino === legacy.ino)) {
+    throw new IntakeError('Writable storage must not be another mount of the legacy source directory', 503);
+  }
+  return { intake, managed };
 }
 
 export async function storeStream(
@@ -186,6 +210,11 @@ export async function storeStream(
   }
 }
 
+export async function storeJson(root: string, path: string, value: unknown) {
+  const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  await storeStream(Readable.from(bytes), root, path, bytes.length);
+}
+
 async function openZip(path: string): Promise<yauzl.ZipFile> {
   return new Promise((resolveZip, reject) => {
     yauzl.open(path, { lazyEntries: true, strictFileNames: true, validateEntrySizes: true, autoClose: false }, (error, zip) => {
@@ -201,26 +230,28 @@ export async function receiveUpload(
 ): Promise<{ original: { path: string; hash: string; size: number }; files: StoredFile[] }> {
   sourcePath(name);
   const batch = `${requestId}/batches/${randomUUID()}`;
-  await safeDirectory(root, batch);
+  const batchRoot = await safeDirectory(root, batch);
+  const identity = await rootIdentity(batchRoot);
   try {
-    await writeFile(join(root, batch, 'receipt.json'), JSON.stringify({
+    await storeJson(batchRoot, 'receipt.json', {
       schemaVersion: 1, importId: requestId, originalName: name, receivedAt: new Date().toISOString(),
-    }) + '\n', { flag: 'wx', mode: 0o600 });
-    return await expandUpload(stream, root, name, batch, limits);
+    });
+    return await expandUpload(stream, batchRoot, name, batch, limits);
   } catch (error) {
-    await rm(join(root, batch), { recursive: true, force: true });
+    const current = await rootIdentity(batchRoot);
+    if (current.dev === identity.dev && current.ino === identity.ino) await rm(batchRoot, { recursive: true, force: true });
     throw error;
   }
 }
 
-async function expandUpload(stream: Readable, root: string, name: string, batch: string, limits: typeof importLimits) {
+async function expandUpload(stream: Readable, batchRoot: string, name: string, batch: string, limits: typeof importLimits) {
   const originalPath = `${batch}/original`;
-  const original = await storeStream(stream, root, originalPath, limits.uploadBytes);
+  const original = await storeStream(stream, batchRoot, 'original', limits.uploadBytes);
   const files: StoredFile[] = [];
   if (extname(name).toLowerCase() !== '.zip') {
     files.push({ id: randomUUID(), originalPath: name, storedPath: originalPath, hash: original.hash, size: original.size });
   } else {
-    const zip = await openZip(join(root, originalPath));
+    const zip = await openZip(join(batchRoot, 'original'));
     let count = 0;
     let expanded = 0;
     const paths = new Set<string>();
@@ -250,11 +281,11 @@ async function expandUpload(stream: Readable, root: string, name: string, batch:
                 zip.openReadStream(entry, (error, file) => error || !file
                   ? rejectStream(new IntakeError('ZIP entry could not be read')) : resolveStream(file));
               });
-              const storedPath = `${batch}/extracted/${randomUUID()}`;
-              const stored = await storeStream(input, root, storedPath, limits.expandedBytes - expanded);
+              const key = `extracted/${randomUUID()}`;
+              const stored = await storeStream(input, batchRoot, key, limits.expandedBytes - expanded);
               if (stored.crc !== entry.crc32) throw new IntakeError('ZIP entry checksum mismatch; obtain a fresh archive');
               expanded += stored.size;
-              files.push({ id: randomUUID(), originalPath: path, storedPath, hash: stored.hash, size: stored.size });
+              files.push({ id: randomUUID(), originalPath: path, storedPath: `${batch}/${key}`, hash: stored.hash, size: stored.size });
             }
             zip.readEntry();
           })().catch(reject);
@@ -319,13 +350,14 @@ export function organizeFiles(files: StoredFile[]): { files: ImportPlanFile[]; w
   return { files: result, warnings };
 }
 
-export async function hashStoredFile(root: string, path: string) {
+export async function hashStoredFile(root: string, path: string, options?: { sync: boolean }) {
   const { handle, stats } = await openLibraryFile(root, path);
   try {
     const hash = createHash('sha256');
     for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
     const after = await handle.stat();
     if (after.size !== stats.size || after.mtimeMs !== stats.mtimeMs) throw new IntakeError('A stored file changed while verifying it', 409);
+    if (options?.sync) await handle.sync();
     return { hash: hash.digest('hex'), size: stats.size, stats };
   } finally { await handle.close(); }
 }

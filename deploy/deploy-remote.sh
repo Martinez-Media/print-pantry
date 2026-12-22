@@ -47,7 +47,7 @@ check_rollback_source() {
   if [ -n "$id" ]; then
     check_location "$1"
     actual=$("$docker" inspect -f '{{.Image}}' "$id")
-    [ "$actual" = "$2" ] || check_revision "$actual" "$current"
+    [ "$actual" = "$2" ] || [ "$actual" = "$3" ] || fail "unrecorded $1 image; refusing rollback"
   fi
 }
 check_release() {
@@ -73,15 +73,30 @@ fi
 container db
 database=$id
 if [ "$action" = rollback ]; then
-  read -r previous_db from to api api_id web web_id < release.previous
+  read -r previous_db from to api api_id web web_id attempted_api_id attempted_web_id < release.previous
   [ "$database:$target:$current" = "$previous_db:$from:$to" ] || fail 'stale rollback record'
   expected=$(release_images "localhost/print-pantry-api:$current" "localhost/print-pantry-web:$current")
-  [ "$(cat release.json)" = "$expected" ] || fail 'rollback does not match active override'
+  restored=$(release_images "$api" "$web")
+  active=$(cat release.json)
+  [ "$active" = "$expected" ] || [ "$active" = "$restored" ] || fail 'rollback does not match active override'
   [ "$(image_id "$api")" = "$api_id" ] && [ "$(image_id "$web")" = "$web_id" ] || fail 'rollback images missing or changed'
   check_revision "$api_id" "$target"
   check_revision "$web_id" "$target"
-  check_rollback_source api "$api_id"
-  check_rollback_source web "$web_id"
+  # Older records store only the original pair. Resolve the attempted pair
+  # from the revision-specific tags before validating any surviving containers.
+  if [ -z "$attempted_api_id$attempted_web_id" ]; then
+    attempted_api_id=$(image_id "localhost/print-pantry-api:$current")
+    attempted_web_id=$(image_id "localhost/print-pantry-web:$current")
+  fi
+  check_revision "$attempted_api_id" "$current"
+  check_revision "$attempted_web_id" "$current"
+  check_rollback_source api "$api_id" "$attempted_api_id"
+  check_rollback_source web "$web_id" "$attempted_web_id"
+  if [ "$active" = "$restored" ] && [ -f release.rollback-complete ] &&
+     cmp -s release.previous release.rollback-complete; then
+    verify
+    exit 0
+  fi
 elif [ "$action" = verify ] && [ "$target" != - ]; then
   check_release "$target"
 else
@@ -94,12 +109,15 @@ else
     [ "$current" != "$target" ] || fail 'already at requested revision'
     api_id=$(image_id "$api")
     web_id=$(image_id "$web")
-    printf '%s %s %s %s %s %s %s\n' "$database" "$current" "$target" "$api" "$api_id" "$web" "$web_id" > .release-lock/previous
+    previous="$database $current $target $api $api_id $web $web_id"
     cat <&3 > .release-lock/images.tar.gz
     checksum=$(sha256sum .release-lock/images.tar.gz)
     [ "${checksum%% *}" = "$digest" ] || fail 'transferred archive checksum mismatch'
     "$docker" load -i .release-lock/images.tar.gz
     check_release "$target"
+    next_api_id=$(image_id "$api")
+    next_web_id=$(image_id "$web")
+    printf '%s %s %s\n' "$previous" "$next_api_id" "$next_web_id" > .release-lock/previous
   else
     target=$current
   fi
@@ -108,8 +126,12 @@ fi
 if [ "$action" != verify ]; then
   release_images "$api" "$web" > .release-lock/images.json
   "$docker" compose -p "$project" -f compose.json -f ingress.json -f .release-lock/images.json config -q
-  if [ "$action" = update ]; then mv .release-lock/previous release.previous; fi
+  if [ "$action" = update ]; then
+    rm -f release.rollback-complete
+    mv .release-lock/previous release.previous
+  fi
   mv .release-lock/images.json release.json
   compose up -d --no-build --no-deps --force-recreate --pull never --wait --wait-timeout 180 api web
 fi
 verify
+if [ "$action" = rollback ]; then cp release.previous release.rollback-complete; fi

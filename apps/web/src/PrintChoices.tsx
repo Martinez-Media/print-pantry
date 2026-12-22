@@ -10,10 +10,19 @@ export function preferenceName(pref?: PrintPreference | null, swatch?: PrintSwat
   return 'Operator choice';
 }
 
-export function PrintChoices({ value, onChange }: { value: PrintIntent; onChange: (value: PrintIntent) => void }) {
-  const settings = useResource<PrintSettings>('/api/print-settings');
+export function usePrintSettings() {
+  return useResource<PrintSettings>('/api/print-settings');
+}
+
+export function PrintChoices({ value, onChange, settings }: {
+  value: PrintIntent; onChange: (value: PrintIntent) => void; settings: ReturnType<typeof usePrintSettings>;
+}) {
   const name = useId();
   const choose = (preference: PrintPreference) => onChange({ ...value, preference });
+  const swatches = settings.data?.swatches.filter(s => s.available);
+  const { preference } = value;
+  const chosen = preference.kind === 'swatch' && swatches?.find(s =>
+    s.id === preference.swatchId && s.version === preference.swatchVersion);
   return <div className="print-choices">
     <label>Quantity<input type="number" min={1} max={100} step={1} required value={value.quantity || ''}
       onChange={e => onChange({ ...value, quantity: Number(e.target.value) })} /></label>
@@ -21,10 +30,12 @@ export function PrintChoices({ value, onChange }: { value: PrintIntent; onChange
       onChange={e => onChange({ ...value, variantNote: e.target.value })} placeholder="Optional: size, fit or model profile" /></label>
     <fieldset><legend>Material and color</legend>
       {settings.error && <p role="alert">Could not load the palette: {settings.error} <button className="text-button" type="button" onClick={settings.reload}>Retry palette</button></p>}
+      {swatches && preference.kind === 'swatch' && !chosen &&
+        <p role="alert">The palette changed. Review and choose your material and color again.</p>}
       <div className="choice-list">
-        <label><input type="radio" name={name} checked={value.preference.kind === 'operator'} onChange={() => choose({ kind: 'operator' })} />Operator choice</label>
-        {settings.data?.swatches.filter(s => s.available).map(s => <label key={s.id}>
-          <input type="radio" name={name} checked={value.preference.kind === 'swatch' && value.preference.swatchId === s.id} onChange={() => choose({ kind: 'swatch', swatchId: s.id })} />
+        <label><input type="radio" name={name} required checked={preference.kind === 'operator'} onChange={() => choose({ kind: 'operator' })} />Operator choice</label>
+        {swatches?.map(s => <label key={s.id}>
+          <input type="radio" name={name} checked={chosen === s} onChange={() => choose({ kind: 'swatch', swatchId: s.id, swatchVersion: s.version })} />
           <span className="swatch-dot" aria-hidden="true" style={{ backgroundColor: s.hex }} />{s.material} · {s.color}
         </label>)}
         <label><input type="radio" name={name} checked={value.preference.kind === 'special'} onChange={() => choose({ kind: 'special', description: '' })} />Special request</label>

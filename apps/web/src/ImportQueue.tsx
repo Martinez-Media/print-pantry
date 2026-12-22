@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import type { HouseholdUser, ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, SubmitImport } from '@print-pantry/contracts';
 import { ImportIntake } from './ImportIntake.js';
 import { ApiError as ImportApiError, apiRequest as request, errorMessage as message } from './api.js';
-import { defaultIntent, preferenceName, PrintChoices } from './PrintChoices.js';
+import { defaultIntent, preferenceName, PrintChoices, usePrintSettings } from './PrintChoices.js';
 import { useSubmissionKey } from './useSubmissionKey.js';
 
 const labels: Record<ImportStatus, string> = {
@@ -38,6 +38,7 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
   const [url, setUrl] = useState('');
   const [intent, setIntent] = useState<'print' | 'save'>('print');
   const [print, setPrint] = useState(defaultIntent);
+  const settings = usePrintSettings();
   const [projectId, setProjectId] = useState('');
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
@@ -84,6 +85,7 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
       clear();
       onSubmitted(result);
     } catch (reason) {
+      if (reason instanceof ImportApiError && reason.status === 409) settings.reload();
       setError(message(reason));
     } finally {
       setBusy(false);
@@ -99,7 +101,7 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
       <fieldset disabled={busy}><legend>What would you like?</legend><div className="choice-list">
         <label><input type="radio" name="link-intent" checked={intent === 'print'} onChange={() => setIntent('print')} />Request a print</label>
         <label><input type="radio" name="link-intent" checked={intent === 'save'} onChange={() => setIntent('save')} />Save to library only</label>
-      </div>{intent === 'print' && <PrintChoices value={print} onChange={setPrint} />}</fieldset>
+      </div>{intent === 'print' && <PrintChoices settings={settings} value={print} onChange={setPrint} />}</fieldset>
       <label>Notes (optional)<textarea value={notes} disabled={busy} maxLength={2000} rows={3} onChange={(event) => setNotes(event.target.value)} /></label>
       <button className="button button-outline" disabled={busy} type="submit">{busy ? 'Please wait…' : 'Check source'}</button>
     </form>
@@ -124,30 +126,63 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
   </section>;
 }
 
+type SharedDecision = { action: 'decline' | 'cancel'; expectedRevision: number; expectedMembershipVersion: string };
+
 function ImportCard({ item, user, onChanged }: { item: ImportRequest; user: HouseholdUser; onChanged: () => void }) {
   const operator = user.role === 'operator';
   const [detail, setDetail] = useState(item);
-  const [confirm, setConfirm] = useState<'decline' | 'cancel'>();
+  const [pending, setPending] = useState<SharedDecision>();
+  const confirm = pending?.expectedRevision === detail.revision && pending.expectedMembershipVersion === detail.membershipVersion
+    ? pending : undefined;
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const active = ['submitted', 'awaiting_files', 'ready_for_review'].includes(detail.status);
   useEffect(() => { setDetail(item); }, [item]);
-  useEffect(() => { setConfirm(undefined); }, [detail.revision]);
 
-  async function action(action: 'accept' | 'decline' | 'cancel') {
-    if (action !== 'accept' && !note.trim()) {
+  async function loadSubmissions() {
+    const cursor = detail.nextSubmissions;
+    if (!cursor || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await request<{ request: ImportRequest }>(
+        `/api/imports/${encodeURIComponent(detail.id)}?submissions=${encodeURIComponent(cursor)}`);
+      setDetail(current => current.nextSubmissions === cursor && current.revision === result.request.revision
+        ? { ...result.request, submissions: [...current.submissions, ...result.request.submissions] }
+        : current);
+      if (detail.revision !== result.request.revision) onChanged();
+    } catch (reason) {
+      setError(message(reason));
+      if (reason instanceof ImportApiError && reason.status === 409) onChanged();
+    } finally { setBusy(false); }
+  }
+
+  function review(action: SharedDecision['action']) {
+    if (!note.trim()) {
       setError('A note is required to decline or cancel an import.');
       return;
     }
-    if (action !== 'accept' && confirm !== action) { setConfirm(action); setError(''); return; }
-    setConfirm(undefined);
+    if (!detail.membershipVersion) {
+      setError('Refresh imports to review everyone affected before confirming.');
+      return;
+    }
+    setError('');
+    setPending({ action, expectedRevision: detail.revision, expectedMembershipVersion: detail.membershipVersion });
+  }
+
+  async function decide(decision: SharedDecision | { action: 'accept'; expectedRevision: number }) {
+    if (decision.action !== 'accept' && !note.trim()) {
+      setError('A note is required to decline or cancel an import.');
+      return;
+    }
+    setPending(undefined);
     setBusy(true);
     setError('');
     try {
       const result = await request<{ request: ImportRequest }>(`/api/imports/${encodeURIComponent(detail.id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ action, expectedRevision: detail.revision, ...(note.trim() ? { note: note.trim() } : {}) }),
+        body: JSON.stringify({ ...decision, ...(note.trim() ? { note: note.trim() } : {}) }),
       });
       setDetail(result.request);
       setNote('');
@@ -191,19 +226,24 @@ function ImportCard({ item, user, onChanged }: { item: ImportRequest; user: Hous
         {entry.notes && <p className="import-notes">{entry.notes}</p>}
         <WebsiteLink url={entry.sourceUrl} />
       </li>)}</ul>
+      {detail.nextSubmissions && <button type="button" className="button button-outline" disabled={busy}
+        onClick={() => void loadSubmissions()}>Load more submissions</button>}
       <ol>{detail.history.map((entry) => <li key={entry.id}>{labels[entry.status]} · {entry.actor.username} · <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString()}</time>{entry.note && <p className="import-notes">{entry.note}</p>}</li>)}</ol>
     </details>
     {operator && active && <>
       <label className="operator-note">Decision note (required for decline or cancel)<textarea value={note} disabled={busy} maxLength={2000} rows={2} onChange={(event) => setNote(event.target.value)} /></label>
-      <p className="quiet small-note">Decisions apply to this shared import and everyone following it.</p>
+      <p className="quiet small-note">{detail.nextSubmissions
+        ? 'Open household submissions and load all remaining submissions before declining or canceling.'
+        : 'Decisions apply to this shared import and everyone following it.'}</p>
+      {pending && !confirm && <p role="alert">This import changed. Review the submissions before confirming again.</p>}
       {confirm ? <div className="request-actions" role="group" aria-label="Confirm shared decision">
-        <p>This will {confirm} the import for everyone following it.</p>
-        <button className="button button-primary" disabled={busy} onClick={() => void action(confirm)}>Confirm {confirm}</button>
-        <button className="button button-quiet" disabled={busy} onClick={() => setConfirm(undefined)}>Go back</button>
+        <p>This will {confirm.action} the import for everyone following it, including {Array.from(new Set(detail.submissions.map(s => s.requester.username))).join(', ')}.</p>
+        <button className="button button-primary" disabled={busy} onClick={() => void decide(confirm)}>Confirm {confirm.action}</button>
+        <button className="button button-quiet" disabled={busy} onClick={() => setPending(undefined)}>Go back</button>
       </div> : <div className="request-actions">
-        {detail.status === 'submitted' && <button className="button button-primary" disabled={busy} type="button" onClick={() => void action('accept')}>Accept — Awaiting files</button>}
-        <button className="button button-outline" disabled={busy} type="button" onClick={() => void action('decline')}>Decline import</button>
-        <button className="button button-quiet" disabled={busy} type="button" onClick={() => void action('cancel')}>Cancel import for everyone</button>
+        {detail.status === 'submitted' && <button className="button button-primary" disabled={busy} type="button" onClick={() => void decide({ action: 'accept', expectedRevision: detail.revision })}>Accept — Awaiting files</button>}
+        <button className="button button-outline" disabled={busy || !!detail.nextSubmissions} type="button" onClick={() => review('decline')}>Decline import</button>
+        <button className="button button-quiet" disabled={busy || !!detail.nextSubmissions} type="button" onClick={() => review('cancel')}>Cancel import for everyone</button>
       </div>}
     </>}
     {error && <p className="notice notice-error" role="alert">{error}</p>}

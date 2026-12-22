@@ -1,15 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { transaction } from '@print-pantry/db';
+import { fileVariant } from './files.js';
 import { isProjectId, projectIdPattern } from '@print-pantry/contracts';
 import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
 import type {
   PrintRequestAction, PrintRequestDetail, PrintRequestEvent, PrintRequestFile,
-  OperatorWork, PrintAttempt, Printer, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSwatch, SubmitPrintRequest,
+  OperatorWork, RequesterWork, PrintAttempt, Printer, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSwatch, SubmitPrintRequest,
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
-import { type Pool, type Connection, RequestError, errorReply, fileAccess, idParams, idSchema, noteSchema,
+import { type Pool, type Connection, RequestError, choiceVersionSchema, errorReply, fileAccess, idParams, idSchema, noteSchema,
   lockSubmission, mutateQueue, normalizeIntent, preferenceSchema, quantitySchema, readQueue, recordProjectSubmission,
-  revisionSchema, selectionSchema, swatchFor, text, transaction, uuid,
+  revisionSchema, selectionSchema, swatchFor, text, uuid,
   withQueueMutation } from './print-core.js';
 import { assertUnchanged, eligibleType, normalizedSelection, optionFor, preflight, projectName, requestFiles, selectionFiles } from './print-files.js';
 import { availablePrinter, registerPrintSettings, settings } from './print-settings.js';
@@ -43,13 +45,6 @@ type HistoryRow = {
 };
 type QueueState = { revision: number; selected_next_id: string | null };
 
-function variant(relativePath: string): string | null {
-  const folders = relativePath.split('/').slice(0, -1);
-  return folders.filter((folder) =>
-    !['files', 'stl', '3mf', 'obj', 'models', 'docs', 'exports', 'images', 'source', 'sources'].includes(folder.toLowerCase()))
-    .join('/') || null;
-}
-
 async function history(
   client: Connection, requestId: string, actorId: string, action: PrintRequestEvent['action'],
   fromStatus: PrintRequestStatus | null, toStatus: PrintRequestStatus | null,
@@ -69,6 +64,18 @@ const requestQuery = `SELECT r.*, u.username, u.role, s.profile_id, attempt.id A
   LEFT JOIN import_submissions s ON s.id = r.submission_id`;
 type RequestFilter = { scope?: 'active' | 'history'; page?: number; pageSize?: number };
 const historyStatuses = ['completed', 'declined', 'canceled'];
+const pageProperties = {
+  page: { type: 'integer', minimum: 1, maximum: 1000000 }, pageSize: { type: 'integer', minimum: 1, maximum: 50 },
+} as const;
+
+async function requestHistory(client: Connection, user: User, { page = 1, pageSize = 20 }: RequestFilter) {
+  const rows = await requestRows(client, user, undefined, { scope: 'history', page, pageSize });
+  const count = await client.query<{ total: number }>(
+    `SELECT count(*)::int AS total FROM print_requests WHERE status = ANY($1)
+      AND ($2::uuid IS NULL OR requester_id=$2)`, [historyStatuses, user.role === 'operator' ? null : user.id],
+  );
+  return { items: await summaries(client, rows, user), page, pageSize, total: count.rows[0].total };
+}
 
 async function requestRows(client: Connection, user: User, id?: string, filter: RequestFilter = {}): Promise<RequestRow[]> {
   const { scope, page = 1, pageSize = 20 } = filter;
@@ -114,7 +121,7 @@ async function fileRows(client: Connection, ids: string[]): Promise<Map<string, 
       : null;
     const item: PrintRequestFile = {
       assetId: row.asset_id, versionId: row.version_id, name: row.name, count: row.count,
-      relativePath: row.relative_path, variant: variant(row.relative_path),
+      relativePath: row.relative_path, variant: fileVariant(row.relative_path),
       fileType: row.file_type, extension: row.extension, size: Number(row.size_bytes),
       contentHash: row.content_hash, available: unavailableReason === null,
       unavailableReason,
@@ -202,7 +209,7 @@ function directConfirmation(input: SubmitPrintRequest) {
   return {
     kind: 'direct', projectId: input.projectId, quantity: input.quantity,
     selected: input.selected ? normalizedSelection(input.selected) : null,
-    optionId: input.optionId?.toLowerCase() ?? null, variantNote: text(input.variantNote),
+    optionId: input.optionId?.toLowerCase() ?? null, optionVersion: input.optionVersion, variantNote: text(input.variantNote),
     preference: input.preference ? normalizeIntent({ ...input, preference: input.preference }).preference : null,
     material: text(input.material), color: text(input.color), notes: text(input.notes),
   };
@@ -237,7 +244,7 @@ export async function createRequest(
     files: Awaited<ReturnType<typeof selectionFiles>> },
 ) {
   const name = await projectName(client, input.projectId, true);
-  const option = await optionFor(client, input.projectId, input.optionId, input.selected);
+  const option = await optionFor(client, input);
   const selected = input.selected ?? option?.selected;
   if (!selected) throw new RequestError(400, 'Choose exact files or a named option');
   const files = await selectionFiles(client, input.projectId, selected, true);
@@ -295,7 +302,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
       type: 'object', additionalProperties: false, required: ['projectId', 'quantity'],
       properties: {
         projectId: { type: 'string', pattern: projectIdPattern }, submissionKey: idSchema,
-        selected: selectionSchema, optionId: idSchema, variantNote: noteSchema,
+        selected: selectionSchema, optionId: idSchema, optionVersion: choiceVersionSchema, variantNote: noteSchema,
         preference: preferenceSchema, quantity: quantitySchema,
         material: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
         color: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
@@ -326,21 +333,30 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
   server.get<{ Querystring: RequestFilter }>('/requests', { preHandler: auth.authenticate,
     schema: { querystring: { type: 'object', properties: {
       scope: { type: 'string', enum: ['active', 'history'] },
-      page: { type: 'integer', minimum: 1, maximum: 1000000 }, pageSize: { type: 'integer', minimum: 1, maximum: 50 },
+      ...pageProperties,
     } } },
   }, async (request) => {
     const user = auth.currentUser(request);
     return readQueue(pool, async (client) => {
+      const { scope } = request.query;
+      if (scope === 'history') return requestHistory(client, user, request.query);
       const items = await summaries(client, await requestRows(client, user, undefined, request.query), user);
-      const { scope, page = 1, pageSize = 20 } = request.query;
       if (!scope) return { items };
-      if (scope === 'active') return { items, page: 1, pageSize: items.length, total: items.length };
-      const count = await client.query<{ total: number }>(
-        `SELECT count(*)::int AS total FROM print_requests WHERE status = ANY($1)
-          AND ($2::uuid IS NULL OR requester_id=$2)`, [historyStatuses, user.role === 'operator' ? null : user.id],
-      );
-      return { items, page, pageSize, total: count.rows[0].total };
+      return { items, page: 1, pageSize: items.length, total: items.length };
     });
+  });
+
+  server.get<{ Querystring: Pick<RequestFilter, 'page' | 'pageSize'> }>('/requests/mine', {
+    preHandler: auth.authenticate,
+    schema: { querystring: { type: 'object', additionalProperties: false, properties: pageProperties } },
+  }, async (request, reply) => {
+    const user = auth.currentUser(request);
+    if (user.role !== 'requester') return reply.code(403).send({ error: 'Use the operator queue' });
+    return readQueue(pool, async (client): Promise<RequesterWork> => ({
+      active: await summaries(client, await requestRows(client, user, undefined, { scope: 'active' }), user),
+      history: await requestHistory(client, user, request.query),
+      pending: await submissions(client, user),
+    }));
   });
 
   server.get<{ Params: { id: string } }>('/requests/:id', {

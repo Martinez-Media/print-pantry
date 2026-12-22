@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
-import { libraryMutationLock, type createPool } from '@print-pantry/db';
+import { inTransaction, libraryMutationLock, withAdvisoryLock, withLockedClient, type createPool } from '@print-pantry/db';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
 import type { LegacyImportEntry, LegacyImportProgress, LegacyImportProject, LegacyImportSession, LegacyImportSessions, LegacyPublicationReport } from '@print-pantry/contracts';
 export type { LegacyImportEntry } from '@print-pantry/contracts';
@@ -199,6 +199,8 @@ export async function discoverLegacyLibrary(root: string, ignoredDirectories: st
 }
 
 type Pool = ReturnType<typeof createPool>;
+class ImportBusyError extends IntakeError {}
+class CatalogBusyError extends IntakeError {}
 export type LegacyImportOptions = { root?: string; importStorage?: ImportStorage; ignoredDirectories?: string[];
   previews?: { enqueue(id: string): void };
   read3mfGeometry?: GeometryReader; ai?: AiSettingsService;
@@ -272,21 +274,9 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
     if (JSON.stringify(identities) !== JSON.stringify(snapshot.identities)) throw new IntakeError('A storage mount was replaced. Restore it or start a new import.', 409);
   }
   async function withSessionLock<T>(id: string, work: (client: PoolClient, snapshot: Snapshot) => Promise<T>) {
-    const client = await pool.connect();
-    let locked = false;
-    try {
-      locked = (await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(hashtextextended($1,78221)) AS locked', [id])).rows[0].locked;
-      if (!locked) throw new IntakeError('This import is busy. Try again shortly.', 409);
-      return await work(client, await read(client, id));
-    } finally {
-      let unlocked = !locked;
-      try {
-        if (locked) await client.query('SELECT pg_advisory_unlock(hashtextextended($1,78221))', [id]);
-        unlocked = true;
-      } finally {
-        client.release(!unlocked);
-      }
-    }
+    return withLockedClient(pool, { id, namespace: 78221 },
+      async client => work(client, await read(client, id)),
+      () => { throw new ImportBusyError('This import is busy. Try again shortly.', 409); });
   }
   async function operation<T>(id: string, revision: number | undefined, work: (client: PoolClient, snapshot: Snapshot) => Promise<T>) {
     return withSessionLock(id, async (client, snapshot) => {
@@ -306,10 +296,9 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
     }
   }
   async function withCatalogLock<T>(client: PoolClient, work: () => Promise<T>) {
-    const locked = (await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1) AS locked', [libraryMutationLock])).rows[0].locked;
-    if (!locked) throw new IntakeError('The catalog is busy. Retry after its current operation finishes.', 409);
-    try { return await work(); }
-    finally { await client.query('SELECT pg_advisory_unlock($1)', [libraryMutationLock]); }
+    return withAdvisoryLock(client, libraryMutationLock, work, () => {
+      throw new CatalogBusyError('The catalog is busy. Retry after its current operation finishes.', 409);
+    });
   }
   async function publicationStep(client: PoolClient, snapshot: Snapshot) {
     const { session, publicationItems } = snapshot;
@@ -338,8 +327,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
       if (publish) await verifyOriginals(snapshot, project, item);
       await freshProject(snapshot, project);
       await checkStorage(snapshot);
-      await client.query('BEGIN');
-      try {
+      await inTransaction(client, async () => {
         await switchCatalog(client, project, item, publish, stats);
         publication.projects = session.projects.flatMap((candidate) => {
           const registered = publicationItems![candidate.key];
@@ -348,11 +336,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         });
         if (!session.projects.some((candidate) => publicationItems![candidate.key].status === nextStatus)) publication.state = complete;
         await save(client, snapshot);
-        await client.query('COMMIT');
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-      }
+      });
       if (publish) options.previews?.enqueue(item.projectId);
     });
   }
@@ -614,7 +598,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
               await publicationStep(client, snapshot);
             }
             catch (error) {
-              if (error instanceof IntakeError && error.message.startsWith('The catalog is busy.')) return;
+              if (error instanceof CatalogBusyError) return;
               // Re-read the committed snapshot: the failed transaction may have modified its in-memory copy.
               const current = await read(client, next.id);
               if (current.session.publication?.state !== publication) throw error;
@@ -675,7 +659,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           }
         });
       } catch (error) {
-        if (error instanceof IntakeError && error.message === 'This import is busy. Try again shortly.') return;
+        if (error instanceof ImportBusyError) return;
         throw error;
       }
     },

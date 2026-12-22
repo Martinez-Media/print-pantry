@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
+import { createDatabase, createPool, libraryMutationLock, runMigrations } from '@print-pantry/db';
 import { createLibraryIndexer, read3mfGeometryFromHandle, read3mfThumbnailFromHandle } from '@print-pantry/indexer';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -144,8 +144,10 @@ describe('authenticated catalog and local files', () => {
     const { id } = (await pool.query("INSERT INTO projects (name,relative_path,storage_kind) VALUES ($1,$2,'managed') RETURNING id", [original, path])).rows[0];
     const url = `/catalog/projects/${id}`;
     const headers = { cookie: requesterCookie };
-    const edit = (englishTitle: string | null, cookie = operatorCookie) =>
-      server.inject({ method: 'PATCH', url, headers: { cookie }, payload: { englishTitle } });
+    const edit = async (englishTitle: string | null, cookie = operatorCookie) => {
+      const { metadataVersion } = (await server.inject({ url, headers: { cookie: operatorCookie } })).json().project;
+      return server.inject({ method: 'PATCH', url, headers: { cookie }, payload: { englishTitle, metadataVersion } });
+    };
     try {
       vi.stubEnv('DISPLAY_LANGUAGE', undefined);
       expect((await server.inject({ url, headers })).json().project).toMatchObject({ name: original, englishTitle: null });
@@ -185,10 +187,16 @@ describe('authenticated catalog and local files', () => {
         [id, 'Standard set', JSON.stringify(selected), 'Private option note'],
       )).rows[0];
       const options = await server.inject({ url: `/projects/${id}/print-options`, headers });
-      expect(options.json().items).toEqual([expect.objectContaining({ id: option.id, variantNote: null })]);
-      expect((await submit({ ...input, optionId: option.id, selected })).statusCode).toBe(403);
+      expect(options.json().items).toEqual([expect.objectContaining({
+        id: option.id, selected: [], variantNote: null, version: expect.any(String),
+      })]);
+      const choice = { optionId: option.id, optionVersion: options.json().items[0].version };
+      expect((await submit({ ...input, ...choice, selected })).statusCode).toBe(403);
       await pool.query('UPDATE projects SET english_title=$2 WHERE id=$1', [id, 'Reviewed title']);
-      const response = await submit({ ...input, optionId: option.id });
+      const reordered = (await server.inject({ url: `/catalog/projects?category=${rootName}`, headers })).json();
+      expect(reordered.total).toBe(page.total);
+      expect(reordered.snapshot).not.toBe(page.snapshot);
+      const response = await submit({ ...input, ...choice });
       expect(response.statusCode).toBe(201);
       const requestId = response.json().request.id;
       expect(response.json().request).toMatchObject({ selected: [], variantNote: null, projectName: 'Reviewed title' });
@@ -309,6 +317,61 @@ describe('authenticated catalog and local files', () => {
     })).statusCode).toBe(403);
   });
 
+  it('shows a live remote scan instead of cached success and recovers it only after the worker exits', async () => {
+    const id = randomUUID();
+    scanIds.push(id);
+    const worker = await pool.connect();
+    const url = '/library/legacy-scan';
+    const headers = { cookie: operatorCookie };
+    const status = async () => (await server.inject({ url, headers })).json().scan;
+    try {
+      await worker.query('SELECT pg_advisory_lock($1)', [libraryMutationLock]);
+      await worker.query("INSERT INTO scan_runs (id,status) VALUES ($1,'running')", [id]);
+      expect(await status()).toMatchObject({ state: 'running', lastError: null, lastScan: { id } });
+      expect((await server.inject({ url, method: 'POST', headers })).statusCode).toBe(409);
+    } finally { worker.release(true); }
+    await expect.poll(status).toMatchObject({
+      state: 'failed', lastError: expect.stringContaining('interrupted'), lastScan: { id, status: 'failed' },
+      errors: [expect.objectContaining({ code: 'SCAN_INTERRUPTED' })],
+    });
+  });
+
+  it('reconciles an abandoned scan at startup without starting a new scan', async () => {
+    const id = randomUUID();
+    scanIds.push(id);
+    await pool.query("INSERT INTO scan_runs (id,status) VALUES ($1,'running')", [id]);
+    const rescan = vi.fn(indexer.rescan);
+    const restarted = buildServer(pool, { pool, root, secureCookie: false, indexer: { ...indexer, rescan } });
+    try {
+      await restarted.ready();
+      expect((await pool.query('SELECT status FROM scan_runs WHERE id=$1', [id])).rows[0].status).toBe('failed');
+      expect(rescan).not.toHaveBeenCalled();
+    } finally { await restarted.close(); }
+  });
+
+  it('waits for an accepted scan before closing the API', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const configured = buildServer(pool, { pool, root, secureCookie: false, indexer: {
+      ...indexer, rescan: async () => { await pending; return indexer.getStatus().lastScan!; },
+    } });
+    let closingStarted!: () => void;
+    const closing = new Promise<void>(resolve => { closingStarted = resolve; });
+    configured.addHook('onClose', async () => { closingStarted(); });
+    const closed = vi.fn();
+    try {
+      const response = await configured.inject({ url: '/library/legacy-scan', method: 'POST', headers: { cookie: operatorCookie } });
+      expect(response.statusCode).toBe(202);
+      const done = configured.close().then(closed);
+      await closing;
+      await new Promise(resolve => setImmediate(resolve));
+      expect(closed).not.toHaveBeenCalled();
+      finish();
+      await done;
+      expect(closed).toHaveBeenCalledOnce();
+    } finally { finish(); await configured.close(); }
+  });
+
   it('searches and paginates grouped projects, preserving file order and client paths', async () => {
     const response = await server.inject({
       method: 'GET', url: '/catalog/projects?q=part&category=' + rootName +
@@ -316,6 +379,7 @@ describe('authenticated catalog and local files', () => {
     });
     expect(response.statusCode).toBe(200);
     const page = response.json();
+    expect(page).not.toHaveProperty('scan');
     expect(page.total).toBe(1);
     expect(page.items).toHaveLength(1);
     expect(page.items[0].name).toBe('Desk Lamp');
@@ -327,6 +391,7 @@ describe('authenticated catalog and local files', () => {
     });
     expect(detail.statusCode).toBe(200);
     const project = detail.json().project;
+    expect(project.metadataVersion).toBeNull();
     expect(project.isBoundary).toBe(false);
     expect(project.files.map((file: { name: string }) => file.name))
       .toEqual(['cover.png', 'part 02.stl', 'part 10.stl', 'slicer.3mf']);
@@ -423,9 +488,10 @@ describe('authenticated catalog and local files', () => {
 
   it('enforces operator mutations and preserves metadata and version identity', async () => {
     const url = `/catalog/projects/${projectId}`;
+    const { metadataVersion } = (await server.inject({ url, headers: { cookie: operatorCookie } })).json().project;
     expect((await server.inject({
       method: 'PATCH', url, headers: { cookie: requesterCookie },
-      payload: { description: 'Authored text' },
+      payload: { metadataVersion, description: 'Authored text' },
     })).statusCode).toBe(403);
     expect((await server.inject({
       method: 'PUT', url: '/library/legacy-boundaries', headers: { cookie: requesterCookie },
@@ -433,15 +499,15 @@ describe('authenticated catalog and local files', () => {
     })).statusCode).toBe(403);
     expect((await server.inject({
       method: 'PATCH', url, headers: { cookie: operatorCookie },
-      payload: { sourceUrl: 'javascript:alert(1)' },
+      payload: { metadataVersion, sourceUrl: 'javascript:alert(1)' },
     })).statusCode).toBe(400);
     expect((await server.inject({
       method: 'PATCH', url, headers: { cookie: operatorCookie },
-      payload: { sourceUrl: 'https://username:password@example.org/model' },
+      payload: { metadataVersion, sourceUrl: 'https://username:password@example.org/model' },
     })).statusCode).toBe(400);
     expect((await server.inject({
       method: 'PATCH', url, headers: { cookie: operatorCookie },
-      payload: { description: 'Authored text', tags: ['test'], sourceUrl: 'https://example.org/model' },
+      payload: { metadataVersion, description: 'Authored text', tags: ['test'], sourceUrl: 'https://example.org/model' },
     })).statusCode).toBe(200);
     const scan = await scanLibrary();
     expect(scan.hashedFiles).toBe(0);
@@ -466,6 +532,31 @@ describe('authenticated catalog and local files', () => {
     await pool.query("UPDATE projects SET storage_kind='managed' WHERE id=$1", [projectId]);
     expect((await server.inject({ method: 'GET', url, headers: { cookie: operatorCookie } }))
       .json().project.isBoundary).toBe(false);
+  });
+
+  it('rejects unversioned edits and accepts only one writer per metadata snapshot', async () => {
+    const { id } = (await pool.query(`INSERT INTO projects (name,relative_path,storage_kind,notes)
+      VALUES ('Two editors',$1,'managed','Private notes') RETURNING id`, [`${rootName}/two-editors`])).rows[0];
+    const url = `/catalog/projects/${id}`;
+    const headers = { cookie: operatorCookie };
+    const read = async () => (await server.inject({ url, headers })).json().project;
+    const patch = (payload: object) => server.inject({ url, headers, method: 'PATCH', payload });
+    try {
+      const { metadataVersion } = await read();
+      expect((await patch({ notes: 'No version' })).statusCode).toBe(400);
+      expect((await patch({ metadataVersion })).statusCode).toBe(400);
+      const editors = ['First', 'Second'];
+      const responses = await Promise.all(editors.map(designer => patch({ designer, metadataVersion })));
+      expect(responses.map(r => r.statusCode).sort()).toEqual([200, 409]);
+      const designer = editors[responses.findIndex(r => r.statusCode === 200)];
+      expect((await patch({ metadataVersion, notes: 'Stale retry' })).statusCode).toBe(409);
+      const current = await read();
+      expect(current).toMatchObject({ designer, notes: 'Private notes' });
+      expect(current.metadataVersion).not.toBe(metadataVersion);
+      const saved = await patch({ metadataVersion: current.metadataVersion, notes: null });
+      expect(saved.statusCode).toBe(200);
+      expect(await read()).toMatchObject({ designer, notes: null, metadataVersion: saved.json().project.metadataVersion });
+    } finally { await pool.query('DELETE FROM projects WHERE id=$1', [id]); }
   });
 
   it('falls back to a valid mesh when a preferred cover image becomes malformed', async () => {

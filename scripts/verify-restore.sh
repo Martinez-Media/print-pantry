@@ -66,6 +66,29 @@ inventory="$(perl -MJSON::PP -e '
   for (sort keys %$tables) { /^public\.([a-z_][a-z0-9_]*)$/ or die "Unsupported table name"; print "$1\n" }
 ' "$meta")" || fail "Cannot read table inventory from this release's Drizzle snapshot (Perl JSON::PP required)."
 mapfile -t tables <<< "$inventory"
+expected_ledger="$(perl -MJSON::PP -MDigest::SHA -e '
+  my $dir = shift;
+  open my $journal, "<", "$dir/_journal.json" or die "Missing migration journal";
+  local $/;
+  my $entries = decode_json(<$journal>)->{entries};
+  @$entries or die "Empty migration journal";
+  my $last = 0;
+  for my $entry (@$entries) {
+    my ($tag, $when) = @$entry{qw(tag when)};
+    $tag =~ /^[a-zA-Z0-9_]+$/ && $when =~ /^\d+$/ && $when > $last or die "Invalid migration journal";
+    open my $sql, "<:raw", "$dir/../$tag.sql" or die "Missing migration SQL: $tag";
+    print Digest::SHA->new(256)->addfile($sql)->hexdigest, "\t", $when, "\n";
+    $last = $when;
+  }
+' "$meta")" || fail "Cannot read this release's migration ledger (journal, SQL files and Perl Digest::SHA required)."
+ledger_query="COPY (SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id) TO STDOUT"
+check_ledger() {
+  local query="$1" database="$2" actual
+  [[ "$("$query" "SELECT count(*) FROM pg_tables WHERE schemaname = 'drizzle' AND tablename = '__drizzle_migrations'")" == 1 ]] ||
+    fail "$database is missing the Drizzle migration ledger."
+  actual="$("$query" "$ledger_query")" || fail "Cannot read $database migration ledger."
+  [[ "$actual" == "$expected_ledger" ]] || fail "$database migration ledger does not match this release."
+}
 for table in "${tables[@]}"; do
   [[ "$(query_source "SELECT to_regclass('public.$table') IS NOT NULL")" == t ]] ||
     fail "Source is missing public.$table; apply application migrations before backing up."
@@ -78,9 +101,8 @@ quoted_tables="${quoted_tables%,}"
   fail "Source has unrelated public tables; refuse to export another application's data."
 [[ "$(query_source "SELECT count(*) FROM pg_tables WHERE schemaname = 'drizzle' AND tablename <> '__drizzle_migrations'")" == 0 ]] ||
   fail "Source has unrelated migration-schema tables; refuse to export another application's data."
-if [[ "$(query_source "SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL")" == t ]]; then
-  tables+=(drizzle.__drizzle_migrations)
-fi
+check_ledger query_source Source
+tables+=(drizzle.__drizzle_migrations)
 
 # Compare canonical rowsets without displaying account hashes, session tokens, or user metadata.
 fingerprint() {
@@ -124,6 +146,7 @@ restore_db pg_restore --exit-on-error --single-transaction --no-owner --no-privi
   --dbname="$RESTORE_DATABASE_NAME" "$BACKUP_FILE" 2>/dev/null ||
   fail "Restore failed; new target and archive are retained for inspection (nothing was dropped)."
 
+check_ledger query_target Restored
 for table in "${tables[@]}"; do
   [[ "${after[$table]}" == "$(fingerprint target "$table")" ]] ||
     fail "Restored $table differs from source; target and archive are retained for inspection."

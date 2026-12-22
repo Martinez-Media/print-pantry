@@ -4,6 +4,12 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createPreviewLimiter } from './preview-limit.js';
 
+const genericFolders = new Set(['files', 'stl', '3mf', 'obj', 'models', 'docs', 'exports', 'images', 'source', 'sources']);
+
+export function fileVariant(relativePath: string): string | null {
+  return relativePath.split('/').slice(0, -1).filter(folder => !genericFolders.has(folder.toLowerCase())).join('/') || null;
+}
+
 export function validateRelativePath(relativePath: string): string[] {
   if (!relativePath || relativePath.includes('\0') || relativePath.includes('\\') || path.posix.isAbsolute(relativePath)) {
     throw new InvalidLibraryPathError();

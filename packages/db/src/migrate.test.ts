@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createDatabase, createPool, schema } from './index.js';
 import { runMigrations } from './migrate.js';
+import { assertMigrationLedger, readMigrationLedger, releaseMigrations } from './migration-ledger.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url) throw new Error('TEST_DATABASE_URL must point to an isolated test database');
@@ -82,6 +83,32 @@ describe('versioned PostgreSQL migrations', () => {
       ]);
     } finally {
       await db.delete(schema.appMetadata).where(eq(schema.appMetadata.key, key));
+    }
+  });
+
+  it('permits only a nonempty, ordered prefix of release hashes and timestamps before upgrade', async () => {
+    await runMigrations(url);
+    const expected = readMigrationLedger(releaseMigrations);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SAVEPOINT full_ledger');
+      const prefix = () => assertMigrationLedger(client, expected, 'prefix');
+      await client.query('DELETE FROM drizzle.__drizzle_migrations WHERE id = (SELECT max(id) FROM drizzle.__drizzle_migrations)');
+      await prefix();
+      for (const change of [
+        'UPDATE drizzle.__drizzle_migrations SET created_at = created_at + 1 WHERE id = (SELECT min(id) FROM drizzle.__drizzle_migrations)',
+        'UPDATE drizzle.__drizzle_migrations SET id = -id',
+        'INSERT INTO drizzle.__drizzle_migrations (id, hash, created_at) VALUES (2147483647, \'future\', 9999999999999)',
+        'DELETE FROM drizzle.__drizzle_migrations',
+      ]) {
+        await client.query('ROLLBACK TO full_ledger');
+        await client.query(change);
+        await expect(prefix()).rejects.toThrow('migration history');
+      }
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
     }
   });
 

@@ -1,27 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { BrowserRouter, Link, matchPath, useLocation, useNavigate } from 'react-router-dom';
-import { orderedFiles } from '@print-pantry/contracts';
+import { useCallback, useEffect, useState } from 'react';
+import { BrowserRouter, Link, matchPath, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { RequestsPage } from './RequestsPage.js';
+import { useCatalog } from './useCatalog.js';
 import { FilePreview, GalleryPreview, ProjectPreview } from './ProjectPreview.js';
 import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
 import { LibraryManagement } from './LibraryManagement.js';
 import { LibraryImport } from './LibraryImport.js';
 import { AiSettings } from './AiSettings.js';
-import type { CatalogFile as ProjectFile, CatalogPage as CatalogResponse, CatalogProjectDetail, CatalogProjectSummary, OperatorWork, PendingFulfillment, Printer, PrintOption, PrintRequestAction, PrintRequestDetail, PrintRequestEvent, PrintRequestPage, PrintRequestQueue, PrintRequestStatus, PrintRequestSummary, PrintSettings, SessionUser as User, SubmitFulfillment, SubmitPrintRequest } from '@print-pantry/contracts';
+import type {
+  CatalogProjectDetail, CatalogProjectSummary, PrintOption, PrintRequestDetail,
+  SessionUser as User, SubmitFulfillment, SubmitPrintRequest,
+} from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl, useResource } from './api.js';
 import { useSubmissionKey } from './useSubmissionKey.js';
-import { defaultIntent, preferenceName, PrintChoices } from './PrintChoices.js';
-import { FulfillmentReview, OptionEditor, FarmSettings, OwnedImports } from './PrintOperations.js';
+import { defaultIntent, PrintChoices, usePrintSettings } from './PrintChoices.js';
+import { OptionEditor } from './PrintOperations.js';
 
-type PrintRequest = PrintRequestSummary;
 type RequestResponse = { request: PrintRequestDetail };
-type QueueResponse = PrintRequestQueue;
 type Project = CatalogProjectDetail;
 type ProjectResponse = { project: Project };
 
-const pageSize = 12;
-const catalogFiles = (files: ProjectFile[]) => files.some((file) => !file.relativePath)
-  ? files : orderedFiles(files, (file) => file.relativePath!);
 const requestableFileTypes = new Set(['mesh', 'source', 'print']);
 
 function formatSize(bytes: number): string {
@@ -35,50 +34,6 @@ function formatSize(bytes: number): string {
     unit += 1;
   }
   return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(size)} ${units[unit]}`;
-}
-
-function formatDate(value?: string | null): string | undefined {
-  if (!value) return undefined;
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return undefined;
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-}
-
-function requestStatusLabel(status: PrintRequestStatus): string {
-  const labels: Record<string, string> = {
-    requested: 'Requested',
-    queued: 'Queued',
-    printing: 'Printing',
-    failed: 'Failed',
-    completed: 'Completed',
-    declined: 'Declined',
-    canceled: 'Canceled',
-  };
-  return labels[status] || status;
-}
-
-function requestHistoryLabel(entry: PrintRequestEvent): string {
-  if (entry.action === 'reorder') {
-    return entry.fromPosition != null && entry.toPosition != null
-      ? `Moved in queue from ${entry.fromPosition} to ${entry.toPosition}`
-      : 'Queue order changed';
-  }
-  if (entry.action === 'select_next') return 'Next print selection changed';
-  if (entry.action === 'assign') return 'Printer assignment changed';
-  return entry.toStatus ? requestStatusLabel(entry.toStatus) : entry.action;
-}
-
-function unavailableSourceMessage(reason?: string | null): string {
-  const messages: Record<string, string> = {
-    project_missing: 'The project source is no longer available.',
-    asset_missing: 'The selected source file is no longer available.',
-    version_missing: 'The selected file version is no longer available.',
-    version_not_current: 'The selected file version is no longer current or available.',
-    migration_required: 'This project is not active in the managed library. Ask an operator to migrate and activate it.',
-    not_printable: 'This older request contains a file that cannot be printed. Close the request and select a printable file.',
-    library_offline: 'Library storage is offline; the source cannot be checked right now.',
-  };
-  return messages[reason ?? ''] ?? 'One or more requested source files are no longer available.';
 }
 
 function LoginForm({
@@ -203,15 +158,19 @@ function LocalPathControl({ path, label }: { path?: string | null; label: string
   );
 }
 
+type MetadataPatch = Partial<Pick<Project, 'description' | 'tags' | 'designer' | 'sourceUrl' | 'license' | 'notes' | 'englishTitle'>>;
+
 function MetadataEditor({
   project,
   onSave,
   busy,
+  conflict,
   onCancel,
 }: {
   project: Project;
-  onSave: (metadata: Pick<Project, 'description' | 'tags' | 'designer' | 'sourceUrl' | 'license' | 'notes' | 'englishTitle'>) => Promise<void>;
+  onSave: (metadata: MetadataPatch & { metadataVersion: string }) => Promise<void>;
   busy: boolean;
+  conflict: boolean;
   onCancel: () => void;
 }) {
   const [designer, setDesigner] = useState(project.designer || '');
@@ -222,21 +181,25 @@ function MetadataEditor({
   const [description, setDescription] = useState(project.description || '');
   const [tags, setTags] = useState((project.tags || []).join(', '));
 
-  function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void onSave({
-      description,
-      tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean),
-      designer,
-      englishTitle: englishTitle.trim() || null,
-      sourceUrl,
-      license,
-      notes,
-    });
+  const changes: MetadataPatch = {};
+  const text = { description, designer, sourceUrl, license, notes };
+  for (const key of Object.keys(text) as (keyof typeof text)[]) {
+    if (text[key] !== (project[key] ?? '')) changes[key] = text[key] || null;
   }
+  if (tags !== project.tags.join(', ')) {
+    const next = tags.split(',').map(tag => tag.trim()).filter(Boolean);
+    if (next.length !== project.tags.length || next.some((tag, index) => tag !== project.tags[index])) changes.tags = next;
+  }
+  if (englishTitle !== (project.englishTitle ?? '') && englishTitle.trim() !== (project.englishTitle ?? '')) {
+    changes.englishTitle = englishTitle.trim() || null;
+  }
+  const canSave = !busy && !conflict && Object.keys(changes).length > 0;
 
   return (
-    <form className="metadata-form" onSubmit={submit}>
+    <form className="metadata-form" onSubmit={event => {
+      event.preventDefault();
+      if (canSave && project.metadataVersion) void onSave({ ...changes, metadataVersion: project.metadataVersion });
+    }}>
       <h3>Edit project metadata</h3>
       <label>English display title<input maxLength={256} placeholder={project.originalName} value={englishTitle} onChange={(event) => setEnglishTitle(event.target.value)} /></label>
       <label>Description<textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
@@ -246,8 +209,8 @@ function MetadataEditor({
       <label>License<input value={license} onChange={(event) => setLicense(event.target.value)} /></label>
       <label>Notes<textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
       <div className="form-actions">
-        <button className="button button-primary" disabled={busy} type="submit">{busy ? 'Saving…' : 'Save metadata'}</button>
-        <button className="button button-quiet" onClick={onCancel} type="button">Cancel</button>
+        <button className="button button-primary" disabled={!canSave || !project.metadataVersion} type="submit">{busy ? 'Saving…' : 'Save metadata'}</button>
+        <button className="button button-quiet" disabled={busy} onClick={onCancel} type="button">Cancel</button>
       </div>
     </form>
   );
@@ -257,9 +220,12 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
   const printFiles = project.files.filter((file) => requestableFileTypes.has(file.fileType.toLowerCase()));
   const selectableFiles = printFiles.filter((file) => file.available && file.versionId);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const options = useResource<{items: PrintOption[]}>(`/api/projects/${encodeURIComponent(project.id)}/print-options`);
+  const options = useResource<{ revision: number; items: PrintOption[] }>(`/api/projects/${encodeURIComponent(project.id)}/print-options`);
+  const settings = usePrintSettings();
   const [choice, setChoice] = useState<string | null>(null);
   const mode = choice ?? options.data?.items.find(o => o.isDefault && o.available)?.id ?? 'operator';
+  const option = options.data?.items.find(o => o.id === mode && o.available);
+  const needsChoice = mode !== 'operator' && mode !== 'files' && !option;
   const [intent, setIntent] = useState(defaultIntent);
   const submission = useSubmissionKey();
   const [notes, setNotes] = useState('');
@@ -278,6 +244,10 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (needsChoice) {
+      setError('Review and choose a print option before submitting.');
+      return;
+    }
     if (mode === 'files' && selectedIds.size === 0) {
       setError('Select at least one available file and version for this print.');
       return;
@@ -300,7 +270,7 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
         await apiRequest('/api/fulfillments', { method: 'POST', body: JSON.stringify(payload) });
         setMessage('Submitted for file selection. Follow this print in Requests.');
       } else {
-        const payload: SubmitPrintRequest = { ...body, ...(mode === 'files' ? { selected } : { optionId: mode }) };
+        const payload: SubmitPrintRequest = { ...body, ...(option ? { optionId: option.id, optionVersion: option.version } : { selected }) };
         const result = await apiRequest<RequestResponse>('/api/requests', {
           method: 'POST', body: JSON.stringify({ ...payload, submissionKey: submission.keyFor(payload) }),
         });
@@ -311,6 +281,11 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
       setIntent(defaultIntent);
       setNotes('');
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) {
+        if (option) setChoice('');
+        options.reload();
+        settings.reload();
+      }
       setError(`Could not submit this request: ${errorMessage(reason)}`);
     } finally {
       setBusy(false);
@@ -325,14 +300,15 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
       </div>
         <form className="request-form" onSubmit={submit}>
           <fieldset disabled={busy}>
-          <label>Print option<select aria-label="Print option" value={mode} onChange={e => setChoice(e.target.value)}>
+          <label>Print option<select aria-label="Print option" required value={needsChoice ? '' : mode} onChange={e => setChoice(e.target.value)}>
+            {needsChoice && <option value="" disabled>Review and choose again</option>}
             <option value="operator">Let the operator choose</option>
             {options.data?.items.map(o => <option key={o.id} value={o.id} disabled={!o.available}>{o.name}{o.isDefault ? ' (recommended)' : ''}{!o.available ? ' — unavailable' : ''}</option>)}
             {sourceAccess && selectableFiles.length > 0 && <option value="files">Choose exact files</option>}
           </select></label>
           {options.error && <p role="alert">Could not load print options: {options.error} <button type="button" onClick={options.reload}>Retry options</button></p>}
-          {options.data?.items.find(o => o.id === mode)?.variantNote && <p>{options.data.items.find(o => o.id === mode)?.variantNote}</p>}
-          <PrintChoices value={intent} onChange={setIntent} />
+          {option?.variantNote && <p>{option.variantNote}</p>}
+          <PrintChoices value={intent} onChange={setIntent} settings={settings} />
           <label>Notes <textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} placeholder="Optional fit, finish, or timing details" rows={2} value={notes} /></label>
           </fieldset>
           {sourceAccess && printFiles.length > 0 && <details open={mode === 'files' || undefined}>
@@ -378,402 +354,12 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
             <p className="notice notice-error" role="status">No current file versions can be requested right now.</p>
           )}
           {(error || message) && <p className={`notice ${error ? 'notice-error' : 'notice-success'}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
-          <button className="button button-primary" disabled={busy || !project.available} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
+          <button className="button button-primary" disabled={busy || needsChoice || !project.available || (!options.data && !options.error && choice === null)} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
           {message && <Link to={operator ? '/queue' : '/requests'}>Track this print</Link>}
         </form>
-      {operator && <OptionEditor project={project} options={options.data?.items ?? []} onSaved={options.reload} />}
+      {operator && <OptionEditor project={project} options={options.data?.items ?? []} revision={options.data?.revision}
+        onSaved={() => { if (option) setChoice(''); options.reload(); }} />}
     </section>
-  );
-}
-
-function RequestCard({
-  request,
-  revision,
-  isOperator,
-  selectedNextId,
-  printers,
-  sourceAccess,
-  onAction,
-  onSelectNext,
-}: {
-  request: PrintRequest;
-  revision?: number;
-  isOperator: boolean;
-  selectedNextId?: string | null;
-  printers: Printer[];
-  sourceAccess: boolean;
-  onAction: (request: PrintRequest, action: PrintRequestAction, note?: string, printerId?: string | null) => Promise<boolean>;
-  onSelectNext: (requestId: string) => Promise<void>;
-}) {
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyRequest, setHistoryRequest] = useState<PrintRequestDetail | null>(null);
-  const [decision, setDecision] = useState<{ action: PrintRequestAction; revision?: number }>();
-  const confirm = decision?.revision === revision ? decision?.action : undefined;
-  const [printer, setPrinter] = useState<string>();
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyError, setHistoryError] = useState('');
-  const status = request.status.toLowerCase();
-  const canCancel = !isOperator && ['requested', 'queued', 'failed'].includes(status);
-  const canReview = isOperator && status === 'requested';
-  const legacySelection = request.selected.some(s => s.unavailableReason === 'not_printable');
-  const canStart = isOperator && status === 'queued' && selectedNextId === request.id;
-  const canComplete = isOperator && status === 'printing';
-  const requestDate = formatDate(request.createdAt || request.updatedAt);
-  const history = historyRequest?.history ?? [];
-
-  async function loadHistory() {
-    setHistoryLoading(true);
-    setHistoryError('');
-    try {
-      const result = await apiRequest<RequestResponse>(`/api/requests/${encodeURIComponent(request.id)}`);
-      setHistoryRequest(result.request);
-    } catch (reason) {
-      setHistoryError(`Could not load request history: ${errorMessage(reason)}`);
-    } finally {
-      setHistoryLoading(false);
-    }
-  }
-
-  async function act(action: PrintRequestAction) {
-    if (['cancel', 'decline', 'complete', 'fail'].includes(action) && confirm !== action) {
-      setDecision({ action, revision });
-      return;
-    }
-    setBusy(true);
-    try {
-      if (await onAction(request, action, note.trim() || undefined, action === 'assign' ? (printer ?? request.printer?.id) || null : undefined)) {
-        setNote('');
-        setHistoryRequest(null);
-        if (historyOpen) await loadHistory();
-      }
-    } finally {
-      setBusy(false);
-      setDecision(undefined);
-    }
-  }
-
-  return (
-    <article className="request-card" id={`request-${request.id}`} aria-label={`${request.projectName} · Request ${request.id}`}>
-      <div className="request-card-header">
-        <div>
-          <h3>{request.projectName || 'Project request'}</h3>
-          <small>Request {request.id} · {request.requester?.username}</small>
-          {requestDate && <p className="quiet request-date">Submitted {requestDate}</p>}
-        </div>
-        <span className={`request-status status-${status}`}>{requestStatusLabel(request.status)}</span>
-      </div>
-      <dl className="request-summary">
-        {sourceAccess && <div><dt>Files</dt><dd>{request.selected.length === 0 ? 'No source snapshot available' : request.selected.map((selection) => `${selection.relativePath || selection.name}${(selection.count ?? 1) > 1 ? ` × ${selection.count}` : ''}`).join(', ')}</dd></div>}
-        <div><dt>Quantity</dt><dd>{request.quantity}</dd></div>
-        {request.optionName && <div><dt>Option</dt><dd>{request.optionName}</dd></div>}
-        {request.variantNote && <div><dt>Variant</dt><dd>{request.variantNote}</dd></div>}
-        {request.preference && <div><dt>Preference</dt><dd>{preferenceName(request.preference, request.swatch)}</dd></div>}
-        {request.printer && <div><dt>Assigned printer</dt><dd>{request.printer.name}</dd></div>}
-        {request.material && <div><dt>Material</dt><dd>{request.material}</dd></div>}
-        {request.color && <div><dt>Color</dt><dd>{request.color}</dd></div>}
-        {request.notes && <div><dt>Notes</dt><dd className="notes-text">{request.notes}</dd></div>}
-      </dl>
-      {sourceAccess && request.selected.length > 0 && <ul className="request-source-list" aria-label="Requested source snapshots">
-        {request.selected.map((selection) => {
-          const downloadUrl = safeSameOriginUrl(selection.downloadUrl);
-          return <li key={`${selection.assetId}-${selection.versionId}`}>
-            <span>{selection.name || selection.relativePath || selection.assetId}{selection.variant ? ` · ${selection.variant}` : ''}</span>
-            {downloadUrl ? <a href={downloadUrl} download>Download version</a> : <small>Exact version unavailable</small>}
-          </li>;
-        })}
-      </ul>}
-      {request.selected.some((selection) => selection.available === false) && (
-        <div className="source-warning" role="status"><p>{unavailableSourceMessage(request.selected.find((selection) => selection.unavailableReason)?.unavailableReason)}</p>
-          <p>{!legacySelection && 'Restore the original managed files, then refresh. '}To use different files, close this request and <Link to={`/projects/${request.projectId}`}>choose a new selection</Link>.</p></div>
-      )}
-      {isOperator && (canReview || status === 'queued' || status === 'printing' || status === 'failed') && (
-        <label className="operator-note">Operator note
-          <input disabled={busy} maxLength={2000} onChange={(event) => setNote(event.target.value)} placeholder="Optional note for this request" value={note} />
-        </label>
-      )}
-      {isOperator && status === 'queued' && !legacySelection && <div className="printer-assignment">
-        <label>Printer<select aria-label="Printer" value={printer ?? request.printer?.id ?? ''} onChange={e => setPrinter(e.target.value)}><option value="">Unassigned</option>{printers.filter(p => p.available || p.id === request.printer?.id).map(p => <option key={p.id} value={p.id} disabled={!p.available}>{p.name}</option>)}</select></label>
-        <button className="button button-outline" disabled={busy} onClick={() => void act('assign')}>Assign printer</button></div>}
-      {confirm ? <div className="request-actions" role="group" aria-label="Confirm decision">
-        <p>{confirm === 'fail' ? 'End this attempt and record the reason?' : `Confirm this decision for ${request.projectName}?`}</p>
-        <button className="button button-primary" disabled={busy} onClick={() => void act(confirm)}>Confirm {confirm}</button>
-        <button className="button button-quiet" disabled={busy} onClick={() => setDecision(undefined)}>Go back</button></div> : <div className="request-actions">
-        {canCancel && <button className="button button-outline" disabled={busy} onClick={() => void act('cancel')} type="button">Cancel request</button>}
-        {canReview && <>
-          <button className="button button-primary" disabled={busy} onClick={() => void act('approve')} type="button">Approve and queue</button>
-          <button className="button button-outline" disabled={busy} onClick={() => void act('decline')} type="button">Decline</button>
-        </>}
-        {isOperator && status === 'queued' && legacySelection && <button className="button button-outline" disabled={busy} onClick={() => void act('decline')}>Decline</button>}
-        {isOperator && status === 'queued' && !legacySelection && selectedNextId !== request.id && <button className="button button-outline" disabled={busy} onClick={() => void onSelectNext(request.id)} type="button">Choose next</button>}
-        {canStart && !legacySelection && <button className="button button-primary" disabled={busy} onClick={() => void act('start')} type="button">Mark printing</button>}
-        {canComplete && <button className="button button-primary" disabled={busy} onClick={() => void act('complete')} type="button">Mark completed</button>}
-        {canComplete && <button className="button button-outline" disabled={busy || !note.trim()} onClick={() => void act('fail')}>Record failure</button>}
-        {canComplete && <small>To record a failure, enter a reason in the operator note.</small>}
-        {isOperator && status === 'failed' && <><button className="button button-primary" disabled={busy} onClick={() => void act('retry')}>Retry print</button>
-          <button className="button button-quiet" disabled={busy} onClick={() => void act('decline')}>Decline</button></>}
-      </div>}
-      <details className="request-history" onToggle={(event) => {
-        const open = event.currentTarget.open;
-        setHistoryOpen(open);
-        if (open && !historyRequest && !historyLoading) void loadHistory();
-      }}>
-          <summary>Request history</summary>
-          {historyLoading && <p role="status">Loading request history…</p>}
-          {historyError && <p role="alert">{historyError} <button className="text-button" onClick={() => void loadHistory()} type="button">Retry history</button></p>}
-          {!historyLoading && !historyError && history && history.length > 0 && <ol>
-            {history.map((entry, index) => <li key={entry.id ?? index}>
-              <strong>{requestHistoryLabel(entry)}</strong>
-              {entry.actor?.username && <span> by {entry.actor.username}</span>}
-              {formatDate(entry.createdAt) && <time> · {formatDate(entry.createdAt)}</time>}
-              {sourceAccess && entry.note && <p>{entry.note}</p>}
-            </li>)}
-          </ol>}
-          {!historyLoading && !historyError && history.length === 0 && <p>No history has been recorded yet.</p>}
-          {!!historyRequest?.attempts?.length && <><h4>Print attempts</h4><ol>{historyRequest.attempts.map(a => <li key={a.id}>{a.status} · {a.printer?.name || 'Unassigned'} · {formatDate(a.startedAt)}{sourceAccess && a.reason && ` · ${a.reason}`}</li>)}</ol></>}
-        </details>
-    </article>
-  );
-}
-
-function RequestsPage({ user }: { user: User }) {
-  const isOperator = user.role === 'operator';
-  const [requests, setRequests] = useState<PrintRequest[]>([]);
-  const [queue, setQueue] = useState<PrintRequest[]>([]);
-  const [revision, setRevision] = useState<number>();
-  const [selectedNextId, setSelectedNextId] = useState<string | null>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  const [refresh, setRefresh] = useState(0);
-  const [queueDirty, setQueueDirty] = useState(false);
-  const [queueBusy, setQueueBusy] = useState(false);
-  const [pending, setPending] = useState<PendingFulfillment[]>([]);
-  const [preflightIssues, setPreflightIssues] = useState<Record<string, string>>({});
-  const [settings, setSettings] = useState<PrintSettings>();
-  const [historyPage, setHistoryPage] = useState(0);
-  const [historyTotal, setHistoryTotal] = useState(0);
-  const [loaded, setLoaded] = useState(false);
-  const [loadedView, setLoadedView] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    async function load() {
-      setLoading(true);
-      setError('');
-      try {
-        if (isOperator && !historyPage) {
-          const work = await apiRequest<OperatorWork>('/api/requests/work', { signal });
-          if (signal.aborted) return;
-          setRequests(work.requests);
-          setPending(work.pending);
-          setSettings(work.settings);
-          setQueue(work.requests.filter(item => item.status === 'queued')
-            .sort((a, b) => a.queuePosition! - b.queuePosition!));
-          setRevision(work.settings.revision);
-          setSelectedNextId(work.selectedNextId);
-          setQueueDirty(false);
-        } else if (isOperator) {
-          const history = await apiRequest<PrintRequestPage>(`/api/requests?scope=history&page=${historyPage}&pageSize=20`, { signal });
-          if (signal.aborted) return;
-          setRequests(history.items);
-          setHistoryTotal(history.total);
-        } else {
-          const [own, submissions] = await Promise.all([
-            apiRequest<Pick<PrintRequestPage, 'items'>>('/api/requests', { signal }),
-            apiRequest<{ items: PendingFulfillment[] }>('/api/fulfillments', { signal }),
-          ]);
-          if (signal.aborted) return;
-          setRequests(own.items);
-          setPending(submissions.items);
-        }
-        setLoaded(true);
-        setLoadedView(historyPage);
-      } catch (reason) {
-        if (!signal.aborted) setError(`Could not load requests: ${errorMessage(reason)}`);
-      } finally {
-        if (!signal.aborted) setLoading(false);
-      }
-    }
-    void load();
-    return () => controller.abort();
-  }, [isOperator, refresh, historyPage]);
-
-  useEffect(() => {
-    if (!queueDirty) return;
-    const beforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
-    const beforeLink = (event: MouseEvent) => {
-      if (event.target instanceof Element && event.target.closest('a[href]') && !window.confirm('Leave without saving the queue order?')) {
-        event.preventDefault(); event.stopPropagation();
-      }
-    };
-    window.addEventListener('beforeunload', beforeUnload);
-    document.addEventListener('click', beforeLink, true);
-    return () => { window.removeEventListener('beforeunload', beforeUnload); document.removeEventListener('click', beforeLink, true); };
-  }, [queueDirty]);
-
-  async function refreshAfterConflict() {
-    setMessage('The queue changed elsewhere, so the latest queue has been loaded.');
-    setRefresh((value) => value + 1);
-  }
-
-  async function performAction(request: PrintRequest, action: PrintRequestAction, note?: string, printerId?: string | null) {
-    setError('');
-    setMessage('');
-    if (isOperator && queueDirty) {
-      setError('Save queue order before updating requests.');
-      return false;
-    }
-    if (queueBusy || loading) {
-      setError('Wait for the queue update before changing a request.');
-      return false;
-    }
-    try {
-      await apiRequest<RequestResponse>(`/api/requests/${encodeURIComponent(request.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          action,
-          ...(action === 'complete' || action === 'fail' ? { attemptId: request.activeAttemptId } : {}),
-          ...(printerId !== undefined ? { printerId } : {}),
-          ...(note ? { note } : {}),
-          ...(revision !== undefined && action !== 'cancel' ? { expectedRevision: revision } : {}),
-        }),
-      });
-      const outcome = {
-        approve: 'approved and queued', decline: 'declined', cancel: 'canceled',
-        start: 'started printing', complete: 'completed', assign: 'printer assignment updated', fail: 'marked failed', retry: 'queued for retry',
-      }[action];
-      setMessage(`Request ${request.id} ${outcome}.`);
-      setPreflightIssues(current => { const next = { ...current }; delete next[request.id]; return next; });
-      setRefresh((value) => value + 1);
-      return true;
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409 && reason.currentRevision !== undefined) {
-        setError(`Request was not updated: ${reason.message}. Review the refreshed queue before retrying.`);
-        setRefresh(value => value + 1);
-        return false;
-      }
-      if (['approve', 'start', 'retry'].includes(action) && reason instanceof ApiError &&
-          [404, 409, 410, 503].includes(reason.status) && /file|source|storage|library|version|asset/i.test(reason.message)) {
-        setPreflightIssues(current => ({ ...current, [request.id]: reason.message }));
-        setError(`Cannot ${action} this print: ${reason.message}. Restore the original managed files and retry, or close this request and choose new files.`);
-      } else setError(`Could not update request: ${errorMessage(reason)}`);
-      return false;
-    }
-  }
-
-  async function chooseNext(requestId: string) {
-    if (revision === undefined || loading) return;
-    if (queueDirty) {
-      setError('Save queue order before choosing the next print.');
-      return;
-    }
-    if (queueBusy) return;
-    setQueueBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      const result = await apiRequest<QueueResponse>('/api/requests/queue/next', {
-        method: 'POST',
-        body: JSON.stringify({ requestId, expectedRevision: revision }),
-      });
-      setQueue(result.items);
-      setRevision(result.revision);
-      setSelectedNextId(result.selectedNextId ?? requestId);
-      setMessage('Next print updated.');
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.currentRevision !== undefined) {
-        setMessage(`Next print was not changed: ${reason.message}. Review the refreshed queue.`);
-        setRefresh(value => value + 1);
-      }
-      else setError(`Could not choose the next print: ${errorMessage(reason)}`);
-    } finally {
-      setQueueBusy(false);
-    }
-  }
-
-  function moveQueueItem(index: number, direction: -1 | 1) {
-    if (loading || queueBusy) return;
-    const destination = index + direction;
-    if (destination < 0 || destination >= queue.length) return;
-    setQueue((current) => {
-      const next = [...current];
-      [next[index], next[destination]] = [next[destination], next[index]];
-      return next;
-    });
-    setQueueDirty(true);
-  }
-
-  async function saveQueueOrder() {
-    if (revision === undefined) return;
-    setQueueBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      const result = await apiRequest<QueueResponse>('/api/requests/queue', {
-        method: 'PUT',
-        body: JSON.stringify({ orderedIds: queue.map((request) => request.id), expectedRevision: revision }),
-      });
-      setQueue(result.items);
-      setRevision(result.revision);
-      setSelectedNextId(result.selectedNextId ?? null);
-      setQueueDirty(false);
-      setMessage('Queue order saved.');
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) await refreshAfterConflict();
-      else setError(`Could not reorder the queue: ${errorMessage(reason)}`);
-    } finally {
-      setQueueBusy(false);
-    }
-  }
-
-  if (loading && (!loaded || historyPage !== loadedView)) return <section className="requests-state" aria-live="polite"><span className="spinner" />Loading requests…</section>;
-  if (error && (!loaded || historyPage !== loadedView)) return <section className="requests-state"><p className="notice notice-error" role="alert">{error}</p><button className="button button-outline" onClick={() => setRefresh((value) => value + 1)} type="button">Try again</button></section>;
-
-  const sourceAccess = isOperator || user.canAccessSourceFiles;
-  const changed = () => setRefresh(n => n + 1);
-  const blocked = (r: PrintRequest) => r.status === 'failed' || !!preflightIssues[r.id] || r.selected.some(s => !s.available);
-  const groups: [string, PrintRequest[]][] = !isOperator ? [['Print requests', requests]] : historyPage ? [['History', requests]] : [
-    ['Needs review', requests.filter(r => r.status === 'requested' && !blocked(r))],
-    ['Ready', queue.filter(r => !blocked(r))],
-    ['Printing', requests.filter(r => r.status === 'printing' && !blocked(r))],
-    ['Blocked', requests.filter(blocked)],
-  ];
-  return (
-    <main className="content-wrap requests-page">
-      <section className="requests-heading">
-        <div><h1>{isOperator ? 'Print queue' : 'Your requests'}</h1><p>{isOperator ? 'Review requests, set the queue order, and record each print’s progress.' : 'Follow your links and prints from submission through completion.'}</p></div>
-        <button className="button button-outline" disabled={loading || queueBusy || queueDirty} onClick={changed} type="button">Refresh</button>
-      </section>
-      {(error || message) && <p className={`notice ${error ? 'notice-error' : 'notice-success'}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
-      {isOperator && <nav className="operation-tabs" aria-label="Queue views"><button aria-pressed={!historyPage} disabled={queueDirty || queueBusy} onClick={() => setHistoryPage(0)}>Active work</button><button aria-pressed={!!historyPage} disabled={queueDirty || queueBusy} onClick={() => setHistoryPage(1)}>History</button></nav>}
-      {isOperator && !historyPage && <section className="queue-panel" aria-labelledby="queue-heading">
-        <div className="section-heading"><h2 id="queue-heading">Queue order</h2>{queueDirty && <><button className="button button-primary" disabled={queueBusy} onClick={() => void saveQueueOrder()} type="button">Save queue order</button><button className="button button-quiet" disabled={queueBusy} onClick={changed}>Discard order</button></>}</div>
-        {queue.length === 0 ? <p className="empty-note">No approved prints are waiting in the queue.</p> : <ol className="queue-list">
-          {queue.map((request, index) => <li key={request.id}>
-            <span className="queue-position">{index + 1}</span>
-            <span className="queue-title"><strong>{request.projectName || request.id}</strong><small>Request {request.id.slice(0, 8)} · {request.requester?.username || 'Household member'} · {request.quantity} · {request.selected.map((selection) => selection.name || selection.relativePath || selection.assetId).join(', ')}</small></span>
-            {selectedNextId === request.id && <span className="next-badge">Next</span>}
-            <span className="queue-controls"><button aria-label={`Move ${request.id} earlier`} className="button button-small button-quiet" disabled={loading || queueBusy || index === 0} onClick={() => moveQueueItem(index, -1)} type="button">Earlier</button><button aria-label={`Move ${request.id} later`} className="button button-small button-quiet" disabled={loading || queueBusy || index === queue.length - 1} onClick={() => moveQueueItem(index, 1)} type="button">Later</button></span>
-          </li>)}
-        </ol>}
-      </section>}
-      {groups.map(([title, items]) => <section className="request-list-section" key={title} aria-label={title}>
-        <div className="section-heading"><h2>{title}</h2></div>
-        {(title === 'Needs review' || !isOperator) && pending.map(p => <FulfillmentReview key={p.id} item={p} revision={isOperator ? revision : undefined} disabled={loading || queueDirty || queueBusy} onSaved={changed} onConflict={changed} />)}
-        {!items.length && (!(title === 'Needs review' || !isOperator) || !pending.length) && <p className="empty-note">No {title.toLowerCase()} items.</p>}
-        {title === 'Blocked' && items.some(r => preflightIssues[r.id]) && <p className="source-warning">A file check failed. Restore the original managed files, then retry the action. A different file requires a new request.</p>}
-        <div className="request-list">{items.map(request => <RequestCard
-          key={`${request.id}:${request.status}:${request.activeAttemptId ?? ''}`} revision={revision}
-          isOperator={isOperator} sourceAccess={sourceAccess} printers={settings?.printers ?? []}
-          onAction={performAction} onSelectNext={chooseNext} request={request} selectedNextId={selectedNextId} />)}</div>
-      </section>)}
-      {!!historyPage && <nav aria-label="Request history pages"><button disabled={historyPage === 1} onClick={() => setHistoryPage(historyPage - 1)}>Previous history</button> Page {historyPage} <button disabled={historyPage * 20 >= historyTotal} onClick={() => setHistoryPage(historyPage + 1)}>Next history</button></nav>}
-      {settings && !historyPage && !queueDirty && <FarmSettings settings={settings} onChanged={changed} />}
-      {!isOperator && <OwnedImports refresh={refresh} />}
-    </main>
   );
 }
 
@@ -781,10 +367,12 @@ function ProjectDetail({
   projectId,
   user,
   onBack,
+  onMetadataChanged,
 }: {
   projectId: string;
   user: User;
   onBack: () => void;
+  onMetadataChanged: () => void;
 }) {
   const [project, setProject] = useState<ProjectResponse['project'] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -793,12 +381,13 @@ function ProjectDetail({
   const [actionMessage, setActionMessage] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const isOperator = user.role === 'operator';
 
-  async function loadProject(signal?: AbortSignal) {
+  const loadProject = useCallback(async (signal?: AbortSignal) => {
     const result = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
-    setProject({ ...result.project, files: catalogFiles(result.project.files) });
-  }
+    if (!signal?.aborted) setProject(result.project);
+  }, [projectId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -813,9 +402,9 @@ function ProjectDetail({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [projectId]);
+  }, [loadProject]);
 
-  async function saveMetadata(metadata: Pick<Project, 'description' | 'tags' | 'designer' | 'sourceUrl' | 'license' | 'notes' | 'englishTitle'>) {
+  async function saveMetadata(metadata: MetadataPatch & { metadataVersion: string }) {
     setActionBusy(true);
     setActionError('');
     setActionMessage('');
@@ -824,9 +413,28 @@ function ProjectDetail({
         method: 'PATCH',
         body: JSON.stringify(metadata),
       });
+      onMetadataChanged();
+      setEditing(false);
+      await loadProject();
+      setActionMessage('Project metadata saved.');
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) {
+        onMetadataChanged();
+        setConflict(true);
+      }
+      setActionError(errorMessage(reason));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function reloadMetadata() {
+    setActionBusy(true);
+    try {
       await loadProject();
       setEditing(false);
-      setActionMessage('Project metadata saved.');
+      setConflict(false);
+      setActionError('');
     } catch (reason) {
       setActionError(errorMessage(reason));
     } finally {
@@ -873,8 +481,12 @@ function ProjectDetail({
           {actionError || actionMessage}
         </p>
       )}
+      {conflict && <button className="button button-outline" disabled={actionBusy} type="button" onClick={() => void reloadMetadata()}>
+        Discard draft and reload metadata
+      </button>}
       {editing && isOperator && (
-        <MetadataEditor project={project} onSave={saveMetadata} busy={actionBusy} onCancel={() => setEditing(false)} />
+        <MetadataEditor key={project.metadataVersion} project={project} onSave={saveMetadata} busy={actionBusy}
+          conflict={conflict} onCancel={() => setEditing(false)} />
       )}
       {isOperator && <SourceDiscovery key={project.id} projectId={project.id} request={apiRequest} />}
 
@@ -1002,6 +614,29 @@ function RoutedApp() {
   return <HouseholdWorkspace key={user.id} user={user} logout={logout} authBusy={authBusy} authError={authError} />;
 }
 
+const views = {
+  '/': 'library', '/settings/ai': 'ai-settings', '/import-library': 'library-import',
+  '/manage-library': 'management', '/imports': 'imports', '/requests': 'requests', '/queue': 'requests',
+} as const;
+type View = typeof views[keyof typeof views];
+
+function WorkspacePage({ view, user }: { view: Exclude<View, 'library'>; user: User }) {
+  if (view === 'requests') return <RequestsPage user={user} />;
+  if (view === 'imports') return <ImportQueue user={user} />;
+  if (user.role !== 'operator') {
+    const reason = {
+      'ai-settings': 'AI settings require operator access.',
+      'library-import': 'Library import requires operator access.',
+      management: 'Library management requires operator access.',
+    }[view];
+    return <main className="content-wrap"><p className="notice notice-error" role="alert">{reason}</p><Link to="/">Back to library</Link></main>;
+  }
+  if (view === 'management') return <LibraryManagement request={apiRequest} />;
+  return <main className="content-wrap">
+    {view === 'library-import' ? <LibraryImport request={apiRequest} /> : <AiSettings request={apiRequest} />}
+  </main>;
+}
+
 function HouseholdWorkspace({ user, logout, authBusy, authError }: {
   user: User; logout: () => Promise<void>; authBusy: boolean; authError: string;
 }) {
@@ -1009,79 +644,12 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
   const navigate = useNavigate();
   const projectMatch = matchPath('/projects/:projectId', location.pathname);
   const selectedProjectId = projectMatch?.params.projectId ?? null;
-  const activeView = location.pathname === '/settings/ai' ? 'ai-settings' : location.pathname === '/import-library' ? 'library-import' : location.pathname === '/manage-library' ? 'management' : location.pathname === '/imports' ? 'imports' : location.pathname === '/requests' || location.pathname === '/queue' ? 'requests' : 'library';
-  const [connectionError, setConnectionError] = useState('');
-  const [searchText, setSearchText] = useState('');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [category, setCategory] = useState('');
-  const [fileType, setFileType] = useState('');
-  const [page, setPage] = useState(1);
-  const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState('');
-  const [catalogRefresh, setCatalogRefresh] = useState(0);
-  const catalogEndRef = useRef<HTMLDivElement>(null);
+  const activeView = selectedProjectId ? 'library' : Object.entries(views).find(([path]) => path === location.pathname)?.[1];
+  const { searchText, setSearchText, searchTerm, category, fileType, filter, clearFilters, invalidate,
+    catalog, catalogLoading, catalogError, catalogEndRef, retry, hasMore, loadMore } =
+    useCatalog(activeView === 'library' && !selectedProjectId);
 
-  useEffect(() => {
-    const knownPath = location.pathname === '/' || location.pathname === '/settings/ai' || location.pathname === '/requests' || location.pathname === '/queue' || location.pathname === '/imports' || location.pathname === '/manage-library' || location.pathname === '/import-library'
-      || Boolean(projectMatch);
-    if (!knownPath) navigate('/', { replace: true });
-  }, [location.pathname, navigate, projectMatch]);
-
-  useEffect(() => {
-    if (selectedProjectId || activeView !== 'library') return;
-    const controller = new AbortController();
-    const params = new URLSearchParams({
-      q: searchTerm,
-      page: String(page),
-      pageSize: String(pageSize),
-    });
-    if (category) params.set('category', category);
-    if (fileType) params.set('fileType', fileType);
-    setCatalogLoading(true);
-    setCatalogError('');
-    apiRequest<CatalogResponse>(`/api/catalog/projects?${params}`, { signal: controller.signal })
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        setCatalog((current) => {
-          if (page === 1 || !current) return result;
-          const existingIds = new Set(current.items.map((project) => project.id));
-          return {
-            ...result,
-            items: [...current.items, ...result.items.filter((project) => !existingIds.has(project.id))],
-          };
-        });
-        setConnectionError('');
-      })
-      .catch((reason: unknown) => {
-        if (controller.signal.aborted) return;
-        setCatalogError(errorMessage(reason));
-        setConnectionError('Catalog service unavailable.');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setCatalogLoading(false);
-      });
-    return () => controller.abort();
-  }, [selectedProjectId, activeView, searchTerm, category, fileType, page, catalogRefresh]);
-
-  const totalPages = useMemo(
-    () => Math.max(1, Math.ceil((catalog?.total || 0) / pageSize)),
-    [catalog?.total],
-  );
-
-  useEffect(() => {
-    const target = catalogEndRef.current;
-    if (!target || selectedProjectId || activeView !== 'library' || catalogLoading
-      || page >= totalPages || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        observer.disconnect();
-        setPage((current) => Math.min(totalPages, current + 1));
-      }
-    }, { rootMargin: '500px 0px' });
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [activeView, catalogLoading, page, selectedProjectId, totalPages]);
+  if (!activeView) return <Navigate to="/" replace />;
 
   return (
     <div className="app-shell">
@@ -1106,18 +674,10 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
       </header>
 
       {authError && <div className="global-notice notice-error" role="alert">{authError}</div>}
-      {connectionError && <div className="global-notice notice-error" role="alert">{connectionError}</div>}
+      {catalogError && <div className="global-notice notice-error" role="alert">Catalog service unavailable.</div>}
 
-      {activeView === 'ai-settings'
-        ? <main className="content-wrap">{user.role === 'operator' ? <AiSettings request={apiRequest} /> : <p role="alert">AI settings require operator access.</p>}</main>
-        : activeView === 'library-import'
-        ? user.role === 'operator' ? <main className="content-wrap"><LibraryImport request={apiRequest} /></main> : <main className="content-wrap"><p className="notice notice-error" role="alert">Library import requires operator access.</p><Link to="/">Back to library</Link></main>
-        : activeView === 'management'
-        ? user.role === 'operator' ? <LibraryManagement request={apiRequest} /> : <main className="content-wrap"><p className="notice notice-error" role="alert">Library management requires operator access.</p><Link to="/">Back to library</Link></main>
-        : activeView === 'imports'
-        ? <ImportQueue user={user} />
-        : activeView === 'requests'
-        ? <RequestsPage user={user} />
+      {activeView !== 'library'
+        ? <WorkspacePage view={activeView} user={user} />
         : selectedProjectId
         ? <main className="content-wrap">
           <ProjectDetail
@@ -1125,6 +685,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
             projectId={selectedProjectId}
             user={user}
             onBack={() => navigate('/')}
+            onMetadataChanged={invalidate}
           />
         </main>
         : <main className="content-wrap" id="projects">
@@ -1139,7 +700,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
               </div>
             </div>
 
-            <form className="filter-bar" onSubmit={(event) => { event.preventDefault(); setPage(1); setSearchTerm(searchText.trim()); }}>
+            <form className="filter-bar" onSubmit={(event) => { event.preventDefault(); filter({ searchTerm: searchText.trim() }); }}>
               <label className="search-field">
                 <span aria-hidden="true" className="search-icon">⌕</span>
                 <input
@@ -1148,18 +709,18 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
                   value={searchText}
                   onChange={(event) => setSearchText(event.target.value)}
                 />
-                {searchText && <button aria-label="Clear search text" className="clear-search" onClick={() => { setSearchText(''); setSearchTerm(''); setPage(1); }} type="button">×</button>}
+                {searchText && <button aria-label="Clear search text" className="clear-search" onClick={() => filter({ searchTerm: '' })} type="button">×</button>}
               </label>
               <label className="filter-select">
                 <span className="sr-only">Filter by category</span>
-                <select aria-label="Filter by category" onChange={(event) => { setCategory(event.target.value); setPage(1); }} value={category}>
+                <select aria-label="Filter by category" onChange={(event) => filter({ category: event.target.value })} value={category}>
                   <option value="">All categories</option>
                   {(catalog?.categories || []).map((item) => <option key={item} value={item}>{item}</option>)}
                 </select>
               </label>
               <label className="filter-select">
                 <span className="sr-only">Filter by file type</span>
-                <select aria-label="Filter by file type" onChange={(event) => { setFileType(event.target.value); setPage(1); }} value={fileType}>
+                <select aria-label="Filter by file type" onChange={(event) => filter({ fileType: event.target.value })} value={fileType}>
                   <option value="">All file types</option>
                   {(catalog?.fileTypes || []).map((item) => <option key={item} value={item}>{item.toUpperCase()}</option>)}
                 </select>
@@ -1170,7 +731,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
             <div className="result-line">
               <span>{catalog ? `${catalog.total} ${catalog.total === 1 ? 'project' : 'projects'}` : 'Projects'}</span>
               {(searchTerm || category || fileType) && (
-                <button className="text-button" onClick={() => { setSearchText(''); setSearchTerm(''); setCategory(''); setFileType(''); setPage(1); }} type="button">
+                <button className="text-button" onClick={clearFilters} type="button">
                   Clear filters
                 </button>
               )}
@@ -1181,7 +742,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
                 <span className="state-illustration" aria-hidden="true">!</span>
                 <h3>We couldn’t reach the library</h3>
                 <p>{catalogError}</p>
-                <button className="button button-outline" onClick={() => setCatalogRefresh((value) => value + 1)} type="button">Try again</button>
+                <button className="button button-outline" onClick={retry} type="button">Try again</button>
               </div>
             )}
             {catalogLoading && !catalogError && !catalog && (
@@ -1192,7 +753,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
                 <span className="state-illustration" aria-hidden="true">⌕</span>
                 <h3>{searchTerm || category || fileType ? 'No projects match those filters' : 'Your library is ready for a first project'}</h3>
                 <p>{searchTerm || category || fileType ? 'Try a different search or clear a filter.' : 'When projects are added and indexed, they’ll show up here.'}</p>
-                {(searchTerm || category || fileType) && <button className="button button-outline" onClick={() => { setSearchText(''); setSearchTerm(''); setCategory(''); setFileType(''); setPage(1); }} type="button">Clear filters</button>}
+                {(searchTerm || category || fileType) && <button className="button button-outline" onClick={clearFilters} type="button">Clear filters</button>}
               </div>
             )}
             {!catalogError && catalog && catalog.items.length > 0 && (
@@ -1200,14 +761,14 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
                 <div className="project-grid">
                   {catalog.items.map((project, index) => (
                     <ProjectCard key={project.id} project={project} index={index} onOpen={() => navigate(`/projects/${project.id}`)}
-                      onTag={tag => { setPage(1); setSearchText(tag); setSearchTerm(tag); }} />
+                      onTag={tag => filter({ searchTerm: tag })} />
                   ))}
                 </div>
                 <div className="catalog-load-more" ref={catalogEndRef}>
                   {catalogLoading
                     ? <><span className="spinner" /><span role="status">Loading more projects…</span></>
-                    : page < totalPages
-                    ? <button className="button button-outline" onClick={() => setPage((value) => Math.min(totalPages, value + 1))} type="button">Load more</button>
+                    : hasMore
+                    ? <button className="button button-outline" onClick={loadMore} type="button">Load more</button>
                     : <span>All {catalog.total} projects loaded</span>}
                   <small>{catalog.items.length} of {catalog.total}</small>
                 </div>

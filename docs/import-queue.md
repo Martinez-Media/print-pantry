@@ -63,12 +63,20 @@ cannot create separate active imports for the same identity. Repeat network
 submissions reuse a per-payload idempotency key, retaining notes only once.
 An operator cancel/decline closes the shared import for everyone; requesters
 cannot close another person's work by canceling a shared record.
+For decline or cancel, send the operator view's `membershipVersion` as
+`expectedMembershipVersion` alongside `expectedRevision`. If another person
+joins, refresh and review the submissions before confirming again. A join
+does not invalidate the prepared file plan.
+For imports with more than 100 submissions, follow `nextSubmissions` via
+`GET /api/imports/:id?submissions=<encoded cursor>` until the final page
+returns `membershipVersion`. A join invalidates outstanding cursors. Refresh
+and review the full list again on 409.
 
 ## Individual fulfillment
 
 `POST /api/imports` accepts `intent: "save"` (the default) or `"print"`.
 Only print submissions include `print: {quantity, preference, variantNote?}`.
-Use `preference: {kind: "operator"}`, `{kind: "swatch", swatchId}` or
+Use `preference: {kind: "operator"}`, `{kind: "swatch", swatchId, swatchVersion}` or
 `{kind: "special", description}`. Swatches must be available at submission;
 later edits do not change the saved colors. Profiles, notes, preferences
 and resulting request IDs belong to individual submissions, not to everyone
@@ -86,9 +94,15 @@ project (own only for requesters). Publication makes them ready without
 creating a print request. An operator confirms via
 `POST /api/fulfillments/:submissionId` with `projectId`, queue
 `expectedRevision`, exact `selected: [{assetId, versionId, count?}]`, and
-optional `optionId` and `variantNote`. A repeated identical confirmation
+optional `optionId` with `optionVersion`, and `variantNote`. A repeated identical confirmation
 returns the original request, even after a lost response. Changed selections
 conflict. Save-only submissions never become print requests.
+
+For all new print requests, links and confirmations, use the `version` of
+the reviewed swatch from `/api/print-settings` or named option from
+`/api/projects/:id/print-options`, including recommended options. Missing
+or stale versions return 409. Reload and choose again rather than silently
+replacing the version on an existing draft.
 
 ## Guided legacy library import
 
@@ -291,6 +305,11 @@ directory; Compose supplies the corresponding in-container managed root. Product
 requires both explicitly; the production Compose configuration supplies
 independent persistent volumes by default. All configured roots, including the
 optional `LEGACY_LIBRARY_ROOT`, must be separate, non-nested, and have no symlink components.
+Only development setup can create missing writable roots. Production
+requires existing directories. Manual intake records the resolved path,
+device and inode of both writable roots at preparation. A missing or replaced
+mount blocks storage operations, even across a restart. Restore the approved
+mounts; do not create empty substitutes or edit recorded identities.
 
 Published projects use:
 
@@ -390,6 +409,14 @@ Originals remain downloadable to operators for recovery. Investigate errors
 and restore expected storage rather than editing manifests to bypass checks.
 If new duplicate matches appear, acknowledge them explicitly on retry.
 
+For pre-upgrade imports with no recorded mount identity, verify the original
+mounts and save the plan again before publishing. An older reserved import
+can resume only from matching, already promoted output. If that output is
+missing, stop and investigate the coordinated backup. New intake records
+use a versioned JSON envelope that older releases do not understand. Do not
+roll back to an older reader after accepting new intake writes without a
+reviewed data recovery plan.
+
 Legacy scans do not touch managed projects. A periodic managed-root drift
 reconciler is a later milestone, so keep managed storage application-owned:
 do not manually rename, edit, or delete its files. Back up the database,
@@ -421,7 +448,7 @@ All endpoints require the existing session cookie and mutation-origin checks.
 | `POST /api/imports` | Submit URL/title/notes with a UUID `submissionKey`; create or join an active import |
 | `GET /api/imports?page=1&pageSize=20` | Paginated queue; requesters see their imports, operators see all |
 | `GET /api/imports/:id` | Read an accessible import and its submissions/status history |
-| `PATCH /api/imports/:id` | Operator `accept`, `decline`, or `cancel` with `expectedRevision` and optional `note` |
+| `PATCH /api/imports/:id` | Operator `accept`, `decline`, or `cancel` with `expectedRevision`; decline and cancel also require `expectedMembershipVersion` and a reason in `note` |
 | `GET /api/imports/:id/intake` | Operator intake state, persisted plan, configuration, and errors |
 | `POST /api/imports/:id/prepare` | Prepare isolated intake storage with `expectedRevision` |
 | `POST /api/imports/:id/files?name=…&uploadKey=…&expectedRevision=…` | Stream an `application/octet-stream` file body with a stable UUID upload key |

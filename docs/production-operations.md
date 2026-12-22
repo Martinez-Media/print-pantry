@@ -99,8 +99,10 @@ docker compose -p <composeproject> -f compose.prod.yml config --quiet
 Use a dedicated database and database role if choosing the external
 override, and verify the intended endpoint separately before migrations.
 The migration command refuses databases containing unrelated schemas or
-tables before applying any migration; it never provisions an external server,
-role, or database automatically.
+tables. An existing migration ledger must be a nonempty ordered prefix of
+the packaged journal, matching every SQL hash and timestamp. The command
+checks the exact head after upgrading. It never provisions an external
+server, role, or database automatically.
 Set exact private HTTPS `PUBLIC_ORIGIN` and `COOKIE_SECURE=true`. Docker
 Compose v5 cannot grant
 BuildKit filesystem access to the host npm configuration through `docker
@@ -227,7 +229,10 @@ and only the private reverse proxy can reach the web listener.
 ### Liveness, database readiness, and storage
 
 - `GET /api/health` reports only whether the API process responds.
-- `GET /api/ready` checks PostgreSQL and the required production schema.
+- `GET /api/ready` checks PostgreSQL and, in production, the exact release
+  ledger and required schema columns. An older, newer or altered migration
+  history returns 503. Investigate the mismatch; never edit the ledger to
+  make the service appear healthy.
   Compose uses readiness, not NAS access, for container health.
 - `GET /api/storage-health` requires an operator session. From the signed-in
   browser, open this URL to see separate `intake`, `managed`, and optional
@@ -324,6 +329,8 @@ scripts/deploy.sh verify             # read-only check of the existing stack
 ```
 
 The offline check compares the two commits' Drizzle tree, schema and migrator.
+Changes to the migrator itself also stop the image-only path, even when no
+SQL was added. Rehearse the reviewed migrator on an isolated restored copy.
 **Schema changes require a separate reviewed migration and recovery plan**;
 there is no skip flag. Never supply a fictitious current ref. For a migration,
 quiesce writers, verify a coordinated recovery point, validate the target and
@@ -369,6 +376,10 @@ PP_CURRENT="$before" scripts/deploy.sh verify
 
 Rollback checks both revisions, the active override, database identity and
 saved image IDs; stopped or partially replaced app containers are supported.
+If rollback itself fails after installing the previous override, repeat the
+same rollback command with the original pair of revisions. It accepts only
+the recorded old or attempted images for each service. A repeated completed
+rollback verifies health without recreating the services.
 It never restores data. If a gate fails, inspect the stack and backup record;
 do not force the switch. An interrupted session may leave `.release-lock`:
 only clear it after confirming no deployment is active and inspecting state.
@@ -445,10 +456,12 @@ verification script retains its archive and fresh target; never reuse them
 as a live database or silently remove them.
 
 Run `scripts/verify-restore.sh` from a checkout of the release matching the
-source database. The worker requires Bash 4+, Perl with `JSON::PP`, `sha256sum`
+source database. The worker requires Bash 4+, Perl with `JSON::PP` and `Digest::SHA`, `sha256sum`
 and PostgreSQL 17 client tools. It reads the latest journaled Drizzle snapshot
-from `packages/db/drizzle/meta` for its expected public tables; a missing or
-unrecognized table fails verification before the dump. Supply connection
+from `packages/db/drizzle/meta` for its expected public tables. Keep the
+entire `packages/db/drizzle` tree alongside the checkout: the verifier checks
+both ledgers against the journal and SQL files. A missing or unrecognized
+table or a mismatched source ledger fails verification before the dump. Supply connection
 settings through the environment, keeping credentials
 in approved external authentication mechanisms rather than command history:
 

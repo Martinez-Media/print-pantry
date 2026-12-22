@@ -3,20 +3,24 @@ import { isProjectId, projectIdPattern, type Printer, type PrintOption, type Pri
 import type { FastifyInstance } from 'fastify';
 import type { createAuth } from './auth.js';
 import { type Connection, type Pool, errorReply, fileAccess, idParams, idSchema, noteSchema, readQueue,
-  RequestError, revisionSchema, selectionSchema, text, withQueueMutation } from './print-core.js';
-import { assertUnchanged, normalizedSelection, preflight, projectName, selectionFiles } from './print-files.js';
+  RequestError, revisionSchema, selectionSchema, swatchVersion, text, withQueueMutation } from './print-core.js';
+import { assertUnchanged, normalizedSelection, optionFields, type OptionRow, optionVersion, preflight, projectName, selectionFiles } from './print-files.js';
 
 const label = { type: 'string', maxLength: 100, pattern: '\\S' };
 const project = { type: 'string', pattern: projectIdPattern };
-const optionFields = `id, project_id AS "projectId", name, is_default AS "isDefault", variant_note AS "variantNote", selected`;
 
-export async function settings(client: Connection, operator: boolean): Promise<PrintSettings> {
+async function queueRevision(client: Connection) {
   const { revision } = (await client.query<{ revision: number }>(
     'SELECT revision FROM request_queue_state WHERE id = 1',
   )).rows[0];
+  return revision;
+}
+
+export async function settings(client: Connection, operator: boolean): Promise<PrintSettings> {
+  const revision = await queueRevision(client);
   const swatches = (await client.query<PrintSwatch>('SELECT * FROM print_swatches ORDER BY material, color')).rows;
   const printers = operator ? (await client.query<Printer>('SELECT * FROM printers ORDER BY name')).rows : [];
-  return { revision, swatches, printers };
+  return { revision, swatches: swatches.map(s => ({ ...s, version: swatchVersion(s) })), printers };
 }
 
 export async function availablePrinter(client: Connection, id: string | null) {
@@ -95,14 +99,14 @@ export function registerPrintSettings(server: FastifyInstance, pool: Pool, auth:
             if (body.isDefault) {
               await client.query('UPDATE print_options SET is_default=false WHERE project_id=$1 AND is_default', [projectId]);
             }
-            const result = await client.query<PrintOption>(edit
+            const result = await client.query<OptionRow>(edit
               ? `UPDATE print_options SET name=$2, is_default=$3, variant_note=$4, selected=$5
                  WHERE project_id=$1 AND id=$6 RETURNING ${optionFields}`
               : `INSERT INTO print_options (project_id,name,is_default,variant_note,selected)
                  VALUES ($1,$2,$3,$4,$5) RETURNING ${optionFields}`,
             [projectId, body.name.trim(), body.isDefault, text(body.variantNote), JSON.stringify(selected), ...(edit ? [id] : [])]);
             if (!result.rowCount) throw new RequestError(404, 'Print option not found');
-            return { ...result.rows[0], available: true };
+            return { ...result.rows[0], version: optionVersion(result.rows[0]), available: true };
           });
           return { option: value, revision };
         } catch (error) {
@@ -120,19 +124,24 @@ export function registerPrintSettings(server: FastifyInstance, pool: Pool, auth:
   }, async (request, reply) => {
     const { projectId } = request.params;
     if (!isProjectId(projectId)) return reply.code(400).send({ error: 'Invalid project ID' });
-    const result = await pool.query<PrintOption>(
-      `SELECT ${optionFields}, NOT EXISTS (
-        SELECT 1 FROM jsonb_to_recordset(o.selected) AS s("assetId" uuid, "versionId" uuid)
-        WHERE NOT EXISTS (
-          SELECT 1 FROM assets a JOIN asset_versions v ON v.asset_id=a.id AND v.id=a.current_version_id
-          JOIN projects p ON p.id=a.project_id
-          WHERE a.id=s."assetId" AND v.id=s."versionId" AND a.project_id=o.project_id
-            AND p.storage_kind='managed' AND a.storage_kind='managed' AND a.kind IN ('mesh','source','print')
-            AND p.missing_at IS NULL AND a.missing_at IS NULL AND v.missing_at IS NULL
-        )
-      ) AS available FROM print_options o WHERE project_id=$1 ORDER BY is_default DESC, name`, [projectId],
-    );
-    return { items: fileAccess(auth.currentUser(request)) ? result.rows
-      : result.rows.map((option) => ({ ...option, variantNote: null })) };
+    const showFiles = fileAccess(auth.currentUser(request));
+    return readQueue(pool, async client => {
+      const revision = await queueRevision(client);
+      const result = await client.query<OptionRow & { available: boolean }>(
+        `SELECT ${optionFields}, NOT EXISTS (
+          SELECT 1 FROM jsonb_to_recordset(o.selected) AS s("assetId" uuid, "versionId" uuid)
+          WHERE NOT EXISTS (
+            SELECT 1 FROM assets a JOIN asset_versions v ON v.asset_id=a.id AND v.id=a.current_version_id
+            JOIN projects p ON p.id=a.project_id
+            WHERE a.id=s."assetId" AND v.id=s."versionId" AND a.project_id=o.project_id
+              AND p.storage_kind='managed' AND a.storage_kind='managed' AND a.kind IN ('mesh','source','print')
+              AND p.missing_at IS NULL AND a.missing_at IS NULL AND v.missing_at IS NULL
+          )
+        ) AS available FROM print_options o WHERE project_id=$1 ORDER BY is_default DESC, name`, [projectId],
+      );
+      return { revision, items: result.rows.map(option => ({
+        ...option, version: optionVersion(option), ...(!showFiles && { selected: [], variantNote: null }),
+      })) };
+    });
   });
 }

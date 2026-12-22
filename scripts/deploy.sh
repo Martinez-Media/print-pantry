@@ -26,7 +26,7 @@ fi
 
 ref() { git -C "$root" rev-parse --verify --end-of-options "$1^{commit}"; }
 schema_guard() {
-  git -C "$root" diff --quiet "$1" "$2" -- packages/db/drizzle packages/db/src/{schema,migrate}.ts ||
+  git -C "$root" diff --quiet "$1" "$2" -- packages/db/drizzle packages/db/src/{schema,migrate,migration-ledger}.ts ||
     fail 'schema or migration changes: use a separate reviewed migration and recovery plan'
 }
 current=-

@@ -390,6 +390,7 @@ describe('request submission and ownership', () => {
       await utimes(file, stats.atime, stats.mtime);
       const mismatch = await action(id, 'start', operatorCookie, { expectedRevision });
       expect(mismatch.statusCode).toBe(409);
+      expect(mismatch.json().code).toBe('file_unavailable');
       expect(mismatch.json().error).toContain('content changed');
       expect(await queue()).toMatchObject({ revision: expectedRevision, selectedNextId: id, items: [{ id }] });
     } finally {
@@ -473,14 +474,23 @@ describe('request submission and ownership', () => {
     expect(await list('scope=active')).toMatchObject({ total: 1, items: [{ id: second }] });
     expect(await list('scope=history&pageSize=1')).toMatchObject({ total: 1, items: [{ id: first }] });
     expect(await list('scope=history&pageSize=1&page=2')).toMatchObject({ total: 1, items: [] });
+    const mine = (cookie: string, page = 1) =>
+      server.inject({ url: `/requests/mine?page=${page}&pageSize=1`, headers: { cookie } });
+    expect((await mine(requesterCookie)).json()).toMatchObject({
+      active: [{ id: second }], history: { total: 1, items: [{ id: first }] }, pending: [],
+    });
+    expect((await mine(requesterCookie, 2)).json()).toMatchObject({ active: [{ id: second }], history: { items: [] } });
+    expect((await mine(otherCookie)).json()).toMatchObject({ active: [], history: { total: 0, items: [] }, pending: [] });
+    expect((await mine(operatorCookie)).statusCode).toBe(403);
   });
 
   it('snapshots curated options and fulfills a catalog choice exactly once, even without a URL', async () => {
     const swatch = { material: 'PLA', color: prefix, hex: '#fedcba', available: true };
     const settings = (await post('/swatches', { ...swatch, expectedRevision: (await queue()).revision })).json<PrintSettings>();
-    const swatchId = settings.swatches.find((item) => item.color === prefix)!.id;
-    const preference = { kind: 'swatch', swatchId };
+    const { id: swatchId, version: swatchVersion } = settings.swatches.find((item) => item.color === prefix)!;
+    const preference = { kind: 'swatch', swatchId, swatchVersion };
     const payload = { projectId, quantity: 3, preference, submissionKey: randomUUID(), variantNote: 'Tall' };
+    expect((await post('/fulfillments', { ...payload, preference: { kind: 'swatch', swatchId } }, requesterCookie)).statusCode).toBe(409);
     const pending = await post('/fulfillments', payload, requesterCookie);
     expect(pending.statusCode).toBe(201);
     const submission = pending.json().submission;
@@ -491,24 +501,40 @@ describe('request submission and ownership', () => {
     const options = `/projects/${projectId}/print-options`;
     const created = await post(options, { name: 'Kit', isDefault: true, selected, expectedRevision: settings.revision });
     expect(created.statusCode).toBe(200);
-    const optionId = created.json().option.id;
+    const { id: optionId, version: optionVersion } = created.json().option;
     const listed = (await server.inject({ url: options, headers: { cookie: requesterCookie } })).json();
-    expect(listed.items).toMatchObject([{ id: optionId, available: true, isDefault: true, selected }]);
-    const directInput = { projectId, optionId, quantity: 1, preference, submissionKey: randomUUID() };
+    expect(listed.revision).toEqual(created.json().revision);
+    expect(listed.items).toMatchObject([{ id: optionId, version: optionVersion, available: true, isDefault: true, selected }]);
+    const directInput = { projectId, optionId, optionVersion, quantity: 1, preference, submissionKey: randomUUID() };
+    expect((await post('/requests', { ...directInput, optionVersion: undefined }, requesterCookie)).statusCode).toBe(409);
     const direct = await post('/requests', directInput, requesterCookie);
     expect(direct.statusCode).toBe(201);
     requestIds.push(direct.json().request.id);
     expect(direct.json().request).toMatchObject({ swatch, optionName: 'Kit', selected });
     const changed = await server.inject({ method: 'PUT', url: `/swatches/${swatchId}`, headers: { cookie: operatorCookie },
-      payload: { ...swatch, hex: '#123456', available: false, expectedRevision: direct.json().revision } });
+      payload: { ...swatch, hex: '#123456', expectedRevision: direct.json().revision } });
     expect(changed.statusCode).toBe(200);
+    expect((await post('/requests', { ...directInput, submissionKey: randomUUID() }, requesterCookie)).statusCode).toBe(409);
+    expect((await post('/fulfillments', { ...payload, submissionKey: randomUUID() }, requesterCookie)).statusCode).toBe(409);
+    expect((await post('/fulfillments', payload, requesterCookie)).json().submission.print.swatch).toMatchObject(swatch);
+    const edit = (expectedRevision: number, name: string) => server.inject({
+      method: 'PUT', url: `${options}/${optionId}`, headers: { cookie: operatorCookie },
+      payload: { name, isDefault: true, selected, expectedRevision },
+    });
+    const renamed = await edit(changed.json().revision, 'New kit');
+    expect(renamed.statusCode).toBe(200);
+    expect((await edit(changed.json().revision, 'Stale edit')).statusCode).toBe(409);
+    const currentVersion = renamed.json().option.version;
+    expect(currentVersion).not.toEqual(optionVersion);
+    expect((await post('/requests', { projectId, optionId, optionVersion, quantity: 1 }, requesterCookie)).statusCode).toBe(409);
+    expect((await post('/requests', { ...directInput, optionVersion: currentVersion }, requesterCookie)).statusCode).toBe(409);
     const replay = await post('/requests', directInput, requesterCookie);
     expect(replay.statusCode).toBe(200);
-    expect(replay.json()).toMatchObject({ request: { id: direct.json().request.id, swatch }, revision: changed.json().revision });
-    expect((await post('/requests', { projectId, optionId, quantity: 1, preference }, requesterCookie)).statusCode).toBe(409);
-    const confirm = { projectId, selected, optionId, expectedRevision: changed.json().revision };
+    expect(replay.json()).toMatchObject({ request: { id: direct.json().request.id, swatch, optionName: 'Kit' }, revision: renamed.json().revision });
+    const confirm = { projectId, selected, optionId, optionVersion: currentVersion, expectedRevision: renamed.json().revision };
     const url = `/fulfillments/${submission.id}`;
     expect((await post(url, confirm, requesterCookie)).statusCode).toBe(403);
+    expect((await post(url, { ...confirm, optionVersion })).statusCode).toBe(409);
     expect((await post(url, { ...confirm, selected: [{ assetId, versionId }] })).statusCode).toBe(409);
     const results = await Promise.all([post(url, confirm), post(url, confirm)]);
     expect(results.map((result) => result.statusCode)).toEqual([200, 200]);
@@ -516,10 +542,36 @@ describe('request submission and ownership', () => {
     requestIds.push(request.id);
     expect(results[1].json().request.id).toBe(request.id);
     expect(request).toMatchObject({ requester: { username: requesterName }, quantity: 3, selected,
-      swatch, optionName: 'Kit', preference, variantNote: 'Tall', submissionId: submission.id });
+      swatch, optionName: 'New kit', preference, variantNote: 'Tall', submissionId: submission.id });
     expect((await queue()).revision).toBe(confirm.expectedRevision + 1);
+    expect((await edit(confirm.expectedRevision + 1, 'Third kit')).statusCode).toBe(200);
+    expect((await post(url, confirm)).json().request).toMatchObject({ id: request.id, optionName: 'New kit' });
     expect((await post(url, { ...confirm, variantNote: 'Different' })).statusCode).toBe(409);
     expect((await server.inject({ url: '/fulfillments', headers: { cookie: operatorCookie } })).json().items).toEqual([]);
+  });
+
+  it('checks URL print choices after replay lookup, including attempts to join an existing import', async () => {
+    const swatch = { material: 'PETG', color: prefix, hex: '#abcdef', available: true };
+    const settings = (await post('/swatches', { ...swatch, expectedRevision: (await queue()).revision })).json<PrintSettings>();
+    const { id, version } = settings.swatches.find(item => item.material === 'PETG' && item.color === prefix)!;
+    const payload = { url: `https://example.invalid/${prefix}`, intent: 'print', submissionKey: randomUUID(),
+      print: { quantity: 2, preference: { kind: 'swatch', swatchId: id, swatchVersion: version } } };
+    const accepted = await post('/imports', payload, requesterCookie);
+    expect(accepted.statusCode).toBe(201);
+    const importId = accepted.json().request.id;
+    try {
+      const edited = await server.inject({ method: 'PUT', url: `/swatches/${id}`, headers: { cookie: operatorCookie },
+        payload: { ...swatch, hex: '#123456', expectedRevision: settings.revision } });
+      expect(edited.statusCode).toBe(200);
+      expect((await post('/imports', { ...payload, submissionKey: randomUUID() }, requesterCookie)).statusCode).toBe(409);
+      const replay = await post('/imports', payload, requesterCookie);
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json().request).toMatchObject({ id: importId, submissions: [{ print: { swatch } }] });
+    } finally {
+      await pool.query('DELETE FROM import_events WHERE request_id=$1', [importId]);
+      await pool.query('DELETE FROM import_submissions WHERE request_id=$1', [importId]);
+      await pool.query('DELETE FROM import_requests WHERE id=$1', [importId]);
+    }
   });
 
   it('keeps snapshots and history through rename, replacement, missing file and offline scans', async () => {

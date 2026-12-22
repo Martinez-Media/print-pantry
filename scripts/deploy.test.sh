@@ -18,7 +18,7 @@ cat > "$fixture/bin/git" <<'SH'
 #!/bin/sh
 case " $* " in
   *" rev-parse "*" $old^"*) echo "$old" ;;
-  *" diff --quiet "*" -- packages/db/drizzle packages/db/src/schema.ts packages/db/src/migrate.ts "*) test "${changed:-no}" = no ;;
+  *" diff --quiet "*" -- packages/db/drizzle packages/db/src/schema.ts packages/db/src/migrate.ts packages/db/src/migration-ledger.ts "*) test "${changed:-no}" = no ;;
   *) exec "$git_bin" "$@" ;;
 esac
 SH
@@ -71,10 +71,12 @@ case "$1" in
     if [ "$1" = -f ]; then shift 2; fi
     case "$*" in
       'ps -q db') echo db ;;
-      'ps -q api'|'ps --all -q api') echo a ;;
-      'ps -q web'|'ps --all -q web') echo b ;;
+      'ps -q api'|'ps --all -q api') if [ "${missing:-}" != api ]; then echo a; fi ;;
+      'ps -q web'|'ps --all -q web') if [ "${missing:-}" != web ]; then echo b; fi ;;
       'config -q') ;;
       'up -d --no-build --no-deps --force-recreate --pull never --wait --wait-timeout 180 api web')
+        if [ "${partial:-no}" = yes ]; then touch partial; exit 1; fi
+        rm -f partial
         cp release.json running
         test "${up_fails:-no}" = no ;;
       *) exit 4 ;;
@@ -85,7 +87,11 @@ case "$1" in
       *Health*) echo "${health:-healthy}" ;;
       *)
         if [ "$4" = a ]; then service=api; else service=web; fi
-        if [ -e running ] && grep -q "$new" running; then
+        if [ "${foreign:-}" = "$service" ]; then
+          echo unrelated
+        elif [ -e partial ] && [ "$service" = api ]; then
+          echo "pilot/$service:pilot-$short"
+        elif [ -e running ] && grep -q "$new" running; then
           echo "localhost/print-pantry-$service:$new"
         else
           echo "pilot/$service:pilot-$short"
@@ -141,7 +147,13 @@ cp "$PP_DIR/release.json" "$fixture/override"
 echo '{}' > "$PP_DIR/release.json"
 PP_CURRENT=$new reject rollback
 mv "$fixture/override" "$PP_DIR/release.json"
+PP_CURRENT=$new partial=yes reject rollback
+PP_CURRENT=$new foreign=web reject rollback
+PP_CURRENT=$new missing=web up_fails=yes reject rollback
 PP_CURRENT=$new scripts/deploy.sh rollback
+changes=$(grep -c -- '--force-recreate' "$fixture/log")
+PP_CURRENT=$new scripts/deploy.sh rollback
+test "$(grep -c -- '--force-recreate' "$fixture/log")" = "$changes"
 scripts/deploy.sh verify
 scripts/deploy.sh update "$release"
 scripts/deploy.sh verify "$release"

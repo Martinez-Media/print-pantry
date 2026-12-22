@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,8 @@ import type { ImportIntakeResult, ImportMetadata, ImportRequest } from '@print-p
 import { hashPassword } from './auth.js';
 import { buildServer } from './server.js';
 import { fixtureZip } from './import-fixture.js';
+import { provisionStorage } from './import-storage.js';
+import * as durability from './publication-storage.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url || new URL(url).pathname !== '/print_pantry_test') throw new Error('An isolated print_pantry_test database is required');
@@ -40,6 +42,7 @@ beforeAll(async () => {
   legacyRoot = join(root, 'legacy');
   intakeRoot = join(root, 'intake');
   managedRoot = join(root, 'managed');
+  await provisionStorage({ intakeRoot, managedRoot }, legacyRoot);
   options = {
     pool, root: legacyRoot, managedRoot, secureCookie: false, managedClientMountPrefix: '/Volumes/Synthetic Managed',
     indexer: {
@@ -136,6 +139,147 @@ async function plan(id: string) {
 async function publish(id: string, confirmDuplicates = true) {
   return server.inject({ method: 'POST', url: `/imports/${id}/publish`, headers: headers(),
     payload: { expectedRevision: await revisionOf(id), confirmDuplicates } });
+}
+
+function storageRecoveryTests() {
+  it.each(['intake', 'managed'])('rejects a missing or replaced %s root after review, including on restart', async (kind) => {
+    const id = await accepted();
+    await prepare(id);
+    await upload(id, 'mount.stl', stl);
+    const proposal = await plan(id);
+    expect(proposal.statusCode).toBe(200);
+    expect(proposal.body).not.toContain(root);
+    const mount = kind === 'intake' ? intakeRoot : managedRoot;
+    const original = `${mount}-offline`;
+    await rename(mount, original);
+    try {
+      expect((await publish(id)).statusCode).toBe(503);
+      await expect(stat(mount)).rejects.toMatchObject({ code: 'ENOENT' });
+      await mkdir(mount);
+      const restarted = buildServer(pool, { ...options, importStorage: { intakeRoot, managedRoot } });
+      try {
+        const rejected = await restarted.inject({ method: 'POST', url: `/imports/${id}/publish`, headers: headers(),
+          payload: { expectedRevision: proposal.json().revision, confirmDuplicates: true } });
+        expect(rejected.statusCode, rejected.body).toBe(409);
+        expect(rejected.json().error).toContain('approved');
+        expect((await prepare(id)).statusCode).toBe(409);
+        expect((await plan(id)).statusCode).toBe(409);
+        expect(await readdir(mount)).toEqual([]);
+        expect(await revisionOf(id)).toBe(proposal.json().revision);
+      } finally { await restarted.close(); }
+    } finally {
+      await rm(mount, { recursive: true, force: true });
+      await rename(original, mount);
+    }
+    expect((await publish(id)).statusCode).toBe(200);
+  });
+
+  it('does not acknowledge an upload until its receipt, extracted files and recovery mapping are durable', async () => {
+    const id = await accepted();
+    await prepare(id);
+    const revision = await revisionOf(id);
+    const key = randomUUID();
+    const bytes = fixtureZip([{ name: 'holder.stl', bytes: stl }]);
+    const failure = vi.spyOn(durability, 'syncStoredTree').mockRejectedValueOnce(Object.assign(new Error('Sync failed'), { code: 'EIO' }));
+    try {
+      expect((await upload(id, 'holder.zip', bytes, key)).statusCode).toBe(503);
+      expect(await revisionOf(id)).toBe(revision);
+      expect((await pool.query('SELECT 1 FROM import_uploads WHERE id=$1', [key])).rowCount).toBe(0);
+    } finally { failure.mockRestore(); }
+    const retry = await upload(id, 'holder.zip', bytes, key, revision);
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json().intake.uploads).toHaveLength(1);
+  });
+
+  it('rechecks both mounts after the promoted tree is synced and before catalog registration', async () => {
+    const id = await accepted();
+    await prepare(id);
+    await upload(id, 'changed-mount.stl', stl);
+    await plan(id);
+    const sync = durability.syncStoredTree;
+    const original = `${intakeRoot}-disconnected`;
+    let disconnected = false;
+    const swap = vi.spyOn(durability, 'syncStoredTree').mockImplementation(async (root, path, folders) => {
+      await sync(root, path, folders);
+      if (path.startsWith('projects/')) {
+        await rename(intakeRoot, original);
+        disconnected = true;
+        await mkdir(intakeRoot);
+      }
+    });
+    try {
+      expect((await publish(id)).statusCode).toBe(409);
+      expect(disconnected).toBe(true);
+      const result = await pool.query('SELECT status, project_id FROM import_requests WHERE id=$1', [id]);
+      expect(result.rows[0]).toMatchObject({ status: 'publishing', project_id: null });
+    } finally {
+      swap.mockRestore();
+      if (disconnected) {
+        await rm(intakeRoot, { recursive: true, force: true });
+        await rename(original, intakeRoot);
+      }
+    }
+    expect((await publish(id)).statusCode).toBe(200);
+  });
+
+  it('cleans up an unsynced staging tree and retries with the same reservation', async () => {
+    const id = await accepted();
+    await prepare(id);
+    await upload(id, 'nested/holder.stl', stl);
+    await plan(id);
+    const failure = vi.spyOn(durability, 'syncStoredTree').mockRejectedValueOnce(Object.assign(new Error('Sync failed'), { code: 'EIO' }));
+    try {
+      expect((await publish(id)).statusCode).toBe(503);
+    } finally { failure.mockRestore(); }
+    const saved = (await server.inject({ url: `/imports/${id}/intake`, headers: headers() })).json<ImportIntakeResult>();
+    await expect(stat(join(managedRoot, saved.intake.publishedPath!))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readdir(join(managedRoot, '.staging'))).some((entry) => entry.startsWith(id))).toBe(false);
+    const retry = await publish(id);
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json().intake.publishedPath).toBe(saved.intake.publishedPath);
+  });
+
+  it('repeats failed directory sync after rename on restart without republishing or committing early', async () => {
+    const id = await accepted();
+    await prepare(id);
+    await upload(id, 'nested/holder.stl', stl);
+    await plan(id);
+    const sync = durability.syncStoredTree;
+    const failure = vi.spyOn(durability, 'syncStoredTree').mockImplementation(async (root, directory, folders) => {
+      if (directory.startsWith('projects/')) throw Object.assign(new Error('Sync failed'), { code: 'EIO' });
+      return sync(root, directory, folders);
+    });
+    const restarted = buildServer(pool, { ...options, importStorage: { intakeRoot, managedRoot } });
+    try {
+      expect((await publish(id)).statusCode).toBe(503);
+      const saved = (await server.inject({ url: `/imports/${id}/intake`, headers: headers() })).json<ImportIntakeResult>();
+      const path = saved.intake.publishedPath!;
+      const manifest = join(managedRoot, path, 'project.json');
+      const before = await stat(manifest);
+      const retry = () => restarted.inject({ method: 'POST', url: `/imports/${id}/publish`, headers: headers(),
+        payload: { expectedRevision: saved.revision, confirmDuplicates: true } });
+      expect((await retry()).statusCode).toBe(503);
+      expect((await pool.query('SELECT 1 FROM projects WHERE relative_path=$1', [path])).rowCount).toBe(0);
+      failure.mockImplementation(sync);
+      const recovered = await retry();
+      expect(recovered.statusCode, recovered.body).toBe(200);
+      expect(recovered.json().intake.publishedPath).toBe(path);
+      expect((await stat(manifest)).ino).toBe(before.ino);
+      expect(failure.mock.calls.filter(([, directory]) => directory.startsWith('.staging/'))).toHaveLength(1);
+    } finally { failure.mockRestore(); await restarted.close(); }
+  });
+
+  it('keeps old reviewed plans readable but requires a fresh review to bind storage before copying', async () => {
+    const id = await accepted();
+    await prepare(id);
+    await upload(id, 'legacy.stl', stl);
+    const original = (await plan(id)).json<ImportIntakeResult>().intake.plan;
+    await pool.query('UPDATE import_intakes SET plan=$2 WHERE request_id=$1', [id, original]);
+    expect((await server.inject({ url: `/imports/${id}/intake`, headers: headers() })).json().intake.plan).toEqual(original);
+    expect((await publish(id)).statusCode).toBe(409);
+    expect((await plan(id)).statusCode).toBe(200);
+    expect((await publish(id)).statusCode).toBe(200);
+  });
 }
 
 describe('operator manual import lifecycle', () => {
@@ -542,6 +686,8 @@ describe('operator manual import lifecycle', () => {
     expect((await publish(id)).statusCode).toBe(409);
     await writeFile(manifestPath, originalManifest);
     await pool.query('DELETE FROM assets WHERE id = $1', [file.id]);
+    // A pre-upgrade pending publication must still match its original v1 manifest digest.
+    await pool.query('UPDATE import_intakes SET plan=$2 WHERE request_id=$1', [id, proposal.intake.plan]);
     const restarted = buildServer(pool, { ...options, importStorage: { intakeRoot, managedRoot } });
     try {
       const recovered = await restarted.inject({
@@ -596,3 +742,5 @@ describe('operator manual import lifecycle', () => {
     expect(JSON.parse(manifest.toString()).files).toHaveLength(1000);
   }, 60_000);
 });
+
+describe('operator manual import storage recovery', storageRecoveryTests);

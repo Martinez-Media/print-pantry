@@ -2,10 +2,10 @@ import { isProjectId, orderedFiles, projectIdPattern } from '@print-pantry/contr
 import { displayNameSql, englishTitleSchema } from './display-language.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { FileHandle } from 'node:fs/promises';
-import type { createPool } from '@print-pantry/db';
+import { transaction, type createPool } from '@print-pantry/db';
 import { Invalid3mfError, read3mfRenderGeometryFromHandle } from '@print-pantry/indexer';
 import sharp from 'sharp';
-import { clientPath, InvalidLibraryPathError, LibraryUnavailableError, ManagedFileChangedError,
+import { clientPath, fileVariant, InvalidLibraryPathError, LibraryUnavailableError, ManagedFileChangedError,
   openLibraryFile, openManagedFile, validateRelativePath } from './files.js';
 import { InvalidMeshError, MeshChangedError, readStlGeometry } from './mesh-preview.js';
 import { meshResponse } from './mesh-response.js';
@@ -25,6 +25,7 @@ export type ScanResult = {
 };
 export type Indexer = {
   rescan(): Promise<ScanResult>;
+  reconcileInterruptedScans?(): Promise<boolean>;
   getStatus(): { running: boolean; lastScan: ScanResult | null };
 };
 export type ThumbnailReader = (handle: FileHandle) => Promise<{ mimeType: string; bytes: Buffer } | null>;
@@ -45,9 +46,12 @@ type ProjectRow = {
   original_name: string; english_title: string | null;
   storage_kind: 'legacy' | 'managed';
   id: string; name: string; relative_path: string; category_path: string | null;
-  description: string | null; tags: string[]; designer: string | null; source_url: string | null;
-  license: string | null; notes: string | null; missing_at: Date | null;
-  asset_count: number; preview_asset_id: string | null; is_boundary?: boolean;
+  description: string | null; tags: string[]; missing_at: Date | null;
+  asset_count: number; preview_asset_id: string | null;
+};
+type DetailRow = ProjectRow & {
+  designer: string | null; source_url: string | null; license: string | null; notes: string | null;
+  is_boundary: boolean; metadata_version: string;
 };
 type AssetRow = {
   storage_kind: 'legacy' | 'managed';
@@ -68,6 +72,18 @@ const previewable = `a.current_version_id IS NOT NULL AND
   NOT EXISTS (SELECT 1 FROM asset_versions v WHERE v.id = a.current_version_id AND v.validation_error IS NOT NULL)
   AND ((a.kind = 'image' AND lower(a.extension) IN ('.png','.jpg','.jpeg','.gif','.webp'))
   OR (a.kind = 'mesh' AND lower(a.extension) IN ('.stl','.3mf')))`;
+const projectColumns = () => `p.id, ${displayNameSql()} AS name, p.name AS original_name, p.english_title,
+  p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description, p.tags, p.missing_at,
+  (SELECT count(*)::int FROM assets a WHERE a.project_id = p.id AND a.missing_at IS NULL) AS asset_count,
+  coalesce(
+    (SELECT a.id FROM assets a WHERE a.id = p.preview_asset_id AND a.project_id = p.id
+       AND a.missing_at IS NULL AND ${previewable}),
+    (SELECT a.id FROM assets a WHERE a.project_id = p.id AND a.missing_at IS NULL
+       AND ${previewable} ORDER BY CASE WHEN a.kind = 'image' THEN 0 WHEN lower(a.extension) = '.stl' THEN 1 ELSE 2 END,
+        a.sort_order, a.id LIMIT 1)
+  ) AS preview_asset_id`;
+const metadataVersionSql = `encode(sha256(convert_to(jsonb_build_array(p.id, p.english_title, p.description,
+  p.tags, p.designer, p.source_url, p.license, p.notes)::text, 'UTF8')), 'hex')`;
 const searchableProject = `coalesce(p.name,'') || ' ' || coalesce(p.description,'') ||
   ' ' || coalesce(print_pantry_tags_text(p.tags),'') || ' ' || coalesce(p.designer,'') ||
   ' ' || coalesce(p.source_url,'') || ' ' || coalesce(p.license,'')`;
@@ -94,42 +110,37 @@ function summary(row: ProjectRow, mount?: string) {
 }
 
 async function scanStatus(pool: Pool, indexer: Indexer) {
-  const live = indexer.getStatus();
-  const latest = await pool.query<ScanRow>(
-    'SELECT id, status, started_at, finished_at, files_seen, hashed_files, errors_count, message FROM scan_runs ORDER BY started_at DESC LIMIT 1',
-  );
+  const latest = async () => (await pool.query<ScanRow>(
+    `SELECT id, status, started_at, finished_at, files_seen, hashed_files, errors_count, message FROM scan_runs
+     ORDER BY (status = 'running') DESC, started_at DESC, id DESC LIMIT 1`,
+  )).rows[0];
+  let row = await latest();
+  if (row?.status === 'running' && !indexer.getStatus().running && await indexer.reconcileInterruptedScans?.()) {
+    row = await latest();
+  }
   const successful = await pool.query<{ finished_at: Date }>(
     "SELECT finished_at FROM scan_runs WHERE status = 'succeeded' ORDER BY finished_at DESC LIMIT 1",
   );
-  const last = live.lastScan ?? (latest.rows[0] ? {
-    id: latest.rows[0].id, status: latest.rows[0].status, startedAt: latest.rows[0].started_at,
-    finishedAt: latest.rows[0].finished_at, filesSeen: latest.rows[0].files_seen,
-    hashedFiles: latest.rows[0].hashed_files, errorsCount: latest.rows[0].errors_count,
-    message: latest.rows[0].message,
-  } : null);
+  const live = indexer.getStatus();
+  const last = row ? {
+    id: row.id, status: row.status, startedAt: row.started_at, finishedAt: row.finished_at,
+    filesSeen: row.files_seen, hashedFiles: row.hashed_files, errorsCount: row.errors_count, message: row.message,
+  } : live.lastScan;
+  const state = live.running ? 'running' : last?.status ?? 'never';
   return {
-    state: live.running ? 'running' : last?.status ?? 'never',
+    state,
     lastSuccessfulAt: successful.rows[0]?.finished_at ?? null,
-    lastError: last && last.status !== 'succeeded' ? last.message ?? `${last.errorsCount} indexing errors` : null,
+    lastError: last && state !== 'running' && state !== 'succeeded' ? last.message ?? `${last.errorsCount} indexing errors` : null,
     lastScan: last,
   };
 }
 
-async function projectById(pool: Pool, id: string, storageKind = 'managed'): Promise<ProjectRow | undefined> {
+async function projectById(pool: Pool, id: string, storageKind = 'managed'): Promise<DetailRow | undefined> {
   if (!isProjectId(id)) return undefined;
-  const result = await pool.query<ProjectRow>(
-    `SELECT p.id, ${displayNameSql()} AS name, p.name AS original_name, p.english_title, p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description,
-       p.tags, p.designer, p.source_url, p.license, p.notes, p.missing_at,
+  const result = await pool.query<DetailRow>(
+    `SELECT ${projectColumns()}, p.designer, p.source_url, p.license, p.notes, ${metadataVersionSql} AS metadata_version,
        (p.storage_kind = 'legacy' AND EXISTS
-         (SELECT 1 FROM project_boundary_overrides o WHERE o.relative_path = p.relative_path)) AS is_boundary,
-       (SELECT count(*)::int FROM assets a WHERE a.project_id = p.id AND a.missing_at IS NULL) AS asset_count,
-       coalesce(
-         (SELECT a.id FROM assets a WHERE a.id = p.preview_asset_id AND a.project_id = p.id
-            AND a.missing_at IS NULL AND ${previewable}),
-         (SELECT a.id FROM assets a WHERE a.project_id = p.id AND a.missing_at IS NULL
-            AND ${previewable} ORDER BY CASE WHEN a.kind = 'image' THEN 0 WHEN lower(a.extension) = '.stl' THEN 1 ELSE 2 END,
-             a.sort_order LIMIT 1)
-       ) AS preview_asset_id
+         (SELECT 1 FROM project_boundary_overrides o WHERE o.relative_path = p.relative_path)) AS is_boundary
      FROM projects p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = $1 AND p.storage_kind = $2`,
     [id, storageKind],
   );
@@ -149,15 +160,12 @@ async function assetById(pool: Pool, id: string): Promise<AssetRow | undefined> 
 }
 
 function assetResponse(row: AssetRow, sourceAccess: boolean, mount?: string) {
-  const folders = row.project_relative_path.split('/').slice(0, -1);
-  const variantFolders = folders.filter((folder) =>
-    !['files', 'stl', '3mf', 'obj', 'models', 'docs', 'exports', 'images', 'source', 'sources'].includes(folder.toLowerCase()));
   const extension = row.extension.toLowerCase();
   const previewEligible = !row.missing_at && (!row.validation_error || extension === '.3mf');
   return {
     id: row.id, versionId: row.current_version_id, name: row.name,
     relativePath: sourceAccess ? row.project_relative_path : null,
-    variant: sourceAccess ? variantFolders.join('/') || null : null,
+    variant: sourceAccess ? fileVariant(row.project_relative_path) : null,
     fileType: row.kind, extension: row.extension, size: Number(row.size_bytes),
     available: !row.missing_at && !!row.current_version_id,
     clientPath: sourceAccess ? clientPath(mount, row.relative_path) : null,
@@ -174,7 +182,7 @@ function assetResponse(row: AssetRow, sourceAccess: boolean, mount?: string) {
 }
 
 export function libraryError(reply: FastifyReply, error: unknown) {
-  if (error instanceof ManagedFileChangedError) return reply.code(409).send({ error: error.message });
+  if (error instanceof ManagedFileChangedError) return reply.code(409).send({ error: error.message, code: 'file_unavailable' });
   if (error instanceof InvalidLibraryPathError) return reply.code(422).send({ error: error.message });
   if (error instanceof InvalidMeshError) return reply.code(422).send({ error: error.message });
   if (error instanceof Invalid3mfError) return reply.code(422).send({ error: 'Invalid or unsupported 3MF preview' });
@@ -183,17 +191,17 @@ export function libraryError(reply: FastifyReply, error: unknown) {
     reply.header('Retry-After', '2');
     return reply.code(503).send({ error: error.message });
   }
-  if (error instanceof LibraryUnavailableError) return reply.code(503).send({ error: error.message });
+  if (error instanceof LibraryUnavailableError) return reply.code(503).send({ error: error.message, code: 'file_unavailable' });
   if (error instanceof Error && 'code' in error &&
     (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
-    return reply.code(410).send({ error: 'Managed file is no longer available; ask an operator to inspect storage' });
+    return reply.code(410).send({ error: 'Managed file is no longer available; ask an operator to inspect storage', code: 'file_unavailable' });
   }
   if (error instanceof Error && 'code' in error && error.code === 'ELOOP') {
     return reply.code(422).send({ error: 'Symlinked library paths are not allowed' });
   }
   if (error instanceof Error && 'code' in error &&
     (error.code === 'EACCES' || error.code === 'EIO' || error.code === 'ENETUNREACH')) {
-    return reply.code(503).send({ error: 'Library storage is unavailable' });
+    return reply.code(503).send({ error: 'Library storage is unavailable', code: 'file_unavailable' });
   }
   throw error;
 }
@@ -212,33 +220,40 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   const preview = createPreviewLimiter(2, 48);
   const cached = createPreviewCache();
   const store = options.previews && intakeRoot ? createPosterStore(intakeRoot, server.log) : undefined;
-  let rescanPending = false;
-  let rescanError: string | null = null;
+  let rescanPending: Promise<void> | undefined;
+  let rescanError: { previousId?: string; message: string } | undefined;
+
+  server.addHook('onReady', async () => { await indexer.reconcileInterruptedScans?.(); });
+  server.addHook('onClose', async () => { await rescanPending; });
 
   server.get('/library/legacy-scan', { preHandler: auth.operatorOnly }, async () => {
     const scan = await scanStatus(pool, indexer);
-    const errors = scan.lastScan?.id ? await pool.query<{ relative_path: string | null; code: string; message: string }>(
+    const running = Boolean(rescanPending) || scan.state === 'running';
+    const failure = !running && rescanError?.previousId === scan.lastScan?.id ? rescanError?.message : null;
+    const errors = !running && scan.lastScan?.id ? await pool.query<{ relative_path: string | null; code: string; message: string }>(
       'SELECT relative_path, code, message FROM scan_errors WHERE run_id = $1 ORDER BY relative_path NULLS FIRST LIMIT 25',
       [scan.lastScan.id],
     ) : null;
-    return { configured: Boolean(options.root), scan: { ...scan, state: rescanPending ? 'running' : rescanError ? 'failed' : scan.state,
-      lastError: rescanError ?? scan.lastError, errors: errors?.rows ?? [] } };
+    return { configured: Boolean(options.root), scan: { ...scan, state: running ? 'running' : failure ? 'failed' : scan.state,
+      lastError: running ? null : failure ?? scan.lastError, errors: errors?.rows ?? [] } };
   });
 
   server.post('/library/legacy-scan', { preHandler: auth.operatorOnly }, async (_request, reply) => {
     if (!options.root) return reply.code(503).send({ error: 'Configure LEGACY_LIBRARY_ROOT to index a library for migration' });
-    if (rescanPending || indexer.getStatus().running) {
+    const scan = await scanStatus(pool, indexer);
+    if (rescanPending || scan.state === 'running') {
       return reply.code(409).send({ error: 'A rescan is already running' });
     }
-    rescanPending = true;
-    rescanError = null;
-    void indexer.rescan()
+    rescanError = undefined;
+    rescanPending = indexer.rescan()
+      .then(() => undefined)
       .catch((error: unknown) => {
-        rescanError = error instanceof Error ? error.message : 'Legacy migration indexing failed; check the server log';
+        rescanError = { previousId: scan.lastScan?.id,
+          message: error instanceof Error ? error.message : 'Legacy migration indexing failed; check the server log' };
         server.log.error({ err: error }, 'Legacy migration indexing failed');
       })
-      .finally(() => { rescanPending = false; });
-    return reply.code(202).send({ scan: { ...await scanStatus(pool, indexer), state: 'running' } });
+      .finally(() => { rescanPending = undefined; });
+    return reply.code(202).send({ scan: { ...scan, state: 'running', lastError: null } });
   });
 
   server.get<{ Querystring: { q?: string; category?: string; fileType?: string; page?: string; pageSize?: string } }>(
@@ -270,34 +285,28 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id = p.id
           AND a.missing_at IS NULL AND a.kind = $3))`;
       const values = [q.trim(), category ?? null, fileType ?? null];
-      const count = await pool.query<{ total: string }>(
-        `SELECT count(*)::text AS total FROM projects p LEFT JOIN categories c ON c.id = p.category_id WHERE ${where}`,
-        values,
-      );
-      const rows = await pool.query<ProjectRow>(
-        `SELECT p.id, ${displayNameSql()} AS name, p.name AS original_name, p.english_title, p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description,
-           p.tags, p.designer, p.source_url, p.license, p.notes, p.missing_at,
-           (SELECT count(*)::int FROM assets a WHERE a.project_id = p.id AND a.missing_at IS NULL) AS asset_count,
-           coalesce(
-             (SELECT a.id FROM assets a WHERE a.id = p.preview_asset_id AND a.project_id = p.id
-                AND a.missing_at IS NULL AND ${previewable}),
-             (SELECT a.id FROM assets a WHERE a.project_id = p.id AND a.missing_at IS NULL
-                AND ${previewable} ORDER BY CASE WHEN a.kind = 'image' THEN 0 WHEN lower(a.extension) = '.stl' THEN 1 ELSE 2 END,
-                 a.sort_order LIMIT 1)
-           ) AS preview_asset_id
-         FROM projects p LEFT JOIN categories c ON c.id = p.category_id
-         WHERE ${where} ORDER BY lower(${displayNameSql()}), p.id LIMIT $4 OFFSET $5`,
-        [...values, pageSize, (page - 1) * pageSize],
-      );
-      const categories = await pool.query<{ category: string }>(
-        "SELECT DISTINCT split_part(c.relative_path, '/', 1) AS category FROM categories c JOIN projects p ON p.category_id = c.id WHERE p.storage_kind = 'managed' ORDER BY category",
-      );
-      return {
-        items: rows.rows.map((row) => summary(row, user.canAccessSourceFiles ? options.managedClientMountPrefix : undefined)),
-        total: Number(count.rows[0].total),
-        page, pageSize, categories: categories.rows.map((row) => row.category),
-        fileTypes: ['mesh', 'source', 'image', 'document', 'print', 'other'],
-      };
+      return transaction(pool, async client => {
+        // Detect membership and sort-key drift without retaining a cross-request transaction.
+        const [inventory] = (await client.query<{ total: number; snapshot: string }>(
+          `SELECT count(*)::int AS total,
+             coalesce(bit_xor(hashtextextended(p.id::text || ':' || ${displayNameSql()}, 0)), 0)::text AS snapshot
+           FROM projects p LEFT JOIN categories c ON c.id = p.category_id WHERE ${where}`, values,
+        )).rows;
+        const rows = await client.query<ProjectRow>(
+          `SELECT ${projectColumns()}
+           FROM projects p LEFT JOIN categories c ON c.id = p.category_id
+           WHERE ${where} ORDER BY lower(${displayNameSql()}), p.id LIMIT $4 OFFSET $5`,
+          [...values, pageSize, (page - 1) * pageSize],
+        );
+        const categories = await client.query<{ category: string }>(
+          "SELECT DISTINCT split_part(c.relative_path, '/', 1) AS category FROM categories c JOIN projects p ON p.category_id = c.id WHERE p.storage_kind = 'managed' ORDER BY category",
+        );
+        return {
+          ...inventory, items: rows.rows.map((row) => summary(row, user.canAccessSourceFiles ? options.managedClientMountPrefix : undefined)),
+          page, pageSize, categories: categories.rows.map((row) => row.category),
+          fileTypes: ['mesh', 'source', 'image', 'document', 'print', 'other'],
+        };
+      }, true);
     },
   );
 
@@ -317,6 +326,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     return { project: {
       ...summary(row, user.canAccessSourceFiles ? options.managedClientMountPrefix : undefined),
       designer: row.designer, sourceUrl: safeSource(row.source_url),
+      metadataVersion: user.role === 'operator' ? row.metadata_version : null,
       license: row.license, notes: user.role === 'operator' ? row.notes : null, isBoundary: row.is_boundary,
       files: orderedFiles(assets.rows, (asset) => asset.project_relative_path)
         .map((asset) => assetResponse(asset, user.canAccessSourceFiles, options.managedClientMountPrefix)),
@@ -324,6 +334,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   });
 
   server.patch<{ Params: { id: string }; Body: {
+    metadataVersion?: string;
     description?: string | null; tags?: string[]; designer?: string | null;
     englishTitle?: string | null;
     sourceUrl?: string | null; license?: string | null; notes?: string | null;
@@ -334,6 +345,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       body: {
         type: 'object', additionalProperties: false, minProperties: 1,
         properties: {
+          metadataVersion: { type: 'string', pattern: '^[0-9a-f]{64}$' },
           description: { type: ['string', 'null'], maxLength: 10000 },
           englishTitle: englishTitleSchema,
           tags: { type: 'array', maxItems: 30, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 64 } },
@@ -355,16 +367,27 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     if (input.sourceUrl && !safeSource(input.sourceUrl)) {
       return reply.code(400).send({ error: 'Source URL must use http or https' });
     }
-    const keys = Object.keys(input);
+    const keys = Object.keys(fields).filter(key => Object.hasOwn(input, key));
+    if (!keys.length) return reply.code(400).send({ error: 'At least one metadata field is required' });
     const values = keys.map((key) => input[key as keyof typeof input]);
-    const result = await pool.query(
-      `UPDATE projects SET ${keys.map((key, index) => `${fields[key]} = $${index + 2}`).join(', ')},
-       updated_at = now() WHERE id = $1 AND storage_kind = 'managed' RETURNING id`,
-      [request.params.id, ...values],
+    const result = input.metadataVersion && await pool.query<ProjectRow & { metadata_version: string }>(
+      `WITH edited AS (
+         UPDATE projects p SET ${keys.map((key, index) => `${fields[key]} = $${index + 3}`).join(', ')},
+           updated_at = now()
+         WHERE p.id = $1 AND p.storage_kind = 'managed' AND ${metadataVersionSql} = $2
+         RETURNING p.*
+       ) SELECT ${projectColumns()}, ${metadataVersionSql} AS metadata_version
+         FROM edited p LEFT JOIN categories c ON c.id = p.category_id`,
+      [request.params.id, input.metadataVersion, ...values],
     );
-    if (!result.rowCount) return reply.code(404).send({ error: 'Project not found' });
-    const project = await projectById(pool, request.params.id);
-    return { project: summary(project!, options.managedClientMountPrefix) };
+    if (!result || !result.rowCount) {
+      const existing = await pool.query("SELECT id FROM projects WHERE id = $1 AND storage_kind = 'managed'", [request.params.id]);
+      if (!existing.rowCount) return reply.code(404).send({ error: 'Project not found' });
+      if (!input.metadataVersion) return reply.code(400).send({ error: 'A metadata version is required' });
+      return reply.code(409).send({ error: 'Project metadata changed. Reload the project before editing again.' });
+    }
+    const project = result.rows[0];
+    return { project: { ...summary(project, options.managedClientMountPrefix), metadataVersion: project.metadata_version } };
   });
 
   server.put<{ Body: { projectId: string; isBoundary: boolean } |

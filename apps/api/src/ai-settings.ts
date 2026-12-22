@@ -26,18 +26,14 @@ export function createAiSettingsService(pool: Pool, options: AiSettingsOptions) 
     return (await pool.query<Row>("SELECT revision,configuration FROM site_ai_settings WHERE id='site'")).rows[0];
   }
   async function mutate(revision: number, work: (config: Configuration) => Promise<void> | void) {
-    await read();
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const row = (await client.query<Row>("SELECT revision,configuration FROM site_ai_settings WHERE id='site' FOR UPDATE")).rows[0];
-      if (row.revision !== revision) throw new AiError('AI settings changed. Refresh before saving.', 409);
-      await work(row.configuration);
-      row.revision++;
-      await client.query("UPDATE site_ai_settings SET revision=$1,configuration=$2,updated_at=now() WHERE id='site'", [row.revision, JSON.stringify(row.configuration)]);
-      await client.query('COMMIT');
-      return publicSettings(row);
-    } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    const row = await read();
+    if (row.revision !== revision) throw new AiError('AI settings changed. Refresh before saving.', 409);
+    // Provider calls can take minutes. Do not hold a connection or row lock while waiting.
+    await work(row.configuration);
+    const updated = await pool.query<Row>(`UPDATE site_ai_settings SET revision=revision+1,configuration=$2,updated_at=now()
+      WHERE id='site' AND revision=$1 RETURNING revision,configuration`, [revision, JSON.stringify(row.configuration)]);
+    if (!updated.rowCount) throw new AiError('AI settings changed. Refresh before saving.', 409);
+    return publicSettings(updated.rows[0]);
   }
   function credential(provider: StoredProvider) {
     if (!options.encryptionKey) throw new AiError('Configure the server AI encryption key before saving provider credentials.', 503);

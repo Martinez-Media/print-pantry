@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import { link, lstat, mkdir, open, opendir, realpath, rm } from 'node:fs/promises';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { link, lstat, mkdir, opendir, realpath, rm } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import type { PoolClient } from 'pg';
@@ -9,6 +9,8 @@ import { classifyLibraryExtension } from '@print-pantry/indexer';
 import type { LegacyImportProject, LegacyPublicationReport } from '@print-pantry/contracts';
 import { openLibraryFile } from './files.js';
 import { hashStoredFile, IntakeError, pathKey, portablePath, projectSlug, safeDirectory, storageKey, storeStream } from './import-storage.js';
+import { storedDirectories, syncDirectory, syncDirectoryChain, syncStoredTree } from './publication-storage.js';
+export { syncDirectoryChain } from './publication-storage.js';
 
 type Connection = Pick<PoolClient, 'query'>;
 type CatalogProject = {
@@ -162,12 +164,7 @@ async function verifyFile(root: string, path: string, file: { size: number; hash
 }
 
 function directories(project: LegacyImportProject, filePaths: string[], preserve: boolean) {
-  const paths = new Set(preserve ? project.directories : []);
-  for (const path of [...paths, ...filePaths]) {
-    let parent = dirname(portablePath(path));
-    while (parent !== '.') { paths.add(parent); parent = dirname(parent); }
-  }
-  return paths;
+  return storedDirectories(filePaths.map(portablePath), preserve ? project.directories.map(portablePath) : []);
 }
 
 async function verifyManaged(roots: Roots, sessionId: string, project: LegacyImportProject, item: PublicationItem, preserve: boolean) {
@@ -196,17 +193,6 @@ async function verifyManaged(roots: Roots, sessionId: string, project: LegacyImp
 }
 
 const digest = (buffer: Buffer) => createHash('sha256').update(buffer).digest('hex');
-async function syncDirectory(path: string) {
-  const handle = await open(path, 'r');
-  try { await handle.sync(); } finally { await handle.close(); }
-}
-
-export async function syncDirectoryChain(root: string, directory: string) {
-  for (let path = directory; ; path = dirname(path)) {
-    await syncDirectory(resolve(root, path));
-    if (path === '.') break;
-  }
-}
 
 // Link a synced temporary file into place without ever replacing an existing destination.
 export async function putVerifiedFile(root: string, destination: string, stream: Readable, size: number, expectedHash?: string | null) {
@@ -263,10 +249,7 @@ export async function prepareManaged(roots: Roots, sessionId: string, project: L
     try { await putVerifiedFile(roots.managedRoot, path, staged.handle.createReadStream({ autoClose: false }), file.size, file.hash); }
     finally { await staged.handle.close(); }
   }
-  for (const folder of [...folders].sort((a, b) => b.length - a.length)) {
-    await syncDirectory(join(destination, folder));
-  }
-  await syncDirectoryChain(roots.managedRoot, item.managedPath);
+  await syncStoredTree(roots.managedRoot, item.managedPath, folders);
   return verifyManaged(roots, sessionId, project, item, preserve);
 }
 
@@ -281,7 +264,7 @@ export async function verifyRollback(roots: Roots, sessionId: string, project: L
   return verifyOriginals(roots, project, item);
 }
 
-async function categoryId(client: Connection, category: string | null) {
+export async function categoryId(client: Connection, category: string | null) {
   const parts = category?.split('/') ?? [];
   let parentId: string | null = null;
   for (const [index, name] of parts.entries()) {
