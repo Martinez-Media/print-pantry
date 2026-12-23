@@ -5,6 +5,7 @@ export interface LegacyPartMatch {
 }
 
 export interface LegacyImportEvidence {
+  formatIssues?: Array<{ path: string; reason: string }>;
   source: Array<{ path: string; url: string; canonicalUrl: string }>;
   author: Array<{ path: string; name: string }>;
   printGuidance?: Array<{ path: string; text: string }>;
