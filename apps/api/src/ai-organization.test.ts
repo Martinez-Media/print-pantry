@@ -54,6 +54,44 @@ it('allows removal of repeated copy noise but not signed or decimal filename dat
     expect(() => check(before, after)).toThrow('rewrote a filename');
   }
 });
+it('accepts encoded separators in older plans without losing numeric signs or meaningful punctuation', () => {
+  function check(before: string, after: string) {
+    const original = { ...project, name: before, files: [{ ...project.files[0], path: `models/${before}.stl` }] };
+    return validateOrganization(JSON.stringify({ projects: [{
+      key: original.key, category: null, englishTitle: null, name: after, paths: [{ id: 'first', path: `models/${after}.stl` }],
+    }] }), [original], false, true)[0];
+  }
+  for (const [before, after] of [
+    ['Board+Game+Tray', 'Board Game Tray'],
+    ['2020+Camera+V2+Pivot', '2020 Camera V2 Pivot'],
+    ['Halter+Links+V2.1', 'Halter Links V2.1'],
+    ['Rotor+Wheel+-+4+Rings+-+250806', 'Rotor Wheel - 4 Rings - 250806'],
+    ['Shelf #1 (+Video Tutorial)', 'Shelf #1 (+ Video Tutorial)'],
+  ]) expect(check(before, after)).toMatchObject({ name: after, paths: [{ path: `models/${after}.stl` }] });
+  for (const [before, after] of [
+    ['Case + Tile', 'Case Tile'], ['PLA+ v2', 'PLA v2'], ['Pi B+ Case', 'Pi B Case'],
+    ['Tool #3', 'Tool 3'], ['A+B', 'AB'], ['Part +2.5mm', 'Part 2.5mm'],
+    ['Mount+Arm+2mm', 'Mount Arm 2mm'], ['Rotor+Wheel+-+4+Rings', 'Rotor Wheel - 5 Rings'],
+    ['Case + Tile', 'Case+ Tile'], ['Pi B+ Case', 'Pi B + Case'],
+    ['Halter+Links+V2.1', 'Halter Links V2.2'], ['Desk Cable Tray', 'Desk+Cable+Tray'],
+  ]) expect(() => check(before, after)).toThrow('filename');
+});
+
+it('keeps technical symbols in titles even when a provider suggests otherwise', () => {
+  const original = { ...project, name: 'Halter PLA+ M3' };
+  const value = { ...proposal().projects[0], name: 'Halter PLA M3', englishTitle: null };
+  const validate = (englishTitle: string | null) => validateOrganization(JSON.stringify({ projects: [
+    { ...value, englishTitle },
+  ] }), [original], false, true)[0];
+  expect(validate(null).name).toBe(original.name);
+  expect(validate('Holder PLA+ M3').englishTitle).toBe('Holder PLA+ M3');
+  expect(() => validate('Holder PLA M3')).toThrow('identifiers');
+  expect(() => validate('Holder PLA M3+')).toThrow('identifiers');
+  const versioned = { ...original, name: 'Halter+Links+V2.1' };
+  const translation = { ...value, name: 'Halter Links V2.1', englishTitle: 'Holder Left V2.1' };
+  expect(validateOrganization(JSON.stringify({ projects: [translation] }), [versioned], false, true)[0])
+    .toMatchObject({ name: translation.name, englishTitle: translation.englishTitle });
+});
 it('instructs the model to leave backups untouched without ignoring ordinary archives or variants', () => {
   expect(organizationInstructions).toContain('Ignore clearly identified backup files');
   expect(organizationInstructions).toContain("Return each backup's file ID and current destination path exactly unchanged");

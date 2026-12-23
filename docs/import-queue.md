@@ -120,6 +120,11 @@ do not invalidate a prepared project.
 2. Choose **Standardize** or **Keep layout**, then **Review organization**.
    Ancestor folders propose editable categories without assuming fixed depth.
    Independent files get readable names and deterministic format folders.
+   **Standardize** also cleans repeated `+` separators in clear word sequences
+   (`Desk+Cable+Clip` becomes `Desk Cable Clip`) before AI review. A single
+   plus, `PLA+`, signed measurements and ambiguous names stay intact. This
+   cleanup skips backup filenames and variant directories. Collisions still
+   require operator review. Existing published projects are not renamed.
    Linked model/texture and HTML resources retain relative names/layout together;
    unsafe linked names block preparation rather than breaking references.
 3. Edit names, categories, and independent destination paths. Expand **Files**
@@ -218,8 +223,13 @@ drop/add files, change extensions, break linked layouts, or escape portable
 destination paths. Project split/merge, tags, document enrichment, and exact
 reference-script parity remain outside this checkpoint.
 
-The AI prompt prioritizes filename sanitization and keeps valid destinations
-unchanged. Evidence-backed corrections must use the standard `models/`, `images/`,
+The AI compares the original folder and file names with current titles and
+destinations, including deterministic cleanup and saved edits. Protected files
+are marked `locked`; the server also checks their paths independently. The
+review can offer conservative title formatting (spacing and encoded separators),
+not a replacement title or translation in place of the original. English display
+titles remain separate, and an existing reviewed translation takes precedence.
+Evidence-backed corrections must use the standard `models/`, `images/`,
 `docs/`, `exports/`, and `zip/backup/` buckets and recognized root sidecars,
 preserving meaningful variants. ZIPs and explicitly identified backups share
 `zip/backup/`; proposals that change a backup destination or filename are rejected.
