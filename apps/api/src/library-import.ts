@@ -65,7 +65,8 @@ export function validateLegacySelection(discovery: LegacyImportDiscovery, roots:
 }
 
 export function checkLegacyProject(project: LegacyImportProject, preserve = false) {
-  const blockers: string[] = [];
+  const blockers = (project.evidence?.formatIssues ?? []).map(({ path, reason }) =>
+    `${path}: ${reason}. Correct a separate source copy and start a new import, or deselect this project.`);
   try {
     validatePlanPaths(project.files.map(file => ({ path: file.path, include: true })), preserve ? project.directories : []);
   }
@@ -295,6 +296,15 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
       throw new IntakeError(`Selected source changed: ${project.sourcePath || 'legacy library'}. Start a new import to review current files.`, 409);
     }
   }
+  async function checkOlderPlan(snapshot: Snapshot) {
+    for (const project of snapshot.session.projects) {
+      if (project.evidence?.formatIssues !== undefined) continue;
+      // Do not rewrite the reviewed metadata or an existing recovery manifest.
+      const evidence = await inspectLegacyEvidence(snapshot.sourceRoot, project);
+      const issue = evidence.formatIssues?.[0];
+      if (issue) throw new IntakeError(`${issue.path}: ${issue.reason}. Start a new import to review the source files.`, 409);
+    }
+  }
   async function withCatalogLock<T>(client: PoolClient, work: () => Promise<T>) {
     return withAdvisoryLock(client, libraryMutationLock, work, () => {
       throw new CatalogBusyError('The catalog is busy. Retry after its current operation finishes.', 409);
@@ -397,6 +407,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         for (const project of snapshot.session.projects) {
           await freshProject(snapshot, project);
           project.evidence = await inspectLegacyEvidence(snapshot.sourceRoot, project);
+          checkLegacyProject(project, snapshot.session.layout === 'preserve');
         }
         const catalog = (await client.query<{ relative_path: string; english_title: string | null }>(`SELECT p.* FROM projects p WHERE p.storage_kind='legacy'
           AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS selected(path) WHERE selected.path='' OR p.relative_path=selected.path OR starts_with(p.relative_path,selected.path || '/'))`, [snapshot.session.selectedRoots])).rows;
@@ -529,6 +540,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           }
         }
         for (const project of snapshot.session.projects) await freshProject(snapshot, project);
+        await checkOlderPlan(snapshot);
         const disk = await statfs(snapshot.intakeRoot, { bigint: true });
         const bytes = snapshot.session.projects.flatMap((project) => project.files).reduce((total, file) => total + BigInt(file.size), 0n);
         if (disk.bavail * disk.bsize <= bytes * 2n + 16n * 1024n * 1024n) throw new IntakeError('Not enough intake space for recovery and organized copies', 409);
@@ -545,6 +557,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           throw new IntakeError('Publication requires a prepared import that has not been restored.', 409);
         }
         if (!snapshot.publicationItems) {
+          await checkOlderPlan(snapshot);
           await withCatalogLock(client, async () => {
             const items: Record<string, PublicationItem> = {};
             for (const project of session.projects) items[project.key] = await reservation(client, snapshot, session.id, project);

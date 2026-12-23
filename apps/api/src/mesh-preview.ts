@@ -13,6 +13,12 @@ export type Triangle = [Point, Point, Point];
 export class InvalidMeshError extends Error {}
 export class MeshChangedError extends Error {}
 
+export function binaryStlCount(header: Buffer, size: number): number | undefined {
+  if (header.length < headerBytes) return;
+  const count = header.readUInt32LE(80);
+  return headerBytes + count * recordBytes === size ? count : undefined;
+}
+
 async function readExactly(file: FileHandle, buffer: Buffer, length: number, position: number) {
   let offset = 0;
   while (offset < length) {
@@ -77,8 +83,8 @@ export async function readStlGeometry(
   }
   const header = Buffer.alloc(headerBytes);
   await readExactly(file, header, headerBytes, 0);
-  const count = header.readUInt32LE(80);
-  const triangles = headerBytes + count * recordBytes === size
+  const count = binaryStlCount(header, size);
+  const triangles = count !== undefined
     ? await readBinary(file, count)
     : await readAscii(file, size);
   if (!triangles.length) throw new InvalidMeshError('Mesh has no usable triangles');

@@ -283,6 +283,48 @@ describe('saved operator library imports', () => {
     return createLegacyImportService(pool, { root: source, importStorage: { intakeRoot: intake, managedRoot: managed } });
   }
 
+  it('blocks disguised files during review and keeps the findings through edits and preparation', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO9ZlHkAAAAASUVORK5CYII=', 'base64');
+    const binary = Buffer.alloc(134);
+    binary.writeUInt32LE(1, 80);
+    const cases = [
+      ['thumbnail.stl', png, 'PNG'],
+      ['not-a-model.stl', '<!DOCTYPE html>\n<html>Download failed</html>', 'HTML'],
+      ['solid.3mf', 'ISO-10303-21;\nHEADER;\nFILE_SCHEMA((\'AP214\'));\nENDSEC;\nEND-ISO-10303-21;', 'STEP'],
+      ['mesh.step', binary, 'binary STL'],
+      ['empty.step', Buffer.alloc(84), 'binary STL'],
+      ['drawing.3mf', Buffer.from('\uFEFF\u0effSketchUp Model', 'utf16le'), 'SketchUp'],
+      ['missing.jpg', '', 'empty'],
+      ['placeholder.3mf', '3MF acceptance placeholder\nproject=test', 'placeholder'],
+      ['fixture.gcode', '; Test acceptance fixture\nG21\nG90', 'placeholder'],
+      ['photo.png', Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0]), 'JPEG'],
+    ] as const;
+    for (const [name, bytes] of cases) await writeFile(join(source, 'Home/Holder/files', name), bytes);
+    const session = await plan();
+    const project = session.projects[0];
+    for (const [name, , reason] of cases) {
+      expect(project.blockers.some(message => message.includes(name) && message.includes(reason)), name).toBe(true);
+    }
+    const edited = await command(session, 'edit', { key: project.key, name: 'Edited title', category: null, paths: [] });
+    expect(edited.projects[0].blockers).toEqual(project.blockers);
+    await expect(restart().organize(session.id, edited.revision)).rejects.toMatchObject({ status: 409 });
+    await pool.query(`UPDATE legacy_import_sessions SET snapshot=snapshot
+      #- '{session,projects,0,evidence,formatIssues}' #- '{session,projects,0,blockers}'
+      WHERE id=$1`, [session.id]);
+    await expect(restart().organize(session.id, edited.revision)).rejects.toThrow('Start a new import');
+    expect(await readdir(intake)).toEqual([]);
+    expect(await readFile(join(source, 'Home/Holder/files/thumbnail.stl'))).toEqual(png);
+  });
+
+  it('does not mistake a binary STL header for an HTML file or inspect backup content as a model', async () => {
+    const binary = Buffer.alloc(134);
+    binary.write('<html>');
+    binary.writeUInt32LE(1, 80);
+    await writeFile(join(source, 'Home/Holder/files/mesh.stl'), binary);
+    await writeFile(join(source, 'Home/Holder/files/mesh_backup.stl'), '<html>Archived response</html>');
+    expect((await plan()).projects[0].blockers).toEqual([]);
+  });
+
   it.each([
     '\uFEFFDesk by Design by maker_1 on Thingiverse: https://www.thingiverse.com/thing:123\r\n',
     '  .:  :, \r\n,,::::  ``\r\n\r\nhttp://thingiverse.com/thing:123\r\nDesk by maker_1 is licensed under the Creative Commons - Attribution license.\r\n',

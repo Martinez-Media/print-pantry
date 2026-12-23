@@ -136,6 +136,10 @@ do not invalidate a prepared project.
    instructions for review without selecting files. It distinguishes
    verified 3MF model packages from those with recognized slicer settings or
    toolpaths. No slicer is launched, and nothing is exported or downloaded.
+   Guided review also checks short file headers for clear contradictions
+   (such as a PNG named `.stl`, HTML download pages, or STEP named `.3mf`).
+   Affected projects are blocked. Deselect them or correct a separate copy
+   and start a new import. This check does not certify printability.
 4. Choose **Prepare files**. The worker retains and hash-verifies each project's
    originals and recovery manifest before creating its organized copy. Reload
    the saved `?session=...` URL to resume or observe progress.

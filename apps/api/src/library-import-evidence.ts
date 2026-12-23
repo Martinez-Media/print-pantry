@@ -1,9 +1,41 @@
-import { basename } from 'node:path';
+import { basename, extname } from 'node:path';
+import type { FileHandle } from 'node:fs/promises';
 import { isArchiveOrBackup, type LegacyImportEvidence, type LegacyImportProject } from '@print-pantry/contracts';
 import { inspectThreeMfKind, Invalid3mfError } from '@print-pantry/indexer';
 import { openLibraryFile } from './files.js';
 import { isSourceSidecar, sidecarUrls, SourceSidecarError, sourceSidecarLimit } from './source-sidecars.js';
 import { importSource, InvalidSourceUrlError } from './import-sources.js';
+import { binaryStlCount } from './mesh-preview.js';
+
+const inspectedFormats = new Set(['.stl', '.3mf', '.step', '.stp', '.fcstd', '.gcode', '.png', '.jpg', '.jpeg']);
+
+// Positive contradictions only: these checks cannot certify that a model is printable.
+async function formatMismatch(handle: FileHandle, size: number, extension: string) {
+  if (!size) return 'empty file';
+  const header = Buffer.alloc(Math.min(size, 512));
+  const { bytesRead } = await handle.read(header, 0, header.length, 0);
+  if (bytesRead !== header.length) throw new Error('File changed during format inspection');
+  const step = extension === '.step' || extension === '.stp';
+  // STL permits arbitrary header text, including strings resembling other formats.
+  const triangles = binaryStlCount(header, size);
+  if (triangles !== undefined && (step || extension === '.stl')) {
+    if (step) return 'binary STL data';
+    return triangles === 0 ? 'empty binary STL' : undefined;
+  }
+  if (header.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+    return extension === '.png' ? undefined : 'PNG image';
+  }
+  if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+    return extension === '.jpg' || extension === '.jpeg' ? undefined : 'JPEG image';
+  }
+  const text = header.toString('utf8').trimStart();
+  if (/^(?:<!doctype\s+html\b|<html\b)/i.test(text)) return 'HTML document';
+  if (!step && /^ISO-10303-21;\s*HEADER;/i.test(text)) return 'STEP data';
+  if (header.subarray(4, 32).toString('utf16le') === 'SketchUp Model') return 'SketchUp model';
+  if (size <= 1024 && /^(?:controlled placeholder\b|(?:3mf|freecad) acceptance placeholder\b|;[^\r\n]{0,100}\bacceptance fixture\b)/i.test(text)) {
+    return 'placeholder rather than a production file';
+  }
+}
 
 function thingiverseCredit(text: string) {
   // Older exports start with a punctuation-only logo, then the URL and license byline.
@@ -18,18 +50,22 @@ function thingiverseCredit(text: string) {
 
 export async function inspectLegacyEvidence(root: string, project: LegacyImportProject): Promise<LegacyImportEvidence> {
   const printGuidance: NonNullable<LegacyImportEvidence['printGuidance']> = [];
-  const evidence: LegacyImportEvidence = { source: [], author: [], threeMf: [], printGuidance };
+  const evidence: LegacyImportEvidence = { source: [], author: [], threeMf: [], printGuidance, formatIssues: [] };
   for (const file of project.files) {
     const path = file.originalPath;
     if (isArchiveOrBackup(path)) continue;
     const name = basename(path).toLowerCase();
     const readme = /^readme(?:\.(?:md|txt|rst))?$/.test(name);
     const sidecar = isSourceSidecar(path);
-    const threeMf = name.endsWith('.3mf');
-    if (!sidecar && !readme && !threeMf) continue;
+    const extension = extname(name);
+    const inspectFormat = inspectedFormats.has(extension);
+    if (!sidecar && !readme && !inspectFormat) continue;
     const opened = await openLibraryFile(root, project.sourcePath ? `${project.sourcePath}/${path}` : path);
     try {
-      if (threeMf) {
+      if (inspectFormat) {
+        const reason = await formatMismatch(opened.handle, opened.stats.size, extension);
+        if (reason) (evidence.formatIssues ??= []).push({ path, reason });
+        if (reason || extension !== '.3mf') continue;
         try {
           evidence.threeMf.push({ path, ...await inspectThreeMfKind(opened.handle) });
         } catch (error) {
