@@ -10,7 +10,7 @@ import { classifyLibraryExtension } from '@print-pantry/indexer';
 import type { LegacyImportEntry, LegacyImportProgress, LegacyImportProject, LegacyImportSession, LegacyImportSessions, LegacyPublicationReport } from '@print-pantry/contracts';
 export type { LegacyImportEntry } from '@print-pantry/contracts';
 import { IntakeError, normalizeImportPath, organizeFiles, portablePath, safeDirectory, validatePlanPaths, validateStorage, type ImportStorage } from './import-storage.js';
-import { comparePaths, isOsMetadata, linkedLayout, matchParts, orderedFiles } from '@print-pantry/contracts';
+import { comparePaths, decodeWordSeparators, isExplicitBackup, isOsMetadata, linkedLayout, matchParts, orderedFiles } from '@print-pantry/contracts';
 import { englishTitleSchema } from './display-language.js';
 import { openLibraryFile, validateRelativePath } from './files.js';
 import type { createAuth } from './auth.js';
@@ -88,15 +88,21 @@ export function planLegacySelection(
     const paths = organized.files.map((file) => file.originalPath);
     const linked = !!linkedLayout(paths).folder;
     const pathParts = root.split('/').filter(Boolean);
+    const title = pathParts.at(-1) ?? 'Legacy library';
     const project: LegacyImportProject = {
-      key: randomUUID(), sourcePath: root, name: (pathParts.at(-1) ?? 'Legacy library').normalize('NFC').replace(/_/g, ' ').trim().slice(0, 256) || 'Untitled',
+      key: randomUUID(), sourcePath: root, name: readableName(layout === 'standardize' ? decodeWordSeparators(title) : title).slice(0, 256),
       category: pathParts.length > 1 ? pathParts.slice(0, -1).map(readableName).join('/') : null,
       status: 'planned', linked, directories: entries.filter((entry) => entry.kind === 'directory' && entry.path !== root && containsPath(root, entry.path))
         .map((entry) => root ? entry.path.slice(root.length + 1) : entry.path),
       files: organized.files.map((file) => {
         let path = file.path;
         if (layout === 'preserve') path = file.originalPath;
-        else if (!linked) path = normalizeImportPath(path.split('/').map(readableName).join('/')).replace(/\.[^./]+$/, (extension) => extension.toLowerCase());
+        else if (!linked) {
+          const extension = extname(path);
+          const stem = basename(path, extension);
+          const name = isExplicitBackup(file.originalPath) ? stem : decodeWordSeparators(stem);
+          path = normalizeImportPath([...path.split('/').slice(0, -1), name + extension.toLowerCase()].map(readableName).join('/'));
+        }
         if (!linked && path.toLowerCase() === 'project.json') path = 'docs/source-project.json';
         return { id: file.id, originalPath: file.originalPath, path, size: file.size, hash: null };
       }),
@@ -457,7 +463,10 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         const prompt = JSON.stringify({ layout: snapshot.session.layout, projects: snapshot.session.projects.map((project) => ({
           key: project.key, sourcePath: project.sourcePath, name: project.name, category: project.category, linked: project.linked,
           englishTitle: project.englishTitle ?? null,
-          files: project.files.map(({ id, originalPath, path, size }) => ({ id, originalPath, path, size })),
+          files: project.files.map(({ id, originalPath, path, size }) => ({
+            id, originalPath, path, size,
+            locked: snapshot.session.layout === 'preserve' || project.linked || isExplicitBackup(originalPath) || undefined,
+          })),
         })), images: attachments.map((image) => ({ fileId: image.fileId })) });
         if (prompt.length > profile.maxInputChars) throw new AiError('The inventory exceeds the provider input limit. Select fewer projects or increase the limit in AI settings.');
         if ((snapshot.aiRequests?.length ?? 0) >= 20) throw new AiError('This import has reached its 20-request AI limit.');

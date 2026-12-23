@@ -9,6 +9,7 @@ import process from 'node:process';
 import { URL } from 'node:url';
 import console from 'node:console';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPool, runMigrations } from '@print-pantry/db';
 import { hashPassword } from '../apps/api/dist/auth.js';
@@ -32,10 +33,31 @@ const apiURL = `http://127.0.0.1:${apiPort}`;
 const env = { ...process.env, DATABASE_URL: url.href, NODE_ENV: 'development',
   LEGACY_LIBRARY_ROOT: legacy, IMPORT_STORAGE_ROOT: join(root, 'intake'), MANAGED_LIBRARY_ROOT: managed,
   MANAGED_CLIENT_MOUNT_PREFIX: '/synthetic-managed', AI_SETTINGS_KEY_FILE: join(root, 'ai.key'),
-  COOKIE_SECURE: 'false', API_PORT: String(apiPort), WEB_PORT: String(webPort),
+  COOKIE_SECURE: 'false', DISPLAY_LANGUAGE: 'en', API_PORT: String(apiPort), WEB_PORT: String(webPort),
   PANTRY_E2E_BASE_URL: baseURL, PANTRY_E2E_SYNTHETIC: '1', PANTRY_E2E_PASSWORD: password,
   PANTRY_E2E_SYNTHETIC_LIBRARY_ROOT: managed };
 const children = [];
+// Exercise the real provider adapter without sending test inventories off-host.
+const provider = createServer(async (request, response) => {
+  response.setHeader('Content-Type', 'application/json');
+  if (request.url === '/v1/models' && request.method === 'GET') {
+    return response.end(JSON.stringify({ object: 'list', data: [{ id: 'fixture-model', object: 'model' }] }));
+  }
+  if (request.url !== '/v1/responses' || request.method !== 'POST') {
+    response.writeHead(404).end();
+    return;
+  }
+  let body = '';
+  for await (const chunk of request) body += chunk;
+  const { input } = JSON.parse(body);
+  const { projects } = JSON.parse(input[0].content[0].text);
+  const text = JSON.stringify({ projects: projects.map(({ key, name, category, files }) => ({
+    key, name: name.replace('(+Video', '(+ Video'), category, englishTitle: 'Cable Holder M3 (+ Video)',
+    paths: files.map(({ id, path, locked }) => ({ id, path: locked ? path : path.replace(' final-FINAL', '') })),
+  })) });
+  response.end(JSON.stringify({ object: 'response', status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] }));
+});
 const stop = new globalThis.AbortController();
 process.once('SIGINT', () => stop.abort());
 process.once('SIGTERM', () => stop.abort());
@@ -69,6 +91,9 @@ async function library(...args) {
 }
 let created = false;
 try {
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  env.OPENAI_BASE_URL = `http://127.0.0.1:${provider.address().port}/v1`;
   await admin.query(`CREATE DATABASE ${dbName} TEMPLATE template0`);
   created = true;
   await runMigrations(url.href);
@@ -111,6 +136,12 @@ try {
   await library('copy', plan.id, '--fingerprint', plan.fingerprint, '--confirm-retained-copies', '--acknowledge-warnings');
   const activated = await library('activate', plan.id, '--fingerprint', plan.fingerprint, '--confirm-activation');
   assert.equal(activated.counts.activated, projects.length);
+  const trial = join(legacy, 'Filing', 'Kabelhalter M3 (+Video)');
+  await mkdir(trial, { recursive: true });
+  await writeFile(join(trial, 'Desk+Cable+Clip.stl'), 'synthetic cable clip');
+  await writeFile(join(trial, 'Bracket final-FINAL.step'), 'synthetic bracket');
+  await writeFile(join(trial, 'Cover final-FINAL.stl'), 'synthetic cover');
+  await writeFile(join(trial, 'Old+Cable+Clip_backup.zip'), 'synthetic archive');
   // Keep Vite's process-level shutdown handlers out of the fixture owner.
   await ready(start(['--input-type=module', '-e', `
     import { createServer } from 'vite';
@@ -128,6 +159,7 @@ try {
     assert.equal(code, 0, 'Browser journeys failed');
   }
 } finally {
+  provider.close();
   for (const child of children.reverse()) {
     if (child.exitCode === null && child.signalCode === null) {
       const stopped = once(child, 'exit');

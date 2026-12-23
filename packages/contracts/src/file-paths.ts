@@ -43,6 +43,21 @@ export function linkedLayout(paths: string[]) {
 const neutralDirectories = /^(files?|models?|meshes|sources?|stls?|steps?|parts?)$/i;
 const key = (name: string) => name.normalize('NFC').toLowerCase();
 
+// Only decode a whole stem that looks like a form-encoded phrase. A single
+// plus, material suffix, sum, or signed measurement is not evidence of encoding.
+export function decodeWordSeparators(stem: string): string {
+  if (!stem.includes('+')) return stem;
+  const words = stem.split('+');
+  if (words.length < 3 || words.filter(word => /\p{L}{2}/u.test(word)).length < 2) return stem;
+  for (const [index, word] of words.entries()) {
+    if (word === '-' && index > 0 && index < words.length - 1) continue;
+    if (/^\d+$/.test(word) && (index === 0 || words[index - 1] === '-')) continue;
+    if (!/^(?:\p{L}[\p{L}\p{M}\p{N}]*|v\d+(?:\.\d+)+)$/iu.test(word)) return stem;
+    if (index < words.length - 1 && (/(?:PLA|PETG|ABS|ASA|TPU|PA|(?:^|\d)B)$/i.test(word) || /^\p{L}$/u.test(word))) return stem;
+  }
+  return words.join(' ');
+}
+
 export function matchParts(paths: string[], linked: boolean): LegacyPartMatch[] {
   const groups = new Map<string, { path: string; step: boolean; label: string }[]>();
   for (const path of paths) {
@@ -51,7 +66,7 @@ export function matchParts(paths: string[], linked: boolean): LegacyPartMatch[] 
     const match = /^(.+)\.(step|stp|stl)$/i.exec(directories.pop()!);
     if (!match) continue;
     // Only treat a hyphen between letters as a separator (Body-v2), never a numeric sign.
-    const label = match[1].replace(/(?<=\p{L})-(?=\p{L})/gu, ' ').replace(/[\s_]+/g, ' ').trim();
+    const label = decodeWordSeparators(match[1]).replace(/(?<=\p{L})-(?=\p{L})/gu, ' ').replace(/[\s_]+/g, ' ').trim();
     if (!label) continue;
     const variant = directories.filter((part) => !neutralDirectories.test(part)).map(key);
     const groupKey = JSON.stringify([variant, key(label)]);

@@ -113,6 +113,46 @@ it('preserves signs, fractional dimensions and distinct numeric variants in stan
   expect(plan.blockers).toEqual([]);
 });
 
+it('decodes strong plus-separated names once, preserving ambiguous signs, backups, dependencies and layout', async () => {
+  const folder = '2020+Camera+V2+Mount';
+  const names = ['Rotor+Wheel+-+4+Rings+-+250806.3mf', 'Pivot+Mount+Arm.STL', 'Pivot_Mount_Arm.step',
+    'PLA+ v2.stl', 'Case + Tile.stl', 'Pi B+ Case.stl', 'C++ Fixture.stl', 'Gap+2.5mm.stl', 'A+B+C.stl',
+    'Fit+Test+2mm.stl', 'Box+Lid+Clip_backup.zip', 'Left+Side+Plate/part.stl'];
+  const root = await fixture({ ...Object.fromEntries(names.map(name => [`${folder}/${name}`, name])),
+    'Kit/Body+Part+One.obj': 'mesh', 'Kit/Map+For+Part.png': 'texture' });
+  const discovery = await discoverLegacyLibrary(root);
+  const [plan, linked] = planLegacySelection(discovery, [folder, 'Kit'], 'standardize');
+  expect(plan.name).toBe('2020 Camera V2 Mount');
+  expect(plan.sourcePath).toBe(folder);
+  expect(plan.partMatches).toMatchObject([{ label: 'Pivot Mount Arm', status: 'paired' }]);
+  const files = new Map(plan.files.map(f => [f.originalPath, f.path]));
+  expect(files.get(names[0])).toBe('models/Rotor Wheel - 4 Rings - 250806.3mf');
+  expect(files.get(names[1])).toBe('models/Pivot Mount Arm.stl');
+  for (const name of names.slice(3, 10)) expect(files.get(name)).toBe(`models/${name}`);
+  expect(files.get(names[10])).toBe('zip/backup/Box+Lid+Clip backup.zip');
+  expect(files.get(names[11])).toBe('models/Left+Side+Plate/part.stl');
+  expect(linked.files.every(f => f.path === `models/${f.originalPath}`)).toBe(true);
+  const [preserved] = planLegacySelection(discovery, [folder], 'preserve');
+  expect(preserved.files.every(f => f.path === f.originalPath)).toBe(true);
+  expect(preserved.name).toBe(folder);
+});
+
+it('surfaces a collision after decoding rather than merging distinct inputs', async () => {
+  const root = await fixture({ 'Kit/Top+Panel+Clip.stl': 'one', 'Kit/Top Panel Clip.stl': 'two' });
+  const [project] = planLegacySelection(await discoverLegacyLibrary(root), ['Kit'], 'standardize');
+  expect(project.files).toHaveLength(2);
+  expect(project.blockers.join(' ')).toContain('same destination');
+});
+
+it('does not pair material or product suffixes with a different model', async () => {
+  const stems = ['Pi3B', 'RPi3B', 'ePLA'];
+  const files = stems.flatMap(stem => [`${stem}+Case+Lid.stl`, `${stem} Case Lid.step`]);
+  const root = await fixture(Object.fromEntries(files.map(name => [`Kit/${name}`, 'part'])));
+  const [plan] = planLegacySelection(await discoverLegacyLibrary(root), ['Kit'], 'standardize');
+  expect(plan.partMatches).toEqual([]);
+  expect(plan.files.map(f => f.path).sort()).toEqual(files.map(name => `models/${name}`).sort());
+});
+
 it('orders confirmed pairs by part without changing variant directories or keep-layout destinations', async () => {
   const names = ['Large/stl/2.stl', 'Small/steps/2.step', 'Small/stl/2.stl', 'Small/steps/10.step', 'Small/stl/10.stl'];
   const root = await fixture(Object.fromEntries(names.map((name) => [`Project/${name}`, name])));
@@ -403,6 +443,38 @@ describe('saved operator library imports', () => {
     }
     return createLegacyImportService(pool, { root: source, importStorage: { intakeRoot: intake, managedRoot: managed }, ai, generate });
   }
+
+  it('compares original and current names, flags protected files and applies only reviewed title cleanup', async () => {
+    const folder = 'Home/Desk+Cable+Tray';
+    await mkdir(join(source, folder));
+    await writeFile(join(source, folder, 'Clip+Base+Left.stl'), 'private bytes');
+    await writeFile(join(source, folder, 'Clip_backup.zip'), 'private bytes');
+    const selected = await command(await create(), 'selection', { roots: [folder], layout: 'standardize' });
+    const planned = await command(selected, 'plan');
+    const project = planned.projects[0];
+    expect(project.name).toBe('Desk Cable Tray');
+    const edited = await command(planned, 'edit', { key: project.key, name: 'Desk Cable Tray (+Video)', category: 'Home', paths: [] });
+    const ai = await aiService(async (_profile, { prompt }) => {
+      const { projects: [input] } = JSON.parse(prompt);
+      expect(input).toMatchObject({ sourcePath: folder, name: 'Desk Cable Tray (+Video)', files: expect.arrayContaining([
+        expect.objectContaining({ originalPath: 'Clip+Base+Left.stl', path: 'models/Clip Base Left.stl' }),
+        expect.objectContaining({ originalPath: 'Clip_backup.zip', locked: true }),
+      ]) });
+      expect(prompt).not.toContain('private bytes');
+      expect(prompt).not.toContain(source);
+      return JSON.stringify({ projects: [{ key: project.key, name: 'Desk Cable Tray (+ Video)', category: 'Home', englishTitle: null,
+        paths: project.files.map(({ id, path }) => ({ id, path: path.replace('Clip Base Left', 'Clip-Base-Left') })) }] });
+    });
+    try {
+      const requestId = randomUUID();
+      const proposed = await ai.suggest(edited.id, edited.revision, requestId, []);
+      expect(proposed.aiProposal).toMatchObject({ status: 'ready', projects: [{ name: 'Desk Cable Tray (+ Video)' }] });
+      expect(proposed.projects).toEqual(edited.projects);
+      const applied = await command(proposed, 'ai/apply', { requestId, selection: { metadataKeys: [project.key], fileIds: [] } });
+      expect(applied.projects[0]).toMatchObject({ name: 'Desk Cable Tray (+ Video)', files: project.files, sourcePath: folder });
+      expect(await readdir(managed)).toEqual([]);
+    } finally { await pool.query('DELETE FROM site_ai_settings'); }
+  });
 
   it('routes a proposal to the chosen profile without changing the site default or repeating inference', async () => {
     const generate = vi.fn(async (_profile: unknown, input: { prompt: string }) => {
