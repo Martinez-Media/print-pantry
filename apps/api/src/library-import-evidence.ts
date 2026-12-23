@@ -5,6 +5,17 @@ import { openLibraryFile } from './files.js';
 import { isSourceSidecar, sidecarUrls, SourceSidecarError, sourceSidecarLimit } from './source-sidecars.js';
 import { importSource, InvalidSourceUrlError } from './import-sources.js';
 
+function thingiverseCredit(text: string) {
+  // Older exports start with a punctuation-only logo, then the URL and license byline.
+  const [first, second] = text.replace(/^[\s.,:`]+/, '').split(/\r?\n/, 2);
+  if (first.length > 2048 || first.includes('\uFFFD')) return;
+  const credit = first.trim().match(/^.+ by ([\w.-]{1,256}) on Thingiverse: (https?:\/\/\S+)$/i);
+  if (credit) return { author: credit[1], url: credit[2] };
+  if (!second || second.length > 2048 || !/^https?:\/\/\S+$/i.test(first.trim())) return;
+  const license = second.trim().match(/^.+ by ([\w.-]{1,256}) is licensed under the Creative Commons .+ license\.$/i);
+  if (license) return { author: license[1], url: first.trim() };
+}
+
 export async function inspectLegacyEvidence(root: string, project: LegacyImportProject): Promise<LegacyImportEvidence> {
   const printGuidance: NonNullable<LegacyImportEvidence['printGuidance']> = [];
   const evidence: LegacyImportEvidence = { source: [], author: [], threeMf: [], printGuidance };
@@ -29,10 +40,14 @@ export async function inspectLegacyEvidence(root: string, project: LegacyImportP
         const bytes = Buffer.alloc(sourceSidecarLimit);
         const { bytesRead } = await opened.handle.read(bytes, 0, bytes.length, 0);
         const text = bytes.toString('utf8', 0, bytesRead);
-        const addUrl = (candidate: unknown) => {
+        const addUrl = (candidate: unknown, thingiverseAuthor?: string) => {
           if (typeof candidate !== 'string') return;
           try {
-            const { url, canonicalUrl } = importSource(candidate);
+            const { url, canonicalUrl, provider, modelId } = importSource(candidate);
+            if (thingiverseAuthor) {
+              if (provider !== 'thingiverse' || !modelId) return;
+              addAuthor(thingiverseAuthor);
+            }
             if (!evidence.source.some((entry) => entry.path === path && entry.url === url)) evidence.source.push({ path, url, canonicalUrl });
           } catch (error) { if (!(error instanceof InvalidSourceUrlError)) throw error; }
         };
@@ -43,7 +58,7 @@ export async function inspectLegacyEvidence(root: string, project: LegacyImportP
           }
         };
         if (sidecar) {
-          try { sidecarUrls(path, bytes.subarray(0, bytesRead)).forEach(addUrl); }
+          try { for (const url of sidecarUrls(path, bytes.subarray(0, bytesRead))) addUrl(url); }
           catch (error) { if (!(error instanceof SourceSidecarError)) throw error; }
         }
         if (name.endsWith('.json')) {
@@ -54,6 +69,8 @@ export async function inspectLegacyEvidence(root: string, project: LegacyImportP
             if ('author' in parsed) addAuthor(parsed.author);
           }
         } else if (readme) {
+          const credit = thingiverseCredit(text);
+          if (credit) addUrl(credit.url, credit.author);
           for (const [, candidate] of text.matchAll(/^(?:source(?: url)?|url)\s*[:=]\s*(https?:\/\/\S+)\s*$/gim)) addUrl(candidate);
           for (const [, candidate] of text.matchAll(/^(?:designer|author|creator)\s*:\s*(.+)$/gim)) addAuthor(candidate);
           for (const line of text.split(/\r?\n/)) {

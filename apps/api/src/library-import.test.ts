@@ -283,6 +283,27 @@ describe('saved operator library imports', () => {
     return createLegacyImportService(pool, { root: source, importStorage: { intakeRoot: intake, managedRoot: managed } });
   }
 
+  it.each([
+    '\uFEFFDesk by Design by maker_1 on Thingiverse: https://www.thingiverse.com/thing:123\r\n',
+    '  .:  :, \r\n,,::::  ``\r\n\r\nhttp://thingiverse.com/thing:123\r\nDesk by maker_1 is licensed under the Creative Commons - Attribution license.\r\n',
+  ])('recognizes a Thingiverse export header without attributing linked examples: %s', async header => {
+    await writeFile(join(source, 'Home/Holder/README.md'), header +
+      '\nRelated:\nOther by someone on Thingiverse: https://thingiverse.com/thing:456\n');
+    expect((await plan()).projects[0].evidence).toMatchObject({
+      author: [{ name: 'maker_1', path: 'README.md' }],
+      source: [{ canonicalUrl: 'https://www.thingiverse.com/thing:123', path: 'README.md' }],
+    });
+  });
+
+  it.each([
+    'Thing by user on Thingiverse: https://thingiverse.com.example.org/thing:123',
+    'Thing by user on Thingiverse: https://thingiverse.com/users/user',
+    'Related designs:\nhttps://thingiverse.com/thing:123\nThing by user is licensed under the Creative Commons - Attribution license.',
+  ])('ignores unrelated or unsupported Thingiverse credits: %s', async text => {
+    await writeFile(join(source, 'Home/Holder/README.md'), text);
+    expect((await plan()).projects[0].evidence).toMatchObject({ author: [], source: [] });
+  });
+
   it('protects linked CAD dependencies from manual and AI changes', async () => {
     await writeFile(join(source, 'Home/Holder/Assembly.CATProduct'), 'files/Shaft.CATPart');
     await writeFile(join(source, 'Home/Holder/files/Shaft.CATPart'), 'part');
@@ -632,6 +653,7 @@ describe('saved operator library imports', () => {
     await mkdir(join(source, indexedPath, 'files'), { recursive: true });
     await writeFile(join(source, indexedPath, 'files/Body-v2.STL'), 'indexed mesh');
     await writeFile(join(source, indexedPath, 'files/body_v2.step'), 'indexed source');
+    await writeFile(join(source, indexedPath, 'README.txt'), 'Holder by fixture_maker on Thingiverse: http://thingiverse.com/thing:123\n');
     await writeFile(join(source, indexedPath, 'Thumbs.db'), 'previously indexed system metadata');
     expect((await indexer.rescan()).status).toBe('succeeded');
     const indexedId = (await pool.query<{ id: string }>('SELECT id FROM projects WHERE relative_path=$1', [indexedPath])).rows[0].id;
@@ -684,8 +706,9 @@ describe('saved operator library imports', () => {
       const addedAssets = await identity(added.projectId);
       const detail = await server.inject({ url: `/catalog/projects/${indexedId}`, headers: { cookie: requesterCookie } });
       expect(detail.statusCode, detail.body).toBe(200);
-      expect(detail.json().project).toMatchObject({ originalName: 'Holder', name: 'Reviewed holder' });
-      expect(detail.json().project.files.map((file: { name: string }) => file.name).sort()).toEqual(['Thumbs.db', 'body v2.step', 'body v2.stl']);
+      expect(detail.json().project).toMatchObject({ originalName: 'Holder', name: 'Reviewed holder',
+        designer: 'fixture_maker', sourceUrl: 'https://www.thingiverse.com/thing:123' });
+      expect(detail.json().project.files.map((file: { name: string }) => file.name).sort()).toEqual(['README.txt', 'Thumbs.db', 'body v2.step', 'body v2.stl']);
       const mesh = detail.json().project.files.find((file: { name: string }) => file.name === 'body v2.stl');
       const downloadUrl = `/catalog/assets/${mesh.id}/download?versionId=${mesh.versionId}`;
       const denied = await server.inject({ url: downloadUrl, headers: { cookie: requesterCookie } });

@@ -130,8 +130,10 @@ do not invalidate a prepared project.
    File lists use English natural order with the exact path breaking ties
    (for example, `Part 02` before `Part 2`, then `Part 10`).
    Ambiguous matches remain separate and require review. The evidence section
-   identifies source URLs and authors from recognized sidecars and quotes
-   explicit README print instructions for review without selecting files. It distinguishes
+   identifies source URLs and authors from recognized sidecars, including
+   Thingiverse README export headers and their older URL/license bylines.
+   It ignores unrelated links in the body and quotes explicit README print
+   instructions for review without selecting files. It distinguishes
    verified 3MF model packages from those with recognized slicer settings or
    toolpaths. No slicer is launched, and nothing is exported or downloaded.
 4. Choose **Prepare files**. The worker retains and hash-verifies each project's
