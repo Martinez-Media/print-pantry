@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CatalogFile, ProjectWorkspaceStatus } from '@print-pantry/contracts';
 import { ProjectWorkspace } from './ProjectWorkspace.js';
@@ -26,7 +26,30 @@ function setup(initial: ProjectWorkspaceStatus, file = source) {
   render(<ProjectWorkspace project={{ id: '123', files: [file] }} operatorId="operator" revision={5} onEditsChanged={onEditsChanged} />);
   return { fetch, onEditsChanged };
 }
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it('defers a new draft until the editor is idle, preserves the selected file and stops polling on unmount', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async () => Response.json({ configured: true, folder, revision: 6 }));
+  vi.stubGlobal('fetch', fetch);
+  const project = { id: '123', files: [source, { ...source, id: 'extra', name: 'extra.stl', relativePath: 'extra.stl' }] };
+  const onEditsChanged = vi.fn();
+  const editor = (busy: boolean) => <ProjectWorkspace project={project} operatorId="op" revision={5} editorBusy={busy}
+    onEditsChanged={onEditsChanged} />;
+  const view = render(editor(true));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(onEditsChanged).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Starting file'), { target: { value: 'extra' } });
+  view.rerender(editor(false));
+  expect(onEditsChanged).toHaveBeenCalledTimes(1);
+  await act(() => vi.advanceTimersByTimeAsync(15_000));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(onEditsChanged).toHaveBeenCalledTimes(1);
+  expect(screen.getByDisplayValue('extra.stl')).toBeTruthy();
+  view.unmount();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
 
 it('opts in explicitly, pins the source version and keeps a selectable Mac path when clipboard access fails', async () => {
   const { fetch, onEditsChanged } = setup({ configured: true, revision: 5, folder: null });

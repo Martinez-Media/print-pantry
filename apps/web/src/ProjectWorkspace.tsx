@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CatalogProjectDetail, ProjectWorkspaceStatus } from '@print-pantry/contracts';
 import { apiRequest, errorMessage, safeSameOriginUrl } from './api.js';
 import { useImportOperation } from './useImportOperation.js';
@@ -8,6 +8,7 @@ type Props = {
   project: Pick<CatalogProjectDetail, 'id' | 'files'>;
   operatorId: string;
   revision: number;
+  editorBusy?: boolean;
   onEditsChanged: () => void;
 };
 
@@ -32,7 +33,7 @@ export function ProjectWorkspace(props: Props) {
   return <WorkingFolder key={`${props.project.id}:${props.operatorId}`} {...props} />;
 }
 
-function WorkingFolder({ project, operatorId, revision, onEditsChanged }: Props) {
+function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChanged }: Props) {
   const base = `/api/catalog/projects/${encodeURIComponent(project.id)}/workspace`;
   const [status, setStatus] = useState<ProjectWorkspaceStatus>();
   const { busy, run } = useImportOperation(undefined, operatorId);
@@ -44,13 +45,11 @@ function WorkingFolder({ project, operatorId, revision, onEditsChanged }: Props)
   const [retry, setRetry] = useState(0);
   const active = useRef<AbortController | null>(null);
   const observed = useRef(revision);
-  function update(next: ProjectWorkspaceStatus) {
-    setStatus(next);
-    setLoadError('');
-    if (next.folder && next.revision > revision && next.revision > observed.current) onEditsChanged();
-    observed.current = next.revision;
-  }
-  const loaded = useEffectEvent(update);
+  useEffect(() => {
+    if (!status?.folder || editorBusy || status.revision <= Math.max(revision, observed.current)) return;
+    observed.current = status.revision;
+    onEditsChanged();
+  }, [editorBusy, onEditsChanged, revision, status]);
 
   useEffect(() => {
     let timer: number;
@@ -60,7 +59,8 @@ function WorkingFolder({ project, operatorId, revision, onEditsChanged }: Props)
       try {
         const next = await apiRequest<ProjectWorkspaceStatus>(base, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        loaded(next);
+        setStatus(next);
+        setLoadError('');
         if (next.configured && next.folder) timer = window.setTimeout(load, 15_000);
       } catch (reason) {
         if (!controller.signal.aborted) setLoadError(errorMessage(reason));
@@ -84,7 +84,7 @@ function WorkingFolder({ project, operatorId, revision, onEditsChanged }: Props)
       body: JSON.stringify({ expectedRevision: revision, folderId: folder?.id,
         ...(action === 'copy' && { assetId: source.id, versionId: source.versionId }) }),
     }), next => {
-      update(next);
+      setStatus(next);
       setMessage({
         enable: 'Working folder enabled.',
         copy: `Copied ${source?.name}. The original is unchanged.`,
@@ -94,6 +94,7 @@ function WorkingFolder({ project, operatorId, revision, onEditsChanged }: Props)
     }, reason => setError(errorMessage(reason)));
   }
 
+  const blocked = busy || editorBusy;
   if (!loadError && (!status || (!status.configured && !folder))) return null;
   return <section className="project-workspace" aria-label="Bambu Studio working folder">
     <h4>Bambu Studio working folder</h4>
@@ -102,7 +103,7 @@ function WorkingFolder({ project, operatorId, revision, onEditsChanged }: Props)
     {!loadError && status && <>
       {!folder ? <>
         <p>Enable a separate folder for this project. New or changed STL and 3MF files become private drafts under your account. Only publishing makes them available to others.</p>
-        <button className="button button-small button-outline" type="button" disabled={busy} onClick={() => submit('enable')}>
+        <button className="button button-small button-outline" type="button" disabled={blocked} onClick={() => submit('enable')}>
           {busy && progress === 'enable' ? 'Enabling...' : 'Enable working folder'}
         </button>
       </> : <>
@@ -120,7 +121,7 @@ function WorkingFolder({ project, operatorId, revision, onEditsChanged }: Props)
                 {files.map(file => <option key={file.id} value={file.id}>{file.relativePath ?? file.name}</option>)}
               </select>
             </label>
-            {folder.clientPath && <button type="button" className="button button-small button-outline" disabled={busy} onClick={() => submit('copy')}>
+            {folder.clientPath && <button type="button" className="button button-small button-outline" disabled={blocked} onClick={() => submit('copy')}>
               {busy && progress === 'copy' ? 'Copying...' : 'Copy to folder'}
             </button>}
             {download && <a className="button button-small button-quiet" href={download} download>Download original</a>}
@@ -133,10 +134,10 @@ function WorkingFolder({ project, operatorId, revision, onEditsChanged }: Props)
           <p>{folder.checkedAt ? `Last check: ${new Date(folder.checkedAt).toLocaleString()}.` : 'First check pending.'} Saves need two checks at least 10 seconds apart.</p>
         </>}
         <div className="workspace-actions">
-          {status.configured && folder.owner && <button className="button button-small button-outline" type="button" disabled={busy} onClick={() => submit('refresh')}>
+          {status.configured && folder.owner && <button className="button button-small button-outline" type="button" disabled={blocked} onClick={() => submit('refresh')}>
             {busy && progress === 'refresh' ? 'Checking...' : 'Check folder now'}
           </button>}
-          <button className="button button-small button-quiet" type="button" disabled={busy} onClick={() => submit('disconnect')}>Disconnect and keep files</button>
+          <button className="button button-small button-quiet" type="button" disabled={blocked} onClick={() => submit('disconnect')}>Disconnect and keep files</button>
         </div>
       </>}
     </>}
