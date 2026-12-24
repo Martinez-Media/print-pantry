@@ -1,0 +1,11 @@
+services:
+  api:
+    environment:
+      PROJECT_WORKSPACE_ROOT: /mnt/project-workspace
+      PROJECT_WORKSPACE_CLIENT_MOUNT_PREFIX: ${PROJECT_WORKSPACE_CLIENT_MOUNT_PREFIX:?Set the matching Mac working folder mount}
+    volumes:
+      - type: bind
+        source: ${PROJECT_WORKSPACE_HOST_PATH:?Set a dedicated existing working folder directory}
+        target: /mnt/project-workspace
+        bind:
+          create_host_path: false

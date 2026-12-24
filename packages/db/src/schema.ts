@@ -342,6 +342,16 @@ export const projectEdits = pgTable('project_edits', {
     AND (${table.discardedAt} IS NULL OR ${table.publishedAt} IS NULL)`),
 ]);
 
+export const projectWorkspaces = pgTable('project_workspaces', {
+  projectId: projectIdType('project_id').primaryKey().references(() => projects.id),
+  id: uuid('id').notNull().unique(),
+  enabledBy: uuid('enabled_by').notNull().references(() => users.id),
+  storage: jsonb('storage').notNull(),
+  files: jsonb('files').notNull().default([]),
+  checkedAt: timestamp('checked_at', { withTimezone: true }),
+  error: text('error'),
+}, table => [index('project_workspaces_check_idx').on(table.checkedAt, table.projectId)]);
+
 export const scanRuns = pgTable('scan_runs', {
   id: uuid('id').primaryKey().defaultRandom(),
   status: text('status', { enum: ['running', 'succeeded', 'partial', 'failed', 'offline'] }).notNull(),

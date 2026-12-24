@@ -56,6 +56,8 @@ const server = buildServer(pool, {
   indexer, read3mfGeometry: read3mfGeometryFromHandle,
   read3mfThumbnail: read3mfThumbnailFromHandle, secureCookie: cookieSecure === 'true',
   managedRoot, managedClientMountPrefix: process.env.MANAGED_CLIENT_MOUNT_PREFIX,
+  workspaceRoot: process.env.PROJECT_WORKSPACE_ROOT || undefined,
+  workspaceClientMountPrefix: process.env.PROJECT_WORKSPACE_CLIENT_MOUNT_PREFIX || undefined,
   importStorage, previews, ai: { encryptionKey },
 }, publicOrigin);
 const adoption = createLibraryAdoptionRunner(pool, { pool, root, managedRoot, indexer, previews }, server.log);

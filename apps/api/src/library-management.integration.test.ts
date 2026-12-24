@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, lstat, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, lstat, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDatabase, createPool, libraryMutationLock, runMigrations } from '@print-pantry/db';
 import { createLibraryIndexer, ScanInProgressError } from '@print-pantry/indexer';
-import type { LibraryManagementResponse, LibraryMigrationJob, LibraryReorganizationPlan, LibraryReview, ProjectEdits } from '@print-pantry/contracts';
+import type { LibraryManagementResponse, LibraryMigrationJob, LibraryReorganizationPlan, LibraryReview, ProjectEdits, ProjectWorkspaceStatus } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
 import { buildServer } from './server.js';
 import { createPreviewWorker } from './preview-worker.js';
@@ -15,6 +15,8 @@ import * as importStorage from './import-storage.js';
 import * as libraryFiles from './files.js';
 import { fixtureZip } from './import-fixture.js';
 import { ingestProjectEdit } from './project-edits.js';
+import { refreshWorkspaces } from './project-workspaces.js';
+import { assertRestorable } from './project-edit-storage.js';
 
 const database = process.env.TEST_DATABASE_URL;
 if (!database || new URL(database).pathname !== '/print_pantry_test') throw new Error('An isolated test database is required');
@@ -79,6 +81,7 @@ afterAll(async () => {
     await pool.query('DELETE FROM print_request_history WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=ANY($1::bigint[]))', [projectIds]);
     await pool.query('DELETE FROM print_request_files WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=ANY($1::bigint[]))', [projectIds]);
     await pool.query('DELETE FROM print_requests WHERE project_id=ANY($1::bigint[])', [projectIds]);
+    await pool.query('DELETE FROM project_workspaces WHERE project_id=ANY($1::bigint[])', [projectIds]);
     await pool.query('DELETE FROM project_edits WHERE project_id=ANY($1::bigint[])', [projectIds]);
     await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=ANY($1::bigint[])', [projectIds]);
     await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=ANY($1::bigint[]))', [projectIds]);
@@ -284,6 +287,188 @@ describe('read-only library management and saved migration dry runs', () => {
       server.inject({ method: 'POST', url: `${url(id)}/${edit}/${action}`, headers: headers(operator), payload: { expectedRevision } });
     const download = (path: string, operator = true) => server.inject({ url: path.replace(/^\/api/, ''), headers: headers(operator) });
     const list = async (id: string) => (await download(url(id))).json<ProjectEdits>();
+
+    async function workingFolder() {
+      const workspaceRoot = await mkdtemp(join(tmpdir(), 'pantry-workspace-'));
+      extraRoots.push(workspaceRoot);
+      const owner = await project(`projects/${randomUUID()}`, 'managed');
+      const original = await asset(owner, 'models/Test plate.3mf', managedRoot, model('original'));
+      const options = { pool, root, indexer, managedRoot, importStorage: { intakeRoot, managedRoot },
+        secureCookie: false, workspaceRoot, workspaceClientMountPrefix: '/Volumes/Test Work' };
+      const endpoint = `/catalog/projects/${owner.id}/workspace`;
+      let app = buildServer(pool, options);
+      const get = (operator = true) => app.inject({ url: endpoint, headers: headers(operator) });
+      const status = async () => (await get()).json<ProjectWorkspaceStatus>();
+      const post = (action: string, payload: object, operator = true, actor = users[0].id) => app.inject({
+        method: 'POST', url: `${endpoint}/${action}`, headers: { ...headers(operator), 'x-expected-operator': actor }, payload,
+      });
+      const enable = async () => {
+        const response = await post('enable', { expectedRevision: 0 });
+        expect(response.statusCode, response.body).toBe(200);
+        const folder = response.json<ProjectWorkspaceStatus>().folder!;
+        const directory = join(workspaceRoot, basename(folder.clientPath!));
+        const command = { expectedRevision: 0, folderId: folder.id };
+        const copy = { ...command, assetId: original.id, versionId: original.versionId };
+        return { folder, directory, command, copy };
+      };
+      return { options, workspaceRoot, owner, original, endpoint, get, status, post, enable,
+        tick: () => refreshWorkspaces(pool, options, app.log),
+        restart: async () => { await app.close(); app = buildServer(pool, options); await app.ready(); },
+        close: async () => {
+          await app.close();
+          await pool.query('DELETE FROM project_workspaces WHERE project_id=$1', [owner.id]);
+        } };
+    }
+
+    it('monitors only enabled working folders, waits for complete saves, and never replays discarded or repeated bytes', async () => {
+      const fixture = await workingFolder();
+      const { owner, original, workspaceRoot, status, tick, post } = fixture;
+      const clock = vi.spyOn(Date, 'now');
+      const advance = () => clock.mockReturnValue(Date.now() + 11_000);
+      try {
+        const before = await catalogSnapshot(owner.id);
+        expect((await download(fixture.endpoint)).json()).toMatchObject({ configured: false, folder: null });
+        expect((await fixture.get(false)).statusCode).toBe(403);
+        expect((await post('enable', { expectedRevision: 0 }, false)).statusCode).toBe(403);
+        expect((await post('enable', { expectedRevision: 0 }, true, users[1].id)).statusCode).toBe(403);
+        expect(await readdir(workspaceRoot)).toEqual([]);
+        const { directory, folder, command, copy } = await fixture.enable();
+        expect(folder.clientPath).toBe(`/Volumes/Test Work/${basename(directory)}`);
+        await expect(assertRestorable(pool, [owner.id])).rejects.toThrow('Disconnect');
+        expect((await post('copy', { ...copy, versionId: randomUUID() })).statusCode).toBe(409);
+        expect((await post('copy', copy, false)).statusCode).toBe(403);
+        const response = await post('copy', copy);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json().folder.files[0].clientPath).toBe(`${folder.clientPath}/Test plate.3mf`);
+        const working = join(directory, 'Test plate.3mf');
+        expect(await readFile(working)).toEqual(original.bytes);
+        expect((await post('copy', copy)).statusCode).toBe(409);
+        await writeFile(join(workspaceRoot, 'misplaced.stl'), stl);
+        for (const name of ['.hidden.stl', 'part.tmp.stl', 'part.stl.partial', '~plate.3mf', 'backup.stl']) {
+          await writeFile(join(directory, name), stl);
+        }
+        await writeFile(working, model('partial').subarray(0, 25));
+        await tick();
+        expect((await status()).folder?.files).toMatchObject([{ pending: true }]);
+        await tick();
+        expect((await list(owner.id)).revision).toBe(0);
+        advance();
+        await tick();
+        expect((await status()).folder?.files[0].error).toMatch(/3MF/);
+        expect((await list(owner.id)).revision).toBe(0);
+        const adjusted = model('adjusted');
+        await writeFile(working, adjusted);
+        await tick();
+        advance();
+        await fixture.restart();
+        await tick();
+        const [draft] = (await list(owner.id)).edits;
+        expect(draft).toMatchObject({ name: 'Test plate.3mf', publishedAt: null });
+        expect((await download(draft.downloadUrl)).rawPayload).toEqual(adjusted);
+        expect((await pool.query('SELECT created_by FROM project_edits WHERE id=$1', [draft.id])).rows[0].created_by).toBe(users[0].id);
+        expect((await post('refresh', command)).statusCode).toBe(409);
+        expect((await decide(owner.id, draft.id, 1, 'discard')).statusCode).toBe(200);
+        await writeFile(join(directory, '.studio-save'), adjusted);
+        await rename(join(directory, '.studio-save'), working);
+        await writeFile(join(directory, 'extra.stl'), stl);
+        await fixture.restart();
+        const manual = { ...command, expectedRevision: 2 };
+        expect((await post('refresh', manual)).statusCode).toBe(200);
+        advance();
+        const refreshed = await post('refresh', manual);
+        expect(refreshed.statusCode, refreshed.body).toBe(200);
+        expect(refreshed.json().revision).toBe(3);
+        expect((await list(owner.id)).edits.map(edit => edit.name)).toEqual(['extra.stl']);
+        await writeFile(working, model('another adjustment'));
+        await tick();
+        advance();
+        await tick();
+        expect((await list(owner.id)).revision).toBe(4);
+        await rm(working);
+        await tick();
+        expect((await list(owner.id)).revision).toBe(4);
+        expect(await catalogSnapshot(owner.id)).toEqual(before);
+        expect(await readFile(original.absolute)).toEqual(original.bytes);
+        expect((await post('disconnect', { ...command, expectedRevision: 4 })).statusCode).toBe(200);
+        await tick();
+        expect((await status()).folder).toBeNull();
+        expect(await readFile(join(directory, 'extra.stl'))).toEqual(stl);
+      } finally { clock.mockRestore(); await fixture.close(); }
+    });
+
+    it('rejects overlapping roots, stale file contents, links, nested saves, folder swaps and revoked operators', async () => {
+      const fixture = await workingFolder();
+      const { workspaceRoot, options, owner, original, post, tick, status } = fixture;
+      try {
+        for (const path of [root, managedRoot, intakeRoot, dirname(original.absolute), dirname(workspaceRoot)]) {
+          options.workspaceRoot = path;
+          expect((await post('enable', { expectedRevision: 0 })).statusCode).toBe(503);
+        }
+        options.workspaceRoot = workspaceRoot;
+        const { directory, command, copy } = await fixture.enable();
+        await writeFile(original.absolute, model('corrupted'));
+        expect((await post('copy', copy)).statusCode).toBe(409);
+        expect(await readdir(directory)).toEqual([]);
+        const part = join(directory, 'part.stl');
+        await symlink(original.absolute, part);
+        expect((await post('refresh', command)).statusCode).toBe(422);
+        expect((await status()).folder?.error).toMatch(/links/);
+        await rm(part);
+        await link(original.absolute, part);
+        expect((await post('refresh', command)).statusCode).toBe(422);
+        await rm(part);
+        await mkdir(part);
+        expect((await post('refresh', command)).statusCode).toBe(422);
+        await rename(directory, `${directory}-old`);
+        await mkdir(directory);
+        await writeFile(part, stl);
+        expect((await post('refresh', command)).statusCode).toBe(409);
+        await pool.query('UPDATE users SET disabled_at=now() WHERE id=$1', [users[0].id]);
+        try { await tick(); }
+        finally { await pool.query('UPDATE users SET disabled_at=NULL WHERE id=$1', [users[0].id]); }
+        expect((await status()).folder?.error).toMatch(/Operator access/);
+        expect((await list(owner.id)).edits).toEqual([]);
+        expect((await post('disconnect', { ...command, folderId: randomUUID() })).statusCode).toBe(409);
+      } finally { await fixture.close(); }
+    });
+
+    it('rejects a save replaced during intake and retries its settled replacement only once', async () => {
+      const fixture = await workingFolder();
+      const { owner, post, tick } = fixture;
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        const { directory, command } = await fixture.enable();
+        const path = join(directory, 'update.3mf');
+        await writeFile(path, model('first'));
+        await tick();
+        clock.mockReturnValue(Date.now() + 11_000);
+        const replacement = model('final');
+        const store = importStorage.storeStream;
+        const interrupted = vi.spyOn(importStorage, 'storeStream').mockImplementationOnce(async (...args) => {
+          const result = await store(...args);
+          await writeFile(join(directory, '.replacement'), replacement);
+          await rename(join(directory, '.replacement'), path);
+          return result;
+        });
+        try {
+          expect((await post('refresh', command)).statusCode).toBe(409);
+          expect(interrupted).toHaveBeenCalledTimes(1);
+        } finally { interrupted.mockRestore(); }
+        expect((await list(owner.id)).revision).toBe(0);
+        expect(await readdir(join(intakeRoot, 'project-edits', owner.id))).toEqual([]);
+        await tick();
+        clock.mockReturnValue(Date.now() + 11_000);
+        await Promise.all([tick(), post('refresh', command)]);
+        const edits = await list(owner.id);
+        expect(edits.revision).toBe(1);
+        expect((await download(edits.edits[0].downloadUrl)).rawPayload).toEqual(replacement);
+        await writeFile(path, replacement);
+        await tick();
+        clock.mockReturnValue(Date.now() + 11_000);
+        await tick();
+        expect(await list(owner.id)).toEqual(edits);
+      } finally { clock.mockRestore(); await fixture.close(); }
+    });
 
     it('keeps repeated 3MF saves private until publication, preserving exact requests, names and earlier bytes', async () => {
       const owner = await project(`projects/${randomUUID()}`, 'managed');
