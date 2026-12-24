@@ -472,9 +472,10 @@ to an existing dedicated absolute directory and
 `PROJECT_WORKSPACE_CLIENT_MOUNT_PREFIX` to its separate Mac mount (for
 example `/Volumes/Pantry Work`). Check the host paths are distinct and
 non-nested, including bind aliases. Do not expose legacy, managed or intake
-storage to external writers. Only trusted operators should have access;
-map the share writer to the API owner (UID 1000, directories 0700, files
-0600). The Linux server needs `/proc`, stable device/inode identity, hard
+storage to external writers. Only trusted operators should have access.
+Map the share writer to the API process's effective UID and GID, which
+runtime Compose may override. Keep directories at 0700 and files at 0600.
+The Linux server needs `/proc`, stable device/inode identity, hard
 links and directory sync. Do not mount subfolders inside this root.
 
 Rehearse with synthetic files first. Confirm an edited copy creates a
