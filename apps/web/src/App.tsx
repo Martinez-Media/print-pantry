@@ -5,6 +5,7 @@ import { useCatalog } from './useCatalog.js';
 import { FilePreview, GalleryPreview, ProjectPreview } from './ProjectPreview.js';
 import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
+import { ProjectFileEditor } from './ProjectFileEditor.js';
 import { LibraryManagement } from './LibraryManagement.js';
 import { LibraryImport } from './LibraryImport.js';
 import { LibraryReviewPage } from './LibraryReview.js';
@@ -491,6 +492,15 @@ function ProjectDetail({
           conflict={conflict} onCancel={() => setEditing(false)} />
       )}
       {isOperator && <SourceDiscovery key={project.id} projectId={project.id} request={apiRequest} />}
+      {isOperator && project.available && 'storageKind' in project && project.storageKind === 'managed' && (
+        <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={async (signal) => {
+          onMetadataChanged();
+          const { project: updated } = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
+          if (!signal.aborted) setProject(current => current && {
+            ...current, files: updated.files, assetCount: updated.assetCount, previewUrl: updated.previewUrl,
+          });
+        }} />
+      )}
 
       <div className="detail-layout">
         <div className="detail-main">

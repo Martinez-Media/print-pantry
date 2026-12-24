@@ -475,8 +475,13 @@ managed library, originals, and legacy library together as described in
 
 ## Managed project edits
 
-To customize a plate, download the exact file, edit a separate copy in your
-slicer, and submit the saved 3MF or an extra STL to the same managed project.
+To customize a plate, download the exact file and edit a separate copy in your
+slicer. As an operator, open the managed project, choose **Add or manage files**,
+select the saved 3MF or an extra STL, and choose **Save private draft**.
+Review the proposed name and download the draft to check it before choosing
+**Publish** and **Confirm publication**. Publishing permanently blocks restoring
+the original import. **Discard** hides an unpublished draft without freeing
+storage or removing the save from the project's history limits.
 Never edit the managed or intake folders directly. This API does not monitor
 a folder, trigger a legacy scan, change the original manifest, or rewrite
 links. A future workspace can call `ingestProjectEdit` with a stable input

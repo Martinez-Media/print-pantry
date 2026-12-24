@@ -489,11 +489,12 @@ it('keeps a conflicting draft visible but requires explicit reload before anothe
 });
 
 it('does not expose operator actions to household members', async () => {
-  await signIn('requester');
+  await signIn('requester', { storageKind: 'managed' });
   expect(screen.queryByRole('button', { name: '↻ Rescan library' })).toBeNull();
   fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
   expect(await screen.findByRole('heading', { name: 'Desk Organizer' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Edit metadata' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Add or manage files' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Set project boundary' })).toBeNull();
 });
 
@@ -502,6 +503,8 @@ it.each([false, true])('hides boundary actions for managed projects with isBound
   fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
   await screen.findByRole('heading', { name: 'Desk Organizer' });
   expect(screen.getByRole('button', { name: 'Edit metadata' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Add or manage files' })).toBeTruthy();
+  expect(calls.some(({ path }) => path.endsWith('/edits'))).toBe(false);
   expect(screen.queryByRole('button', { name: 'Set project boundary' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Remove boundary override' })).toBeNull();
   expect(calls.some(({ path }) => path === '/api/catalog/boundaries')).toBe(false);
@@ -511,6 +514,7 @@ it('does not expose legacy boundary controls even if an outdated detail response
   await signIn('operator', { storageKind: 'legacy', isBoundary: true });
   fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
   await screen.findByRole('heading', { name: 'Desk Organizer' });
+  expect(screen.queryByRole('button', { name: 'Add or manage files' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Remove boundary override' })).toBeNull();
 });
 
