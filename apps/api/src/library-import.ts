@@ -104,7 +104,7 @@ export function planLegacySelection(
           const name = isExplicitBackup(file.originalPath) ? stem : decodeWordSeparators(stem);
           path = normalizeImportPath([...path.split('/').slice(0, -1), name + extension.toLowerCase()].map(readableName).join('/'));
         }
-        if (!linked && path.toLowerCase() === 'project.json') path = 'docs/source-project.json';
+        if (!linked && file.originalPath.toLowerCase() === 'project.json') path = 'docs/source-project.json';
         return { id: file.id, originalPath: file.originalPath, path, size: file.size, hash: null };
       }),
       warnings: linked ? ['Linked resources stay together with unchanged relative names.'] : [], blockers: [],

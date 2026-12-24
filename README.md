@@ -36,8 +36,9 @@ and `packages/indexer`.
 | `npm run library -- --help` | Shared-backend bulk library adoption utility (build first; API must be running) |
 
 Migrations live in `packages/db/drizzle/`, including Drizzle's version journal.
-Commit generated SQL and journal together; inspect SQL before applying it. The
-API does **not** migrate on request. `npm run dev` applies pending migrations
+Commit generated SQL, the journal and the matching schema snapshot together.
+The database tests check their order and snapshot history. Inspect SQL before
+applying it. The API does **not** migrate on request. `npm run dev` applies pending migrations
 before starting the API and web processes; CI exercises migrations against
 `print_pantry_test`. For host-only
 development, provide your own isolated PostgreSQL, set `DATABASE_URL`,

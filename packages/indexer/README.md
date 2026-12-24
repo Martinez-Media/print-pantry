@@ -18,8 +18,10 @@ const schedule = indexer.start({ intervalMs: 15 * 60 * 1000 });
 // indexer.getStatus() returns { running, lastScan }; schedule.stop() stops the timer.
 ```
 
-`start` only schedules later scans; call `rescan` at startup and from a manual
-rescan route. Concurrent calls throw `ScanInProgressError`. Every scan records
+The example above shows the standalone scheduling API. `start` only schedules
+later scans. Print Pantry does not scan the legacy library on startup or on a
+timer; an operator [starts the scan](../../README.md#library-catalog-and-household-access).
+Concurrent calls throw `ScanInProgressError`. Every scan records
 `scan_runs` and path-specific `scan_errors`; an unavailable root reports
 `offline`. Read/stat/hash errors, malformed previews, symlinks, and uncertain
 duplicate matches report `partial`. Only a successful, authoritative scan
