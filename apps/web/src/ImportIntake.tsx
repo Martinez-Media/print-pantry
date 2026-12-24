@@ -149,8 +149,7 @@ function IntakeWorkspace({ item, operatorId, onChanged }: IntakeProps) {
       {open ? 'Hide import workspace' : 'Open import workspace'}
     </button>
     {open && <>
-      <h4>Manual import workspace</h4>
-      <p className="small-note">Prepare import → upload files or ZIP → process and review → publish. Originals are retained for recovery; publication copies reviewed files to the separate managed library root. No automatic website fetching or AI processing.</p>
+      <p className="small-note">Upload and review files before publishing a copy to the managed library. Originals are retained for recovery. No websites are fetched or AI tools run automatically.</p>
       {busy && <p role="status">Working on import…</p>}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {!result && !busy && <button className="button button-outline" type="button" onClick={() => {
@@ -168,7 +167,7 @@ function IntakeWorkspace({ item, operatorId, onChanged }: IntakeProps) {
               setPending(Array.from(event.target.files || []));
               event.target.value = '';
             }} /></label>
-            <p className="small-note quiet">Select multiple regular files and/or ZIP archives. ZIPs are expanded with server-enforced limits. Folder-relative paths are preserved when supplied by your browser. Uploading or removing files invalidates the saved plan.</p>
+            <p className="small-note quiet">You can select multiple files. ZIP extraction limits apply. Folder paths are preserved when your browser supplies them. Adding or removing files invalidates the saved plan.</p>
             {pending.length > 0 && <ul>{pending.map((file, index) => <li key={index}>{file.webkitRelativePath || file.name} ({file.size} bytes)</li>)}</ul>}
             <button className="button button-outline" type="button" disabled={!canEdit || pending.length === 0} onClick={() => void run(upload, onChanged, failed)}>Upload selected files</button>
             {pending.length > 0 && <button className="button button-quiet" type="button" onClick={() => setPending([])}>Clear selected files</button>}
@@ -188,8 +187,7 @@ function IntakeWorkspace({ item, operatorId, onChanged }: IntakeProps) {
             <fieldset disabled={!canEdit}>
               <legend>Project metadata</legend>
               <label>Project title<input required maxLength={256} value={metadata.name} onChange={(event) => field('name', event.target.value)} /></label>
-              <label>Category (optional)<input maxLength={256} value={metadata.category || ''} placeholder="Workshop/Organization" onChange={(event) => field('category', event.target.value)} /></label>
-              <p className="small-note quiet">Use slash-separated categories for nested logical classification.</p>
+              <label>Category (optional)<input maxLength={256} value={metadata.category || ''} placeholder="Home/Desk" onChange={(event) => field('category', event.target.value)} /></label>
               <label>Tags (comma-separated)<input value={tags} onChange={(event) => { setTags(event.target.value); edited(); }} /></label>
               <label>Designer (optional)<input maxLength={256} value={metadata.designer || ''} onChange={(event) => field('designer', event.target.value)} /></label>
               <label>License (optional)<input maxLength={256} value={metadata.license || ''} onChange={(event) => field('license', event.target.value)} /></label>

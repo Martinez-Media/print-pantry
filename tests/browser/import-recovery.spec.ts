@@ -84,12 +84,18 @@ test('a reviewed multi-file upload survives mount replacement and publishes the 
   await button('Accept — Awaiting files').click();
   await button('Open import workspace').click();
   await button('Prepare import').click();
+  const originalViewport = operator.viewportSize()!;
+  await operator.setViewportSize({ width: 320, height: 740 });
+  const picker = card.getByLabel('Files or ZIP archives');
+  await expect(picker).toBeVisible();
+  expect(await picker.evaluate(input => input.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  await operator.setViewportSize(originalViewport);
   const stl = Buffer.from(`solid ${unique}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 3 0 0\nvertex 0 7 0\nendloop\nendfacet\nendsolid ${unique}\n`);
   const files = [
     { name: 'Spindle.stl', mimeType: 'application/octet-stream', buffer: stl },
     { name: 'README.md', mimeType: 'text/markdown', buffer: Buffer.from(`${title}: print flat, no supports.`) },
   ];
-  await card.getByLabel('Files or ZIP archives').setInputFiles(files);
+  await picker.setInputFiles(files);
   await button('Upload selected files').click();
   await expect(card.getByRole('link', { name: /Download original/ })).toHaveCount(2);
   await button('Process files').click();

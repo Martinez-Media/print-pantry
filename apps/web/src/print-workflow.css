@@ -1,6 +1,6 @@
 .app-shell {
   --muted: #526052;
-  --control-line: #a4afa1;
+  --control-line: #818c7e;
 }
 
 .catalog-title-row h1 { margin: 0; font: 600 2.4rem/1.15 var(--serif); }
@@ -16,22 +16,54 @@
 .app-shell summary { color: var(--green-dark); font-weight: 650; cursor: pointer; padding-block: .65rem; }
 .app-shell summary:focus-visible { outline: 3px solid var(--green); outline-offset: 3px; }
 .operation-tabs, .printer-assignment, .choice-list, .file-count { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.operation-tabs { margin-bottom: 1rem; }
+.choice-list { align-items: stretch; }
+.choice-list input:focus-visible, .file-count input:focus-visible { outline-color: var(--green-dark); }
+.printer-assignment { margin-top: .85rem; align-items: end; }
+.printer-assignment label { flex: 1 1 8rem; }
 .operation-tabs button, .requests-page nav button { border: 1px solid var(--control-line); background: var(--paper); color: var(--green-dark); padding: .5rem 1rem; cursor: pointer; border-radius: .4rem; }
 .operation-tabs button[aria-pressed=true] { background: var(--green-dark); color: white; }
 .operation-tabs button:disabled, .requests-page nav button:disabled { cursor: default; opacity: .6; }
 .operation-panel summary { font-size: 1.05rem; }
+.request-form-card > .operation-panel { margin-top: 1rem; padding: 0; }
+.request-form-card > .operation-panel > summary { padding: 1rem 0 .2rem; font-size: 1rem; }
+.request-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
+.request-form > .button, .request-form > fieldset > .button { justify-self: start; }
+.request-form p { margin: 0; }
+.request-form > details > summary { padding-block: .4rem; }
+.request-form > details[open] > summary { margin-bottom: .6rem; }
+.request-form .request-file-option:has(:checked) { border-color: var(--green); }
+.request-form textarea { resize: vertical; }
 .farm-entry, .print-choices, .request-form > fieldset, .request-form > fieldset > label,
-.print-choices > label, .farm-entry label, .printer-assignment label { display: grid; gap: .4rem; }
+.print-choices > label, .print-choices fieldset > label, .farm-entry label, .printer-assignment label,
+.import-match label:not(.import-existing) { display: grid; min-width: 0; gap: .4rem; }
 .print-choices, .request-form > fieldset { gap: .85rem; }
-.print-choices fieldset, .import-form fieldset, .farm-entry fieldset, .request-form fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
-.print-choices legend, .file-count label, .print-choices label, .request-form label, .farm-entry label { color: var(--ink); font-size: .88rem; font-weight: 600; }
-.print-choices legend, .farm-entry legend { margin-block-end: .5rem; }
-.choice-list label, .file-count label { display: inline-flex; align-items: center; gap: .45rem; padding: .45rem .65rem; border: 1px solid var(--control-line); border-radius: .4rem; }
-.choice-list label:has(:checked) { background: var(--sage); border-color: var(--green); }
-.choice-list input[type=radio], .file-count input[type=checkbox], .farm-entry input[type=checkbox] { width: 1rem; height: 1rem; min-height: 0; accent-color: var(--green); }
-.swatch-dot { width: 1rem; height: 1rem; border-radius: 50%; border: 1px solid #677267; }
-.request-form :is(input:not([type=checkbox],[type=radio]), textarea, select),
-.farm-entry input:not([type=checkbox]), .printer-assignment select { max-width: 100%; min-height: 2.5rem; padding: .4rem .65rem; border: 1px solid var(--control-line); border-radius: .4rem; color: var(--ink); background: white; }
+.import-add fieldset, .farm-entry fieldset, .request-form fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
+.print-choices fieldset > label, .choice-list + .print-choices { margin-top: .85rem; }
+.import-add legend, .import-add label, .request-form legend, .request-form label, .farm-entry label, .printer-assignment label { color: var(--ink); font-size: .88rem; font-weight: 600; }
+.import-add legend, .request-form legend, .farm-entry legend { padding: 0; margin-block-end: .5rem; }
+.request-form > fieldset > label:has(> input[type=checkbox]), .farm-entry label:has(> input[type=checkbox]),
+.choice-list label, .file-count label { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.5rem; cursor: pointer; overflow-wrap: anywhere; }
+.choice-list label, .file-count label:has([type=checkbox]) { padding: .45rem .65rem; border: 1px solid var(--control-line); border-radius: .4rem; }
+.choice-list label:has(:checked), .file-count label:has(:checked) { background: var(--sage); border-color: var(--green); }
+.choice-list input[type=radio], .request-form input[type=checkbox], .farm-entry input[type=checkbox] { flex: none; width: 1rem; height: 1rem; margin: 0; padding: 0; accent-color: var(--green); }
+.file-count + .file-count { margin-top: .6rem; }
+.file-count label:has([type=number]) { cursor: auto; gap: .75rem; }
+.file-count input[type=number] { flex: none; }
+.swatch-dot { flex: none; width: 1rem; height: 1rem; border-radius: 50%; border: 1px solid #677267; }
+.request-form :is(input:not([type=checkbox],[type=radio]), textarea), .request-form select,
+.import-add :is(input:not([type=checkbox],[type=radio]), textarea), .import-match select,
+.farm-entry input:not([type=checkbox]), .printer-assignment select { min-width: 0; max-width: 100%; min-height: 2.5rem; padding: .5rem .65rem; border: 1px solid var(--control-line); border-radius: .4rem; color: var(--ink); background: white; font-weight: 400; }
+:is(.request-form, .import-match, .printer-assignment) label > select {
+  appearance: none;
+  width: 100%;
+  padding-right: 2rem;
+  background: white url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%2329342e' stroke-width='1.75' d='m3 6 5 5 5-5'/%3E%3C/svg%3E") no-repeat right .65rem center;
+  text-overflow: ellipsis;
+}
+@media (forced-colors: active) {
+  :is(.request-form, .import-match, .printer-assignment) label > select { appearance: auto; background-image: none; padding-right: .65rem; }
+}
 .request-form input[type=number], .import-form input[type=number] { width: 6rem; }
 .farm-entry fieldset { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; padding: .75rem 0; }
 .farm-entry legend { font-weight: 650; }
@@ -50,4 +82,6 @@
   .catalog-title-row p { font-size: .85rem; }
   .catalog-section { padding-top: 1.2rem; }
   .detail-main, .request-card { min-width: 0; }
+  .choice-list label { flex: 1 1 10.5rem; }
+  .farm-entry label:has(input:not([type])) { width: 100%; }
 }
