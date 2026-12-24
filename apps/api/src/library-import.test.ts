@@ -536,25 +536,53 @@ describe('saved operator library imports', () => {
     await pool.query('DELETE FROM site_ai_settings');
   });
 
-  it('applies only selected AI destinations and retains current metadata and other files', async () => {
-    const ai = await aiService(async (_profile, input) => {
-      const inventory = JSON.parse(input.prompt);
-      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: 'AI title', englishTitle: 'English alias', category: 'AI category', paths: project.files.map(({ id, path }) => ({ id, path: path.replace(/([^/]+)$/, 'docs/$1') })) })) });
+  it('retains manual filing after a bad AI move and applies only selected corrections from a new request', async () => {
+    const planned = await plan();
+    const { key, name, category, files } = planned.projects[0];
+    const model = files.find(file => file.path.endsWith('.stl'))!;
+    const edited = await command(planned, 'edit', { key, name, category, paths: [{ id: model.id, path: 'Custom/Part_02.stl' }] });
+    let folder = 'invented';
+    const generate = vi.fn(async (_profile: unknown, { prompt }: { prompt: string }) => {
+      const { projects: [project] } = JSON.parse(prompt);
+      return JSON.stringify({ projects: [{ key: project.key, name: project.name, englishTitle: 'English alias', category: 'AI category',
+        paths: project.files.map(({ id, path }: { id: string; path: string }) => ({ id, path: id === model.id ? `${folder}/Part_02.stl` : path.toLowerCase() })) }] });
     });
-    const original = await plan();
+    const ai = await aiService(generate);
+    try {
+      const badId = randomUUID();
+      const failed = await ai.suggest(edited.id, edited.revision, badId, []);
+      expect(failed.aiProposal).toMatchObject({ status: 'failed', error: expect.stringMatching(/Custom\/Part_02\.stl.*models\//), projects: [] });
+      expect((await restart().get(edited.id)).projects).toEqual(edited.projects);
+      await expect(ai.applySuggestion(edited.id, failed.revision, badId)).rejects.toThrow('ready');
+      await ai.suggest(edited.id, edited.revision, badId, []);
+      expect(generate).toHaveBeenCalledTimes(1);
+
+      folder = 'models';
+      const requestId = randomUUID();
+      const proposed = await ai.suggest(edited.id, failed.revision, requestId, []);
+      expect(proposed.aiProposal?.status).toBe('ready');
+      expect(proposed.projects).toEqual(edited.projects);
+      await expect(ai.applySuggestion(edited.id, proposed.revision, requestId, { fileIds: [randomUUID()], metadataKeys: [] })).rejects.toThrow('Choose only');
+      const applied = await command(proposed, 'ai/apply', { requestId, selection: { fileIds: [model.id], metadataKeys: [] } });
+      expect(applied.projects[0]).toEqual({ ...edited.projects[0], files: edited.projects[0].files.map(file =>
+        file.id === model.id ? { ...file, path: 'models/Part_02.stl' } : file) });
+      expect(applied.aiProposal?.status).toBe('applied');
+      expect(await readdir(intake)).toEqual([]);
+      expect(await readdir(managed)).toEqual([]);
+    } finally { await pool.query('DELETE FROM site_ai_settings'); }
+  });
+
+  it('allows selective apply from a saved pre-check proposal without reclassifying its other destinations', async () => {
+    const planned = await plan();
+    const { key, name, category, files } = planned.projects[0];
     const requestId = randomUUID();
-    const proposed = await ai.suggest(original.id, original.revision, requestId, []);
-    await expect(ai.applySuggestion(proposed.id, proposed.revision, requestId, { fileIds: [randomUUID()], metadataKeys: [] })).rejects.toThrow('Choose only');
-    const fileId = original.projects[0].files[0].id;
-    const applied = await ai.applySuggestion(proposed.id, proposed.revision, requestId, { fileIds: [fileId], metadataKeys: [] });
-    expect(applied.projects[0].name).toBe(original.projects[0].name);
-    expect(applied.projects[0].englishTitle).toBeUndefined();
-    expect(applied.projects[0].category).toBe(original.projects[0].category);
-    expect(applied.projects[0].files.find((file) => file.id === fileId)?.path).toBe(proposed.aiProposal!.projects[0].paths.find((file) => file.id === fileId)?.path);
-    expect(applied.projects[0].files.filter((file) => file.id !== fileId)).toEqual(original.projects[0].files.filter((file) => file.id !== fileId));
-    expect(applied.aiProposal?.status).toBe('applied');
+    const saved = { requestId, status: 'ready', provider: 'Fixture', model: 'legacy', createdAt: planned.createdAt, imageCount: 0, error: null,
+      projects: [{ key, name, category, englishTitle: null, paths: files.map(({ id, path }) => ({ id, path: `old/${path}` })) }] };
+    await pool.query(`UPDATE legacy_import_sessions SET snapshot=jsonb_set(snapshot, '{session,aiProposal}', $2) WHERE id=$1`,
+      [planned.id, JSON.stringify(saved)]);
+    const applied = await restart().applySuggestion(planned.id, planned.revision, requestId, { fileIds: [files[0].id], metadataKeys: [] });
+    expect(applied.projects[0].files).toEqual([{ ...files[0], path: `old/${files[0].path}` }, ...files.slice(1)]);
     expect(await readdir(intake)).toEqual([]);
-    await pool.query('DELETE FROM site_ai_settings');
   });
 
   it('rejects conflicting mixed destinations atomically but accepts the complete AI rename set', async () => {
