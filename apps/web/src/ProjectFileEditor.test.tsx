@@ -21,9 +21,9 @@ const history = (revision: number, ...edits: ProjectEdit[]) => Response.json({ p
 const button = (name: string) => screen.getByRole('button', { name });
 const click = (name: string) => fireEvent.click(button(name));
 
-async function setup() {
+async function setup(workspace = async () => Response.json({ configured: false, folder: null, revision: 3 })) {
   const request = vi.fn<typeof fetch>().mockResolvedValueOnce(history(3, draft));
-  vi.stubGlobal('fetch', request);
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => url.endsWith('/workspace') ? workspace() : request(url, init));
   const onFilesChanged = vi.fn<() => Promise<void>>();
   const editor = (operatorId: string) => <ProjectFileEditor project={project} operatorId={operatorId} onFilesChanged={onFilesChanged} />;
   const view = render(editor('op'));
@@ -33,6 +33,48 @@ async function setup() {
 }
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it('refreshes after an automatic save without clearing the chosen upload, and invalidates a stale decision', async () => {
+  const folder = { id: 'folder', owner: true, clientPath: '/Volumes/Working/Tray', files: [], error: null, checkedAt: null };
+  let finish!: (response: Response) => void;
+  const { request } = await setup(() => new Promise<Response>(resolve => { finish = resolve; }));
+  const input = screen.getByLabelText<HTMLInputElement>('STL or 3MF file');
+  const selected = new File(['model'], 'new.3mf');
+  fireEvent.change(input, { target: { files: [selected] } });
+  click('Discard');
+  expect(button('Confirm discard')).toBeTruthy();
+  request.mockResolvedValueOnce(history(4, { ...draft, id: 'auto', name: 'automatic.stl' }, draft));
+  await act(async () => finish(Response.json({ configured: true, folder, revision: 4 })));
+  await screen.findByText('Original: automatic.stl');
+  expect(input.files?.[0]).toBe(selected);
+  expect(screen.queryByText('Confirm discard')).toBeNull();
+  expect(request.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+});
+
+it('keeps the manual editor usable without a configured working folder', async () => {
+  const workspace = vi.fn(async () => Response.json({ configured: false, folder: null, revision: 3 }));
+  await setup(workspace);
+  await waitFor(() => expect(workspace).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole('region', { name: 'Bambu Studio working folder' })).toBeNull();
+  expect(screen.getByLabelText('STL or 3MF file').matches(':enabled')).toBe(true);
+  expect(button('Publish').matches(':enabled')).toBe(true);
+});
+
+it('does not lose a manual upload while a workspace status request returns a newer revision', async () => {
+  let workspaceReady!: (response: Response) => void;
+  const { request } = await setup(() => new Promise<Response>(resolve => { workspaceReady = resolve; }));
+  let uploaded!: (response: Response) => void;
+  request.mockReturnValueOnce(new Promise<Response>(resolve => { uploaded = resolve; }));
+  fireEvent.change(screen.getByLabelText('STL or 3MF file'), { target: { files: [new File(['model'], 'chosen.stl')] } });
+  click('Save private draft');
+  const folder = { id: 'folder', owner: true, clientPath: null, files: [], error: null, checkedAt: null };
+  await act(async () => workspaceReady(Response.json({ configured: true, folder, revision: 4 })));
+  expect(screen.getByText('Original: plate.3mf')).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => uploaded(history(4, { ...draft, id: 'new', name: 'chosen.stl' }, draft)));
+  expect(await screen.findByText('Original: chosen.stl')).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(2);
+});
 
 it('requires fresh review after a conflict and distinguishes publication from a failed file refresh', async () => {
   const { request, onFilesChanged } = await setup();

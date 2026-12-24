@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { CatalogProjectDetail, ProjectEdit, ProjectEdits } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl } from './api.js';
 import { LibraryFileSize } from './LibraryFileSize.js';
+import { ProjectWorkspace } from './ProjectWorkspace.js';
 import { useImportOperation } from './useImportOperation.js';
 import { useSubmissionKey } from './useSubmissionKey.js';
 import './project-file-editor.css';
@@ -31,6 +32,14 @@ function Editor({ project, operatorId, onFilesChanged }: Props) {
   const drafts = edits?.edits.filter(edit => !edit.publishedAt) ?? [];
   const published = edits?.edits.filter(edit => edit.publishedAt) ?? [];
 
+  function accessLost(message: string) {
+    clearFile();
+    setEdits(undefined);
+    setDecision(undefined);
+    setMessage('');
+    setError(message);
+  }
+
   function update(action: 'refresh' | 'upload' | Decision['action'], request: (signal: AbortSignal) => Promise<ProjectEdits>, success = '') {
     setError('');
     setMessage('');
@@ -55,9 +64,7 @@ function Editor({ project, operatorId, onFilesChanged }: Props) {
       setMessage(success);
     }, reason => {
       if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
-        clearFile();
-        setEdits(undefined);
-        setError(errorMessage(reason));
+        accessLost(errorMessage(reason));
       } else if (reason instanceof ApiError && [404, 409].includes(reason.status)) {
         setEdits(undefined);
         setError(errorMessage(reason));
@@ -167,6 +174,9 @@ function Editor({ project, operatorId, onFilesChanged }: Props) {
       {message && <p className="notice notice-success" role="status">{message}</p>}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {edits && <>
+        {open && <ProjectWorkspace project={project} operatorId={operatorId} revision={edits.revision} editorBusy={busy}
+          onEditsChanged={() => update('refresh', signal => apiRequest<ProjectEdits>(base, { signal }))}
+          onAccessLost={() => accessLost('Operator access changed. Reload the page.')} />}
         {drafts.length > 0 && <>
           <h3>Private drafts ({drafts.length} of 50)</h3>
           <ul>{drafts.map(row)}</ul>
