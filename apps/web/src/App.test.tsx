@@ -518,6 +518,37 @@ it('does not expose legacy boundary controls even if an outdated detail response
   expect(screen.queryByRole('button', { name: 'Remove boundary override' })).toBeNull();
 });
 
+it('keeps both selections when the editor gets a stale file list after a metadata refresh', async () => {
+  const { calls, fetchMock } = await signIn('operator', { storageKind: 'managed' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
+  fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'New designer' } });
+  const variant = { ...detail.files[0], id: 'variant', versionId: 'saved', name: 'variant.stl' };
+  const other = { ...variant, id: 'other', versionId: 'new', name: 'another.stl' };
+  const response = (files: typeof detail.files) => jsonResponse({ project: {
+    ...detail, storageKind: 'managed', files: [...detail.files, ...files],
+  } });
+  let finish!: (value: Response) => void;
+  const delayed = new Promise<Response>(resolve => { finish = resolve; });
+  const edit = { id: 'edit', name: 'tray.stl', publishedName: variant.name, sizeBytes: 200,
+    publishedAt: '2026-01-11T10:00:00Z', assetId: variant.id, downloadUrl: '/download' };
+  fetchMock.mockResolvedValueOnce(jsonResponse({ revision: 2, edits: [edit] })).mockReturnValueOnce(delayed)
+    .mockResolvedValueOnce(jsonResponse({})).mockResolvedValueOnce(response([variant, other]));
+  fireEvent.click(screen.getByRole('button', { name: 'Add or manage files' }));
+  await waitFor(() => expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/catalog/projects/desk-organizer'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }));
+  await screen.findByText('Project metadata saved.');
+  fireEvent.click(screen.getByRole('checkbox', { name: /part-2\.stl.*Small/i }));
+  fireEvent.click(screen.getByRole('checkbox', { name: /another\.stl/ }));
+  await act(async () => finish(response([variant])));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+  await screen.findByText(/Request request-1 submitted/);
+  const submit = calls.find(({ path, init }) => path === '/api/requests' && init?.method === 'POST');
+  expect(JSON.parse(String(submit?.init?.body)).selected).toEqual([
+    { assetId: 'asset-2', versionId: 'version-2' }, { assetId: 'other', versionId: 'new' },
+  ]);
+});
+
 it('requires explicit file-version selection and submits a bounded print request', async () => {
   const { calls } = await signIn('requester');
   fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));

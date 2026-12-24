@@ -23,7 +23,9 @@ type RequestResponse = { request: PrintRequestDetail };
 type Project = CatalogProjectDetail;
 type ProjectResponse = { project: Project };
 
-function withProjectFiles(project: Project, source: Project): Project {
+function withProjectFiles(project: Project, current: Project, incoming: Project): Project {
+  // Published variants are additive. Either concurrent read can finish last.
+  const source = current.files.length > incoming.files.length ? current : incoming;
   return { ...project, files: source.files, assetCount: source.assetCount, previewUrl: source.previewUrl };
 }
 
@@ -268,6 +270,11 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
       const selected = selectableFiles
         .filter((file) => selectedIds.has(file.id))
         .map((file) => ({ assetId: file.id, versionId: file.versionId! }));
+      if (mode === 'files' && selected.length !== selectedIds.size) {
+        setSelectedIds(new Set(selected.map(file => file.assetId)));
+        setError('A selected file is no longer available. Review the remaining files before submitting.');
+        return;
+      }
       const body = { ...intent, projectId: project.id, ...(notes.trim() ? { notes: notes.trim() } : {}) };
       if (mode === 'operator') {
         const payload: SubmitFulfillment = { ...body, submissionKey: submission.keyFor(body) };
@@ -385,11 +392,10 @@ function ProjectDetail({
   const [conflict, setConflict] = useState(false);
   const isOperator = user.role === 'operator';
 
-  const loadProject = useCallback(async (signal?: AbortSignal, snapshot?: Project | null) => {
+  const loadProject = useCallback(async (signal?: AbortSignal) => {
     const result = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
-    // A file publication can finish while a metadata refresh is still in flight.
-    if (!signal?.aborted) setProject(current => current && snapshot && current.files !== snapshot.files
-      ? withProjectFiles(result.project, current) : result.project);
+    if (!signal?.aborted) setProject(current => current && result.project.metadataVersion !== null
+      ? withProjectFiles(result.project, current, result.project) : result.project);
   }, [projectId]);
 
   useEffect(() => {
@@ -418,7 +424,7 @@ function ProjectDetail({
       });
       onMetadataChanged();
       setEditing(false);
-      await loadProject(undefined, project);
+      await loadProject();
       setActionMessage('Project metadata saved.');
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) {
@@ -434,7 +440,7 @@ function ProjectDetail({
   async function reloadMetadata() {
     setActionBusy(true);
     try {
-      await loadProject(undefined, project);
+      await loadProject();
       setEditing(false);
       setConflict(false);
       setActionError('');
@@ -493,12 +499,12 @@ function ProjectDetail({
           conflict={conflict} onCancel={() => setEditing(false)} />
       )}
       {isOperator && <SourceDiscovery key={project.id} projectId={project.id} request={apiRequest} />}
-      {isOperator && project.available && 'storageKind' in project && project.storageKind === 'managed' && (
+      {isOperator && project.metadataVersion !== null && project.available && 'storageKind' in project && project.storageKind === 'managed' && (
         <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={async (signal) => {
           onMetadataChanged();
           const { project: updated } = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
           if (updated.metadataVersion === null) throw new ApiError('Operator access changed. Reload the page.', 403);
-          if (!signal.aborted) setProject(current => current && withProjectFiles(current, updated));
+          if (!signal.aborted) setProject(current => current && withProjectFiles(current, current, updated));
         }} />
       )}
 
