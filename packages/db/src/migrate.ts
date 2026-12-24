@@ -17,7 +17,7 @@ const appTables = new Set([
   'library_migrations', 'library_migration_projects',
   'library_adoption_runs', 'library_adoption_items',
   'legacy_import_sessions',
-  'site_ai_settings', 'library_reviews', 'project_edits',
+  'site_ai_settings', 'library_reviews', 'project_edits', 'project_workspaces',
 ]);
 
 export async function runMigrations(connectionString: string, migrationsFolder = releaseMigrations) {

@@ -88,7 +88,14 @@ On a managed project, operators can choose [**Add or manage files**](docs/import
 to review private STL or 3MF drafts and publish separate file
 variants without re-indexing or changing earlier print selections. Keep
 external editors off both application-owned storage roots. Import rollback
-and migration restore are blocked while a project has drafts or published edits.
+and migration restore are blocked while a project has drafts, published edits
+or a connected working folder.
+
+With [working folders](docs/import-queue.md#bambu-studio-working-folders)
+configured, an operator can copy a model into a separate project folder,
+open it in Bambu Studio on a Mac and save adjustments or add an STL. Stable
+saves become **private drafts**, not publications. This is off by default;
+downloading and uploading a separate copy still works without a mounted share.
 
 The **Advanced migration tools** disclosure retains paginated legacy/managed inventory and
 saved reorganization dry runs. Previews preserve existing project IDs and

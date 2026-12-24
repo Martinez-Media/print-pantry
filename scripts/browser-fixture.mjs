@@ -33,6 +33,7 @@ const apiURL = `http://127.0.0.1:${apiPort}`;
 const env = { ...process.env, DATABASE_URL: url.href, NODE_ENV: 'development',
   LEGACY_LIBRARY_ROOT: legacy, IMPORT_STORAGE_ROOT: join(root, 'intake'), MANAGED_LIBRARY_ROOT: managed,
   MANAGED_CLIENT_MOUNT_PREFIX: '/synthetic-managed', AI_SETTINGS_KEY_FILE: join(root, 'ai.key'),
+  PROJECT_WORKSPACE_ROOT: join(root, 'working'), PROJECT_WORKSPACE_CLIENT_MOUNT_PREFIX: '/Volumes/Synthetic Work',
   COOKIE_SECURE: 'false', DISPLAY_LANGUAGE: 'en', API_PORT: String(apiPort), WEB_PORT: String(webPort),
   PANTRY_E2E_BASE_URL: baseURL, PANTRY_E2E_SYNTHETIC: '1', PANTRY_E2E_PASSWORD: password,
   PANTRY_E2E_SYNTHETIC_LIBRARY_ROOT: managed };
@@ -131,6 +132,7 @@ try {
     }
   }
   await mkdir(managed);
+  await mkdir(env.PROJECT_WORKSPACE_ROOT);
   await mkdir(env.IMPORT_STORAGE_ROOT);
   await ready(start(['apps/api/dist/index.js']), `${apiURL}/ready`);
   const recovery = createPool(url.href);

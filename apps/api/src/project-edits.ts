@@ -25,13 +25,14 @@ type EditRow = {
 };
 type Upload = {
   projectId: string; actorId: string; name: string; uploadKey: string; expectedRevision: number; stream: Readable;
+  verifySource?: (hash: string, size: number) => Promise<void>;
 };
 const limitUploads = createPreviewLimiter(2, 0);
 const base = '/catalog/projects/:id/edits';
 const params = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: projectIdPattern } } };
 const editParams = { ...params, required: ['id', 'editId'], properties: { ...params.properties, editId: idSchema } };
 
-async function project(client: Pick<PoolClient, 'query'>, id: string, actorId?: string, lock = false) {
+export async function project(client: Pick<PoolClient, 'query'>, id: string, actorId?: string, lock = false) {
   if (!isProjectId(id)) throw new IntakeError('Invalid project ID');
   if (actorId) {
     const actor = await client.query(`SELECT id FROM users WHERE id=$1 AND role='operator' AND disabled_at IS NULL ${lock ? 'FOR SHARE' : ''}`, [actorId]);
@@ -46,7 +47,7 @@ async function project(client: Pick<PoolClient, 'query'>, id: string, actorId?: 
   return rows[0].relative_path;
 }
 
-async function history(client: PoolClient, projectId: string) {
+export async function history(client: PoolClient, projectId: string) {
   const { rows } = await client.query<EditRow>(
     'SELECT * FROM project_edits WHERE project_id=$1 ORDER BY ordinal DESC', [projectId]);
   // Immutable records have exactly one creation and at most one terminal transition.
@@ -61,7 +62,7 @@ async function history(client: PoolClient, projectId: string) {
   return { rows, result };
 }
 
-function checkRevision(result: ProjectEdits, expected: number) {
+export function checkRevision(result: ProjectEdits, expected: number) {
   if (result.revision !== expected) throw new IntakeError('Project edits changed. Refresh and review before continuing.', 409);
 }
 
@@ -119,6 +120,7 @@ export async function ingestProjectEdit(pool: Pool, options: EditOptions, input:
         let ordinal = rows[0]?.ordinal ?? 0;
         let label: string;
         do { label = `${name.slice(0, -extension.length)} (edit ${++ordinal})${extension}`; } while (used.has(pathKey(label)));
+        await input.verifySource?.(hash, size);
         await client.query(`INSERT INTO project_edits
           (id,project_id,upload_key,ordinal,name,published_name,content_hash,size_bytes,mtime_ms,storage,created_by)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,

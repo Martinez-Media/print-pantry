@@ -486,10 +486,11 @@ Review the proposed name and download the draft to check it before choosing
 **Publish** and **Confirm publication**. Publishing permanently blocks restoring
 the original import. **Discard** hides an unpublished draft without freeing
 storage or removing the save from the project's history limits.
-Never edit the managed or intake folders directly. This API does not monitor
-a folder, trigger a legacy scan, change the original manifest, or rewrite
-links. A future workspace can call `ingestProjectEdit` with a stable input
-stream and an operator identity; it must not write the catalog or publish.
+
+Alternatively, use a [Bambu Studio working folder](#bambu-studio-working-folders).
+Never edit the managed or intake folders directly. Neither manual uploads
+nor working folders trigger a legacy scan, change the original manifest,
+or rewrite links. Both use `ingestProjectEdit` for private draft intake.
 
 All edit routes require an operator session, even for a requester who may
 download published files. Use the same origin and host as the application.
@@ -533,6 +534,45 @@ triangle count against length; ASCII STL uses the bounded mesh reader (8 MiB,
 250,000 triangles). 3MF inspection checks package structure and model XML
 markers, not printer safety or preview compatibility. Inspect settings and
 toolpaths in the slicer before printing.
+
+### Bambu Studio working folders
+
+Optional, off by default. The Linux API needs `PROJECT_WORKSPACE_ROOT` set
+to a dedicated existing directory outside legacy, managed and intake storage.
+`PROJECT_WORKSPACE_CLIENT_MOUNT_PREFIX` maps that directory to the operator's
+absolute Mac path, for example `/Volumes/Pantry Work`. See the
+[production setup](production-operations.md#working-folders-upgrade-0021).
+
+1. Open a managed project's file editor and choose **Enable working folder**.
+   Give write access to trusted operators only. All saves in this folder
+   are attributed to the operator who enabled it, not to a share username.
+2. Choose a starting file and **Copy to folder**. This verifies the exact
+   current version and refuses to overwrite an existing file. Copy the file
+   path, then in Bambu Studio choose **File > Open**, press Shift+Command+G
+   and paste. If the clipboard is blocked, select the path manually. Without
+   a Mac mount, download the original and upload the saved file instead.
+3. Save changes or drop an additional STL or 3MF directly in the folder.
+   Only registered project folders are checked. No recursion, links, backup
+   or temporary names. Use a temporary extension until a long transfer finishes.
+   A file must be unchanged across two checks at least ten seconds apart.
+   **Check folder now** uses the same stability rule; a pending save is not
+   an error. Every 15 seconds the API checks up to four least recently checked
+   folders, up to four changed files and 256 MiB of candidates per folder.
+   Keep each folder to 50 models and 150 entries including hidden files.
+4. Review the private drafts before publishing. Duplicate project bytes,
+   including discarded drafts, are not imported again, even after a restart.
+   To intentionally resubmit identical bytes, use a manual upload. Deleting
+   a working file never removes drafts or published versions. **Disconnect
+   and keep files** stops checks without removing any files; enabling again
+   creates a new, empty folder. Disconnect before restoring an import.
+
+Operator API: `GET /api/catalog/projects/:id/workspace` returns availability,
+edit revision, folder identity, mapped paths and check results. `POST` to
+`/enable`, `/copy`, `/refresh` or `/disconnect` under that endpoint with
+`X-Expected-Operator` and JSON `expectedRevision`. Except for enable, send
+the current `folderId`; copy also requires `assetId` and `versionId`. Only
+the enabling operator can copy or manually check. A disabled operator stops
+intake; another operator can disconnect and start a fresh folder.
 
 ## Project IDs
 

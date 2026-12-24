@@ -1,7 +1,7 @@
 export { comparePaths, decodeWordSeparators, isArchiveOrBackup, isExplicitBackup, isOsMetadata, linkedLayout, matchParts, orderedFiles } from './file-paths.js';
 export { reviewLimits, type LibraryReview, type ReviewFinding, type RecentReviews } from './library-review.js';
 export type { PrinterStatus, SpoolDetails, AmsSlot } from './printer-status.js';
-export type { ProjectEdit, ProjectEdits } from './project-edits.js';
+export type { ProjectEdit, ProjectEdits, ProjectWorkspaceStatus } from './project-edits.js';
 
 // Nine little-endian float64 coordinates per triangle; X-Mesh-Sampled is 0 or 1.
 export const meshMediaType = 'application/vnd.print-pantry.mesh';

@@ -8,7 +8,6 @@ import { registerRequests } from './requests.js';
 import { registerPrinterStatus } from './printer-status.js';
 import { registerImports } from './imports.js';
 import { registerImportIntake } from './import-intake.js';
-import type { ImportStorage } from './import-storage.js';
 import { registerSourceDiscovery } from './source-discovery.js';
 import { registerLibraryManagement } from './library-management.js';
 import { libraryMigrationForPlan, registerLibraryMigrations } from './library-migrations.js';
@@ -19,10 +18,12 @@ import { listAiModels } from './ai-providers.js';
 import { createStorageHealth } from './storage-health.js';
 import { registerLibraryReview } from './library-review.js';
 import { registerProjectEdits } from './project-edits.js';
+import { registerWorkspaces } from './project-workspaces.js';
+import type { WorkspaceOptions } from './workspace-storage.js';
 
 export function buildServer(
   pool: Pick<Pool, 'query'>,
-  catalog?: CatalogOptions & { secureCookie: boolean; importStorage?: ImportStorage; ai?: Partial<AiSettingsOptions>; bambuConfigFile?: string },
+  catalog?: CatalogOptions & WorkspaceOptions & { secureCookie: boolean; ai?: Partial<AiSettingsOptions>; bambuConfigFile?: string },
   publicOrigin?: string,
 ) {
   const server = Fastify({ logger: true });
@@ -45,7 +46,7 @@ export function buildServer(
         await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title, projects.review_title
           FROM users, print_requests, request_queue_state, projects LIMIT 0`);
         await pool.query('SELECT asset_versions.display_name, library_reviews.revision FROM asset_versions, library_reviews LIMIT 0');
-        await pool.query('SELECT published_at FROM project_edits LIMIT 0');
+        await pool.query('SELECT project_edits.published_at, project_workspaces.checked_at FROM project_edits, project_workspaces LIMIT 0');
       } else {
         await pool.query('SELECT 1');
       }
@@ -80,6 +81,7 @@ export function buildServer(
     server.addContentTypeParser('application/octet-stream', (_request, stream, done) => done(null, stream));
     registerImportIntake(server, catalog.pool, auth, catalog.root, catalog.importStorage, catalog.previews);
     registerProjectEdits(server, catalog.pool, auth, catalog);
+    registerWorkspaces(server, catalog.pool, auth, catalog);
     registerSourceDiscovery(server, catalog.pool, auth, catalog);
     registerLibraryManagement(server, catalog.pool, auth, catalog, (id) => libraryMigrationForPlan(catalog.pool, id));
     registerLibraryMigrations(server, catalog.pool, auth, catalog);

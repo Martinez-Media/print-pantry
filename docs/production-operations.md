@@ -458,6 +458,35 @@ Investigate mismatches or abandoned files offline, never force a retry by
 editing manifests or deleting an original. There is no automatic purge.
 See [managed project edits](import-queue.md#managed-project-edits).
 
+### Working folders upgrade (0021)
+
+Apply the schema-upgrade procedure even when this feature is off. The
+22-entry ledger adds `project_workspaces` for operator bindings, filesystem
+identities, observations and check results. Existing projects start unbound.
+Back up the database, working files and other stores together with writers
+stopped. Roll back with the coordinated pre-upgrade backup, not just old images.
+
+To opt in, add `-f compose.workspace.yml` after the production Compose
+file(s) for configuration and startup. Set `PROJECT_WORKSPACE_HOST_PATH`
+to an existing dedicated absolute directory and
+`PROJECT_WORKSPACE_CLIENT_MOUNT_PREFIX` to its separate Mac mount (for
+example `/Volumes/Pantry Work`). Check the host paths are distinct and
+non-nested, including bind aliases. Do not expose legacy, managed or intake
+storage to external writers. Only trusted operators should have access.
+Map the share writer to the API process's effective UID and GID, which
+runtime Compose may override. Keep directories at 0700 and files at 0600.
+The Linux server needs `/proc`, stable device/inode identity, hard
+links and directory sync. Do not mount subfolders inside this root.
+
+Rehearse with synthetic files first. Confirm an edited copy creates a
+private draft and a requester cannot see its path. Check errors in the
+project editor. A changed mount or replaced project folder blocks intake;
+restore the original mapping or disconnect, enable a fresh folder and move
+verified working copies there manually. Never repoint database identities.
+Disconnect before removing the override; removing it alone pauses polling.
+Interrupted copies may leave hidden temporary files or unregistered folders;
+inspect them offline. The app never purges working folders.
+
 ## Backup and restore verification
 
 The database and filesystem stores are separate recovery domains. Back up all:

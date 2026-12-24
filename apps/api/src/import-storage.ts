@@ -108,7 +108,7 @@ export function projectSlug(name: string) {
     .toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 90).replace(/_+$/g, '') || 'print';
 }
 
-async function rootIdentity(root: string) {
+export async function rootIdentity(root: string) {
   const path = resolve(root);
   const stats = await lstat(path, { bigint: true });
   if (!stats.isDirectory() || await realpath(path) !== path) {
@@ -131,12 +131,13 @@ export async function safeDirectory(root: string, path = '') {
 
 function checkSeparation(storage: ImportStorage, legacyRoot?: string) {
   const roots = [storage.intakeRoot, storage.managedRoot, ...(legacyRoot ? [legacyRoot] : [])].map((root) => resolve(root));
-  for (const [i, root] of roots.entries()) for (const [j, other] of roots.entries()) {
-    const path = relative(root, other);
-    if (i !== j && path !== '..' && !path.startsWith(`..${sep}`)) {
-      throw new IntakeError('Intake, managed, and legacy storage roots must be separate, non-nested directories', 503);
-    }
+  if (roots.some((root, index) => roots.slice(index + 1).some(other => overlappingPaths(root, other)))) {
+    throw new IntakeError('Intake, managed, and legacy storage roots must be separate, non-nested directories', 503);
   }
+}
+
+export function overlappingPaths(a: string, b: string) {
+  return [relative(a, b), relative(b, a)].some(path => path !== '..' && !path.startsWith(`..${sep}`));
 }
 
 async function checkLegacy(storage: ImportStorage, legacyRoot?: string) {

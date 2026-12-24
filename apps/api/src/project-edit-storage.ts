@@ -70,6 +70,9 @@ export async function inspectDraft(root: string, path: string, name: string) {
 }
 
 export async function assertRestorable(client: Pick<PoolClient, 'query'>, projectIds: string[]) {
+  const active = await client.query<{ project_id: string }>(
+    'SELECT project_id FROM project_workspaces WHERE project_id=ANY($1::bigint[]) LIMIT 1', [projectIds]);
+  if (active.rowCount) throw new IntakeError(`Disconnect the working folder for project ${active.rows[0].project_id} before restoring.`, 409);
   const { rows } = await client.query<{ project_id: string; published_at: Date | null }>(
     `SELECT project_id,published_at FROM project_edits WHERE project_id=ANY($1::bigint[]) AND discarded_at IS NULL
      ORDER BY published_at NULLS LAST LIMIT 1`, [projectIds]);
