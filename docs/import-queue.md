@@ -340,8 +340,8 @@ strict JSON objects; no endpoint accepts arbitrary host roots.
 | `POST /api/library/imports/:id/organize` | `{expectedRevision}`; queue verified recovery/organization |
 
 Use each response's revision in the next command; stale updates return 409.
-Root paths/file IDs must come from the saved discovery/plan. An empty root
-string selects the entire configured source as one project, not a host path.
+Use project folder paths and file IDs from the saved discovery and plan.
+`roots: [""]` is rejected. Select individual nonempty project folders instead.
 Changing selection clears the plan. Prepared sessions are immutable. Public
 responses expose relative paths, not configured host-storage paths.
 
@@ -896,8 +896,8 @@ Back up both new adoption tables together with migration journals and files.
 ## Subsequent checkpoints
 
 1. Bulk source discovery and periodic managed-root reconciliation.
-2. Optional OpenAI-assisted suggestions with explicit privacy/budget controls;
-   deterministic organization continues to work without a provider.
+2. Optional AI suggestions for manual uploads. [Guided legacy imports](#optional-ai-organization)
+   already support opt-in suggestions and work without a provider.
 3. Collections and broader metadata management, plus separately approved cleanup
    of retained copies. Test a small synthetic library before approving any
    real-library adoption.
