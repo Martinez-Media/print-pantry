@@ -62,7 +62,6 @@ function LoginForm({
         <span>Print Pantry</span>
       </a>
       <section className="login-card" aria-labelledby="login-heading">
-        <span className="eyebrow">A little room for big ideas</span>
         <h1 id="login-heading">Welcome to the pantry</h1>
         <p>Sign in to browse your household’s print projects.</p>
         {error && <p className="notice notice-error" role="alert">{error}</p>}
@@ -94,7 +93,6 @@ function LoginForm({
         </form>
         <p className="quiet login-note">Ask your household operator for an account if you need one.</p>
       </section>
-      <footer className="login-footer">Made for keeping good projects close.</footer>
     </main>
   );
 }
@@ -205,7 +203,7 @@ function MetadataEditor({
       <h3>Edit project metadata</h3>
       <label>English display title<input maxLength={256} placeholder={project.originalName} value={englishTitle} onChange={(event) => setEnglishTitle(event.target.value)} /></label>
       <label>Description<textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
-      <label>Tags <span className="quiet">(comma separated)</span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>
+      <label>Tags (comma-separated)<input value={tags} onChange={(event) => setTags(event.target.value)} /></label>
       <label>Designer<input value={designer} onChange={(event) => setDesigner(event.target.value)} /></label>
       <label>Source URL<input inputMode="url" type="url" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} /></label>
       <label>License<input value={license} onChange={(event) => setLicense(event.target.value)} /></label>
@@ -270,13 +268,13 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
       if (mode === 'operator') {
         const payload: SubmitFulfillment = { ...body, submissionKey: submission.keyFor(body) };
         await apiRequest('/api/fulfillments', { method: 'POST', body: JSON.stringify(payload) });
-        setMessage('Submitted for file selection. Follow this print in Requests.');
+        setMessage('Submitted for file selection.');
       } else {
         const payload: SubmitPrintRequest = { ...body, ...(option ? { optionId: option.id, optionVersion: option.version } : { selected }) };
         const result = await apiRequest<RequestResponse>('/api/requests', {
           method: 'POST', body: JSON.stringify({ ...payload, submissionKey: submission.keyFor(payload) }),
         });
-        setMessage(`Request ${result.request.id} submitted. You can follow it in Requests.`);
+        setMessage(`Request ${result.request.id} submitted.`);
       }
       submission.clear();
       setSelectedIds(new Set());
@@ -296,10 +294,7 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
 
   return (
     <section className="request-form-card" aria-labelledby="request-heading">
-      <div>
-        <h2 id="request-heading">Request this print</h2>
-        <p className="quiet">Choose a set or let the operator confirm the right parts for you.</p>
-      </div>
+      <h2 id="request-heading">Request this print</h2>
         <form className="request-form" onSubmit={submit}>
           <fieldset disabled={busy}>
           <label>Print option<select aria-label="Print option" required value={needsChoice ? '' : mode} onChange={e => setChoice(e.target.value)}>
@@ -311,7 +306,7 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
           {options.error && <p role="alert">Could not load print options: {options.error} <button type="button" onClick={options.reload}>Retry options</button></p>}
           {option?.variantNote && <p>{option.variantNote}</p>}
           <PrintChoices value={intent} onChange={setIntent} settings={settings} />
-          <label>Notes <textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} placeholder="Optional fit, finish, or timing details" rows={2} value={notes} /></label>
+          <label>Notes<textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} rows={2} value={notes} /></label>
           </fieldset>
           {sourceAccess && printFiles.length > 0 && <details open={mode === 'files' || undefined}>
             <summary>Source files and downloads</summary>
@@ -334,14 +329,14 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
                       <div className="file-icon" aria-hidden="true">{file.fileType.toUpperCase().slice(0, 4)}</div>
                       <label htmlFor={inputId}>
                         <strong>{selectionLabel}</strong>
-                        <small>{file.relativePath}</small>
+                        {file.relativePath && file.relativePath !== file.name && <small>{file.relativePath}</small>}
                         <small>{file.fileType.toUpperCase()} · {formatSize(file.size)} · {selectable ? 'Current version' : file.available ? 'No requestable version' : 'Source unavailable'}</small>
                       </label>
                       {file.available && (
                         <div className="request-file-actions">
                           <LocalPathControl label="file" path={file.clientPath} />
                           {downloadUrl
-                            ? <a className="button button-small button-primary" href={downloadUrl} download>Download</a>
+                            ? <a className="button button-small button-outline" href={downloadUrl} download>Download</a>
                             : <span className="quiet file-no-download">Download unavailable</span>}
                         </div>
                       )}
@@ -355,9 +350,9 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
           {sourceAccess && selectableFiles.length === 0 && (
             <p className="notice notice-error" role="status">No current file versions can be requested right now.</p>
           )}
-          {(error || message) && <p className={`notice ${error ? 'notice-error' : 'notice-success'}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
+          {error ? <p className="notice notice-error" role="alert">{error}</p>
+            : message && <p className="notice notice-success" role="status">{message} <Link to={operator ? '/queue' : '/requests'}>Track this print</Link></p>}
           <button className="button button-primary" disabled={busy || needsChoice || !project.available || (!options.data && !options.error && choice === null)} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
-          {message && <Link to={operator ? '/queue' : '/requests'}>Track this print</Link>}
         </form>
       {operator && <OptionEditor project={project} options={options.data?.items ?? []} revision={options.data?.revision}
         onSaved={() => { if (option) setChoice(''); options.reload(); }} />}
@@ -468,7 +463,7 @@ function ProjectDetail({
         <div>
           <p className="project-category">{[project.category, project.subcategory].filter(Boolean).join(' / ') || 'Uncategorized'}</p>
           <h1 id="detail-title">{project.name}</h1>
-          <p className="detail-description">{project.description || 'No description has been added yet.'}</p>
+          {project.description && <p className="detail-description">{project.description}</p>}
         </div>
         {isOperator && (
           <div className="operator-actions">
@@ -508,7 +503,7 @@ function ProjectDetail({
           <RequestForm project={project} sourceAccess={sourceAccess} operator={isOperator} />
           {sourceAccess && otherFiles.length > 0 && <section className="files-section" aria-labelledby="files-heading">
             <div className="section-heading">
-              <div><p className="eyebrow">Reference material</p><h2 id="files-heading">Other Files</h2></div>
+              <h2 id="files-heading">Other Files</h2>
               <span className="quiet">{otherFiles.length} {otherFiles.length === 1 ? 'file' : 'files'}</span>
             </div>
             <ul className="file-list">
@@ -519,7 +514,7 @@ function ProjectDetail({
                       <div className="file-icon" aria-hidden="true">{file.fileType.toUpperCase().slice(0, 4)}</div>
                       <div className="file-copy">
                         <strong>{file.name}</strong>
-                        <span className="file-path">{file.relativePath}</span>
+                        {file.relativePath && file.relativePath !== file.name && <span className="file-path">{file.relativePath}</span>}
                         <span className="file-meta">{file.fileType.toUpperCase()} · {formatSize(file.size)}{file.variant ? ` · ${file.variant}` : ''}</span>
                       </div>
                       {file.available
@@ -659,6 +654,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
   const projectMatch = matchPath('/projects/:projectId', location.pathname);
   const selectedProjectId = projectMatch?.params.projectId ?? null;
   const activeView = selectedProjectId ? 'library' : Object.entries(views).find(([path]) => path === location.pathname)?.[1];
+  const managingLibrary = activeView === 'management' || activeView === 'library-review' || activeView === 'library-import';
   const { searchText, setSearchText, searchTerm, category, fileType, filter, clearFilters, invalidate,
     catalog, catalogLoading, catalogError, catalogEndRef, retry, hasMore, loadMore } =
     useCatalog(activeView === 'library' && !selectedProjectId);
@@ -673,12 +669,12 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
           <span>Print Pantry</span>
         </Link>
         <nav className="topbar-nav" aria-label="Main navigation">
-          <Link className={activeView === 'library' ? 'nav-link active' : 'nav-link'} to="/">Library</Link>
-          <Link className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} to={user.role === 'operator' ? '/queue' : '/requests'}>{user.role === 'operator' ? 'Queue' : 'Requests'}</Link>
+          <Link className={activeView === 'library' ? 'nav-link active' : 'nav-link'} aria-current={selectedProjectId ? 'location' : activeView === 'library' ? 'page' : undefined} to="/">Library</Link>
+          <Link className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'requests' ? 'page' : undefined} to={user.role === 'operator' ? '/queue' : '/requests'}>{user.role === 'operator' ? 'Queue' : 'Requests'}</Link>
           <Link className={activeView === 'imports' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'imports' ? 'page' : undefined} to="/imports">Imports</Link>
-          {user.role === 'operator' && <Link className={activeView === 'management' || activeView === 'library-review' ? 'nav-link active' : 'nav-link'}
-            aria-current={activeView === 'management' ? 'page' : undefined} to="/manage-library">Manage library</Link>}
-          {user.role === 'operator' && <Link className={activeView === 'ai-settings' ? 'nav-link active' : 'nav-link'} to="/settings/ai">AI settings</Link>}
+          {user.role === 'operator' && <Link className={managingLibrary ? 'nav-link active' : 'nav-link'}
+            aria-current={activeView === 'management' ? 'page' : managingLibrary ? 'location' : undefined} to="/manage-library">Manage library</Link>}
+          {user.role === 'operator' && <Link className={activeView === 'ai-settings' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'ai-settings' ? 'page' : undefined} to="/settings/ai">AI settings</Link>}
         </nav>
         <div className="account-menu">
           <span className="user-avatar" aria-hidden="true">{user.username.slice(0, 1).toUpperCase()}</span>

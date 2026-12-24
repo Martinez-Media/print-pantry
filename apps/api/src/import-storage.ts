@@ -302,6 +302,17 @@ async function expandUpload(stream: Readable, batchRoot: string, name: string, b
 
 export const archiveBackupFolder = 'zip/backup';
 
+export function standardFolder(originalPath: string, kind = classifyLibraryExtension(extname(originalPath))) {
+  if (isArchiveOrBackup(originalPath)) return archiveBackupFolder;
+  const name = originalPath.split('/').at(-1)!;
+  if (/^(readme|licen[cs]e(?:[-_][^.]+)?|copying|authors|credits|attribution)(?:\.(txt|md|rst))?$/i.test(name) ||
+      /^(source\.url|.+\.webloc)$/i.test(name)) return '';
+  if (kind === 'mesh' || kind === 'source') return 'models';
+  if (kind === 'print') return 'exports';
+  if (kind === 'image') return 'images';
+  return 'docs';
+}
+
 export function validateLinkedLayout(files: ImportPlanFile[]) {
   const { folder } = linkedLayout(files.map((file) => file.originalPath));
   if (folder && files.some((file) => !isOsMetadata(file.originalPath) &&
@@ -321,24 +332,12 @@ export function organizeFiles(files: StoredFile[]): { files: ImportPlanFile[]; w
   let normalizedNames = false;
   const result = files.map((file): ImportPlanFile => {
     const include = !isOsMetadata(file.originalPath);
-    const extension = extname(file.originalPath).toLowerCase();
-    const kind = classifyLibraryExtension(extension);
-    const name = file.originalPath.split('/').at(-1)!;
-    const archived = isArchiveOrBackup(file.originalPath);
-    const rootMeta = !archived && (/^(readme|licen[cs]e(?:[-_][^.]+)?|copying|authors|credits|attribution)(?:\.(txt|md|rst))?$/i.test(name) ||
-      /^(source\.url|.+\.webloc)$/i.test(name));
-    let folder: string;
-    if (linkedFolder) folder = linkedFolder;
-    else if (archived) folder = archiveBackupFolder;
-    else if (rootMeta) folder = '';
-    else if (kind === 'mesh' || kind === 'source') folder = 'models';
-    else if (kind === 'print') folder = 'exports';
-    else if (kind === 'image') folder = 'images';
-    else folder = 'docs';
+    const kind = classifyLibraryExtension(extname(file.originalPath));
+    const folder = linkedFolder ?? standardFolder(file.originalPath, kind);
     const parts = file.originalPath.split('/');
     if (!linkedFolder) while (parts.length > 1 && (/^(files|models|stls?|steps?|images|docs|documentation|exports)$/i.test(parts[0]) ||
-      archived && /^(misc|zip|back[-_ ]?ups?|archives?)$/i.test(parts[0]))) parts.shift();
-    const proposedPath = folder ? `${folder}/${parts.join('/')}` : name;
+      folder === archiveBackupFolder && /^(misc|zip|back[-_ ]?ups?|archives?)$/i.test(parts[0]))) parts.shift();
+    const proposedPath = folder ? `${folder}/${parts.join('/')}` : parts.at(-1)!;
     const path = linkedFolder ? proposedPath : normalizeImportPath(proposedPath);
     normalizedNames ||= include && path !== proposedPath;
     return {

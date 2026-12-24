@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createDatabase, createPool, schema } from './index.js';
@@ -45,6 +46,27 @@ describe('versioned PostgreSQL migrations', () => {
     } finally {
       await client.query('ROLLBACK');
       client.release();
+    }
+  });
+
+  it('keeps every migration SQL file and schema snapshot in journal order', async () => {
+    const meta = join(releaseMigrations, 'meta');
+    const { entries }: { entries: { idx: number; tag: string }[] } =
+      JSON.parse(await readFile(join(meta, '_journal.json'), 'utf8'));
+    const sql = (await readdir(releaseMigrations)).filter(name => name.endsWith('.sql')).sort();
+    const snapshots = (await readdir(meta)).filter(name => name.endsWith('_snapshot.json')).sort();
+    expect(sql).toEqual(entries.map(entry => `${entry.tag}.sql`));
+    expect(snapshots).toHaveLength(entries.length);
+    let previous = '00000000-0000-0000-0000-000000000000';
+    for (const [index, entry] of entries.entries()) {
+      const prefix = String(index).padStart(4, '0');
+      expect(entry.idx).toBe(index);
+      expect(entry.tag.split('_')[0]).toBe(prefix);
+      expect(snapshots[index]).toBe(`${prefix}_snapshot.json`);
+      const snapshot = JSON.parse(await readFile(join(meta, snapshots[index]), 'utf8'));
+      expect(snapshot.id, snapshots[index]).toEqual(expect.any(String));
+      expect(snapshot.prevId, snapshots[index]).toBe(previous);
+      previous = snapshot.id;
     }
   });
 

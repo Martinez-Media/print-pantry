@@ -36,8 +36,9 @@ and `packages/indexer`.
 | `npm run library -- --help` | Shared-backend bulk library adoption utility (build first; API must be running) |
 
 Migrations live in `packages/db/drizzle/`, including Drizzle's version journal.
-Commit generated SQL and journal together; inspect SQL before applying it. The
-API does **not** migrate on request. `npm run dev` applies pending migrations
+Commit generated SQL, the journal and the matching schema snapshot together.
+The database tests check their order and snapshot history. Inspect SQL before
+applying it. The API does **not** migrate on request. `npm run dev` applies pending migrations
 before starting the API and web processes; CI exercises migrations against
 `print_pantry_test`. For host-only
 development, provide your own isolated PostgreSQL, set `DATABASE_URL`,
@@ -334,6 +335,10 @@ retrying. A replacement version needs a new request, not a silent substitution.
 Pre-upgrade selections containing non-printable files retain their history but
 cannot start. The owner can cancel or the operator can decline them, even
 if already queued, then a new request can specify eligible files.
+
+For optional read-only X1 Carbon and AMS reports in the operator queue,
+see [Local printer monitoring](docs/printer-monitoring.md). Monitoring is
+off by default and never updates the manual settings below.
 
 `GET /print-settings` provides the shared queue revision, material/color
 swatches and (for operators) named printers. Operators `POST /swatches`

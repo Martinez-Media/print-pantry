@@ -1,5 +1,6 @@
+import { readFile } from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
-import type { LibraryAdoptionRun } from '@print-pantry/contracts';
+import type { LibraryAdoptionRun, LibraryAdoptionState } from '@print-pantry/contracts';
 import { runLibraryCli } from './library-cli.js';
 
 const id = '12345678-1234-4234-8234-123456789abc';
@@ -73,6 +74,49 @@ it('submits copy only with its fingerprint/retention flags and never sends an ac
   const body = JSON.parse(fetcher.mock.calls.find(([path]) => String(path).endsWith('/commands'))![1]!.body as string);
   expect(body).toEqual({ action: 'approve_copy', expectedRevision: 7, expectedFingerprint: fingerprint, confirmRetainedCopies: true, acknowledgeWarnings: true });
   expect(fetcher.mock.calls.filter(([path]) => String(path).endsWith('/commands'))).toHaveLength(1);
+});
+it('runs the documented adoption examples against the intended endpoints and waits only for the requested stage', async () => {
+  const guide = await readFile(new URL('../../../docs/import-queue.md', import.meta.url), 'utf8');
+  const block = [...guide.matchAll(/^```text\r?\n([\s\S]*?)^```/gm)].find(match => match[1].includes('RUN_ID'));
+  const examples = block?.[1].trim().split(/\r?\n/).map(line => line.trim().split(/\s+/)) ?? [];
+  const cases: Record<string, { body?: object; working?: LibraryAdoptionState; end: LibraryAdoptionState }> = {
+    status: { end: 'partial' },
+    items: { end: 'partial' },
+    copy: { body: { action: 'approve_copy', expectedFingerprint: fingerprint, confirmRetainedCopies: true, acknowledgeWarnings: true },
+      working: 'copying', end: 'awaiting_activation' },
+    activate: { body: { action: 'activate', expectedFingerprint: fingerprint, confirmActivation: true }, working: 'activating', end: 'completed' },
+    pause: { body: { action: 'pause' }, end: 'paused' },
+    resume: { body: { action: 'resume' }, working: 'copying', end: 'awaiting_activation' },
+    retry: { body: { action: 'retry', stage: 'copy' }, working: 'copying', end: 'awaiting_activation' },
+    cancel: { body: { action: 'cancel', confirmCancellation: true }, working: 'canceling', end: 'canceled' },
+    restore: { body: { action: 'restore', confirmRestoration: true }, working: 'restoring', end: 'restored' },
+  };
+  expect(examples.map(([command]) => command).sort()).toEqual(Object.keys(cases).sort());
+  const path = `/library/adoptions/${id}`;
+  for (const example of examples) {
+    const command = example[0];
+    const { body, working, end } = cases[command];
+    const args = example.map(arg => arg === 'RUN_ID' ? id : arg === 'PLAN_FINGERPRINT' ? fingerprint : arg);
+    const auth = transport();
+    const calls: [string, string, unknown][] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith('/auth/')) return auth(input, init);
+      calls.push([init?.method ?? 'GET', url.pathname + url.search, init?.body ? JSON.parse(String(init.body)) : null]);
+      if (command === 'items') return Response.json({ items: [], nextCursor: null });
+      if (body && calls.length === 1) return Response.json(run);
+      return Response.json({ ...run, state: init?.method === 'POST' && working ? working : end });
+    };
+    const exit = await runLibraryCli([...args, ...credentials, '--json'], {
+      fetch: fetcher, password: async () => 'Synthetic password', out: vi.fn(), sleep: async () => {},
+    });
+    expect(exit, command).toBe(command === 'cancel' ? 2 : 0);
+    expect(calls, command).toEqual([
+      ['GET', command === 'items' ? `${path}/items?status=blocked` : path, null],
+      ...(body ? [['POST', `${path}/commands`, { ...body, expectedRevision: run.revision }]] : []),
+      ...(working ? [['GET', path, null]] : []),
+    ]);
+  }
 });
 it('wait reports partial/blocked outcomes with exit code 2 rather than claiming successful migration', async () => {
   const partial = { ...run, state: 'partial' as const, counts: { ...run.counts, blocked: 1 } };

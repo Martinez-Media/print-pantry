@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { PoolClient } from 'pg';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
 import type { LegacyImportProject, LegacyPublicationReport } from '@print-pantry/contracts';
-import { openLibraryFile } from './files.js';
+import { openLibraryFile, openManagedFile } from './files.js';
 import { hashStoredFile, IntakeError, pathKey, portablePath, projectSlug, safeDirectory, storageKey, storeStream } from './import-storage.js';
 import { storedDirectories, syncDirectory, syncDirectoryChain, syncStoredTree } from './publication-storage.js';
 import { assertRestorable, checkEditDirectory, publishedPath } from './project-edit-storage.js';
@@ -21,7 +21,7 @@ type CatalogProject = {
 };
 type CatalogAsset = {
   id: string; relative_path: string; project_relative_path: string; name: string; current_version_id: string;
-  content_hash: string; size_bytes: string; storage_kind: string; missing_at: Date | null;
+  content_hash: string; size_bytes: string; mtime_ms: string; storage_kind: string; missing_at: Date | null;
   version_hash: string; version_asset_id: string; version_size: string; version_missing_at: Date | null;
 };
 type RegisteredFile = { id: string; versionId: string; originalPath: string; path: string; originalName: string; size: number; hash: string; existing: boolean };
@@ -147,7 +147,8 @@ async function assertCatalog(client: Connection, project: LegacyImportProject, i
         throw new IntakeError(`Published edit identity changed for ${project.name}.`, 409);
       }
       await checkEditDirectory(verifyRoot, path);
-      await verifyFile(verifyRoot, path, file);
+      const handle = await openManagedFile(verifyRoot, asset);
+      await handle.close();
       assets.splice(index, 1);
     }
   }

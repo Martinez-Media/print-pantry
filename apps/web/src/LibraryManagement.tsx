@@ -262,11 +262,10 @@ export function LibraryManagement({ request }: { request: Request }) {
   }
   return <main className="content-wrap library-management">
     <section className="requests-heading">
-      <div><p className="eyebrow">Operator workspace</p><h1>Manage library</h1>
-        <p>Library storage and imports</p></div>
+      <h1>Manage library</h1>
       <button className="button button-outline" type="button" disabled={busy || loading || planLoading} onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
     </section>
-    <section className="legacy-management-entry"><div><h2>Import library</h2><p className="quiet">Legacy folders, project selection, and file organization.</p></div>
+    <section className="legacy-management-entry"><div><h2>Legacy folders</h2><p className="quiet">Choose projects and organize their files before publishing.</p></div>
       <Link className="button button-primary" to="/import-library"><FolderInput size={18} /> Import library</Link></section>
     <section className="legacy-management-entry"><div><h2>Review published projects</h2>
       <p className="quiet">Compare model files and review suggestions for clearer catalog names.</p></div>

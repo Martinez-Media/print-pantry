@@ -7,7 +7,7 @@ import { Invalid3mfError, read3mfRenderGeometryFromHandle } from '@print-pantry/
 import sharp from 'sharp';
 import { clientPath, fileVariant, InvalidLibraryPathError, LibraryUnavailableError, ManagedFileChangedError,
   openLibraryFile, openManagedFile, validateRelativePath } from './files.js';
-import { InvalidMeshError, MeshChangedError, readStlGeometry } from './mesh-preview.js';
+import { InvalidMeshError, maxStlPreviewBytes, MeshChangedError, readStlGeometry } from './mesh-preview.js';
 import { meshResponse } from './mesh-response.js';
 import { renderMesh } from './mesh-render.js';
 import { createPreviewCache, previewKey, type Preview } from './preview-cache.js';
@@ -69,6 +69,7 @@ const uuid = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: uuid } } } as const;
 const projectParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: projectIdPattern } } } as const;
 const previewable = `a.current_version_id IS NOT NULL AND
+  (lower(a.extension) <> '.stl' OR a.size_bytes <= ${maxStlPreviewBytes}) AND
   NOT EXISTS (SELECT 1 FROM asset_versions v WHERE v.id = a.current_version_id AND v.validation_error IS NOT NULL)
   AND ((a.kind = 'image' AND lower(a.extension) IN ('.png','.jpg','.jpeg','.gif','.webp'))
   OR (a.kind = 'mesh' AND lower(a.extension) IN ('.stl','.3mf')))`;
@@ -161,7 +162,8 @@ async function assetById(pool: Pool, id: string): Promise<AssetRow | undefined> 
 
 function assetResponse(row: AssetRow, sourceAccess: boolean, mount?: string) {
   const extension = row.extension.toLowerCase();
-  const previewEligible = !row.missing_at && (!row.validation_error || extension === '.3mf');
+  const previewEligible = !row.missing_at && (!row.validation_error || extension === '.3mf') &&
+    (extension !== '.stl' || Number(row.size_bytes) <= maxStlPreviewBytes);
   return {
     id: row.id, versionId: row.current_version_id, name: row.name,
     relativePath: sourceAccess ? row.project_relative_path : null,

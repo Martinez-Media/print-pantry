@@ -269,8 +269,12 @@ preserving meaningful variants. ZIPs and explicitly identified backups share
 `zip/backup/`; proposals that change a backup destination or filename are rejected.
 It discourages invented taxonomy and additional archive/link/format-only folders; uncertain
 files stay put. Linked projects and keep-layout choices override all path edits.
-These filing instructions guide the model; existing validation enforces identity,
-extension, protected-layout and portable-path safety, not semantic classification.
+For new standardize proposals, the server checks folder moves against the same
+rules used to file the original inventory. A wrong-folder move rejects the whole
+proposal and leaves the reviewed plan unchanged. Filename cleanup can keep a
+custom folder, and a suggested correction to the standard folder still needs
+your approval. Grouping within that folder remains a review decision. These
+checks do not reclassify manual edits or previously saved proposals.
 
 Provider adapters disable agent tools and instruction discovery. Copilot runs
 in a disposable directory with separately configured credentials and no editor
@@ -340,8 +344,8 @@ strict JSON objects; no endpoint accepts arbitrary host roots.
 | `POST /api/library/imports/:id/organize` | `{expectedRevision}`; queue verified recovery/organization |
 
 Use each response's revision in the next command; stale updates return 409.
-Root paths/file IDs must come from the saved discovery/plan. An empty root
-string selects the entire configured source as one project, not a host path.
+Use project folder paths and file IDs from the saved discovery and plan.
+`roots: [""]` is rejected. Select individual nonempty project folders instead.
 Changing selection clears the plan. Prepared sessions are immutable. Public
 responses expose relative paths, not configured host-storage paths.
 
@@ -496,7 +500,8 @@ For `/api/catalog/projects/:id/edits`:
 2. `POST ?name=plate.3mf&uploadKey=<uuid>&expectedRevision=<revision>` with
    `Content-Type: application/octet-stream` and the raw file body creates a
    private draft. URL-encode the basename. Send `X-Expected-Operator` with
-   the operator UUID to detect a changed sign-in. Retry a lost response with
+   the operator UUID on upload, publish and discard to detect a changed
+   sign-in before any decision, including retries. Retry a lost response with
    the same key, actor, name and bytes. Use a fresh key for each new save.
 3. Review `name`, `publishedName`, `sizeBytes`, SHA-256 `contentHash`, and
    follow `downloadUrl` to inspect the actual bytes. Until publication,
@@ -513,7 +518,9 @@ Publication adds a separately selectable file, e.g. `plate (edit 2).3mf`,
 with fresh asset and version IDs. Its version-specific download follows the
 existing source access rules. Each earlier variant and print selection keeps
 its own name, IDs and bytes. Registration updates the catalog immediately and
-queues preview work; it does not retarget print options. Guided verification
+queues preview work only on first publication; it does not retarget print
+options. Binary STLs over 250,000 triangles remain downloadable and selectable
+but do not replace a working project cover. Guided verification
 checks the original tree and registered additions separately. Restore to
 legacy storage is blocked for projects with drafts or published additions:
 discard outstanding drafts first; published additions cannot be rolled back
@@ -950,8 +957,8 @@ Back up both new adoption tables together with migration journals and files.
 ## Subsequent checkpoints
 
 1. Bulk source discovery and periodic managed-root reconciliation.
-2. Optional OpenAI-assisted suggestions with explicit privacy/budget controls;
-   deterministic organization continues to work without a provider.
+2. Optional AI suggestions for manual uploads. [Guided legacy imports](#optional-ai-organization)
+   already support opt-in suggestions and work without a provider.
 3. Collections and broader metadata management, plus separately approved cleanup
    of retained copies. Test a small synthetic library before approving any
    real-library adoption.

@@ -6,7 +6,9 @@ import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
-import { createLibraryIndexer } from '@print-pantry/indexer';
+import { createLibraryIndexer, read3mfThumbnailFromHandle } from '@print-pantry/indexer';
+import sharp from 'sharp';
+import { fixtureZip } from './import-fixture.js';
 import type { LegacyImportSession } from '@print-pantry/contracts';
 import { createLegacyImportService, discoverLegacyLibrary, planLegacySelection, type LegacyImportEntry } from './library-import.js';
 import { buildServer } from './server.js';
@@ -196,7 +198,8 @@ it('standardizes ZIPs and explicit backups into the same bucket without changing
 });
 
 it.each(['model.obj', 'guide.html'])('keeps archives and backups with genuine linked resources: %s', async (linked) => {
-  const root = await fixture({ [`Project/${linked}`]: 'linked', 'Project/files/part_backup.stl': 'backup', 'Project/docs/package.zip': 'archive' });
+  const root = await fixture({ [`Project/${linked}`]: 'linked', 'Project/files/part_backup.stl': 'backup',
+    'Project/docs/package.zip': 'archive', 'Project/project.json': '{}' });
   const [plan] = planLegacySelection(await discoverLegacyLibrary(root), ['Project'], 'standardize');
   expect(plan).toMatchObject({ linked: true, blockers: [] });
   const folder = linked.endsWith('.html') ? 'docs' : 'models';
@@ -235,6 +238,19 @@ it('leaves case-insensitive destination collisions for explicit review', async (
   const [plan] = planLegacySelection(await discoverLegacyLibrary(root), ['Print'], 'standardize');
   expect(plan.files).toHaveLength(2);
   expect(plan.blockers.join(' ')).toContain('same destination');
+});
+
+it.each(['standardize', 'preserve'] as const)('reserves the root manifest and detects sidecar conflicts in %s layout', async (layout) => {
+  const root = await fixture({
+    'Kit/PROJECT.json': '{}', 'Kit/part.stl': 'mesh', 'Kit/nested/project.json': '{}',
+    'Conflict/project.json': '{}', 'Conflict/docs/source-project.json': '{}', 'Conflict/part.stl': 'mesh',
+  });
+  const [kit, conflict] = planLegacySelection(await discoverLegacyLibrary(root), ['Kit', 'Conflict'], layout);
+  expect(kit.blockers).toEqual([]);
+  expect(kit.files.find(file => file.originalPath === 'PROJECT.json')?.path).toBe('docs/source-project.json');
+  expect(kit.files.find(file => file.originalPath === 'nested/project.json')?.path)
+    .toBe(layout === 'standardize' ? 'docs/nested/project.json' : 'nested/project.json');
+  expect(conflict.blockers.join(' ')).toContain('same destination');
 });
 
 it('reviews empty-directory portability and file conflicts before preserving layout', async () => {
@@ -288,7 +304,7 @@ describe('saved operator library imports', () => {
     managed = await fixture({});
     const options = { root: source, importStorage: { intakeRoot: intake, managedRoot: managed } };
     service = createLegacyImportService(pool, options);
-    server = buildServer(pool, { ...options, pool, managedRoot: managed, secureCookie: false,
+    server = buildServer(pool, { ...options, pool, managedRoot: managed, secureCookie: false, read3mfThumbnail: read3mfThumbnailFromHandle,
       indexer: { getStatus: () => ({ running: false, lastScan: null }), rescan: async () => { throw new Error('Tests never scan real libraries'); } } });
     for (const name of [username, `${username}-member`]) {
       const response = await server.inject({ method: 'POST', url: '/auth/login', payload: { username: name, password: 'Synthetic legacy import password' } });
@@ -415,8 +431,11 @@ describe('saved operator library imports', () => {
 
   it('persists root choices and edits while rejecting overlapping roots and stale revisions', async () => {
     const session = await create();
-    const invalid = await server.inject({ method: 'POST', url: `/library/imports/${session.id}/selection`, headers: { cookie }, payload: { expectedRevision: 0, roots: ['Home', 'Home/Holder'], layout: 'standardize' } });
-    expect(invalid.statusCode).toBe(400);
+    for (const roots of [['Home', 'Home/Holder'], ['']]) {
+      const invalid = await server.inject({ method: 'POST', url: `/library/imports/${session.id}/selection`, headers: { cookie },
+        payload: { expectedRevision: session.revision, roots, layout: 'standardize' } });
+      expect(invalid.statusCode).toBe(400);
+    }
     const planned = await plan();
     const project = planned.projects[0];
     const edited = await command(planned, 'edit', { key: project.key, name: 'Desk holder', category: 'Home/Desk', paths: [] });
@@ -519,25 +538,53 @@ describe('saved operator library imports', () => {
     await pool.query('DELETE FROM site_ai_settings');
   });
 
-  it('applies only selected AI destinations and retains current metadata and other files', async () => {
-    const ai = await aiService(async (_profile, input) => {
-      const inventory = JSON.parse(input.prompt);
-      return JSON.stringify({ projects: inventory.projects.map((project: LegacyImportSession['projects'][number]) => ({ key: project.key, name: 'AI title', englishTitle: 'English alias', category: 'AI category', paths: project.files.map(({ id, path }) => ({ id, path: path.replace(/([^/]+)$/, 'docs/$1') })) })) });
+  it('retains manual filing after a bad AI move and applies only selected corrections from a new request', async () => {
+    const planned = await plan();
+    const { key, name, category, files } = planned.projects[0];
+    const model = files.find(file => file.path.endsWith('.stl'))!;
+    const edited = await command(planned, 'edit', { key, name, category, paths: [{ id: model.id, path: 'Custom/Part_02.stl' }] });
+    let folder = 'invented';
+    const generate = vi.fn(async (_profile: unknown, { prompt }: { prompt: string }) => {
+      const { projects: [project] } = JSON.parse(prompt);
+      return JSON.stringify({ projects: [{ key: project.key, name: project.name, englishTitle: 'English alias', category: 'AI category',
+        paths: project.files.map(({ id, path }: { id: string; path: string }) => ({ id, path: id === model.id ? `${folder}/Part_02.stl` : path.toLowerCase() })) }] });
     });
-    const original = await plan();
+    const ai = await aiService(generate);
+    try {
+      const badId = randomUUID();
+      const failed = await ai.suggest(edited.id, edited.revision, badId, []);
+      expect(failed.aiProposal).toMatchObject({ status: 'failed', error: expect.stringMatching(/Custom\/Part_02\.stl.*models\//), projects: [] });
+      expect((await restart().get(edited.id)).projects).toEqual(edited.projects);
+      await expect(ai.applySuggestion(edited.id, failed.revision, badId)).rejects.toThrow('ready');
+      await ai.suggest(edited.id, edited.revision, badId, []);
+      expect(generate).toHaveBeenCalledTimes(1);
+
+      folder = 'models';
+      const requestId = randomUUID();
+      const proposed = await ai.suggest(edited.id, failed.revision, requestId, []);
+      expect(proposed.aiProposal?.status).toBe('ready');
+      expect(proposed.projects).toEqual(edited.projects);
+      await expect(ai.applySuggestion(edited.id, proposed.revision, requestId, { fileIds: [randomUUID()], metadataKeys: [] })).rejects.toThrow('Choose only');
+      const applied = await command(proposed, 'ai/apply', { requestId, selection: { fileIds: [model.id], metadataKeys: [] } });
+      expect(applied.projects[0]).toEqual({ ...edited.projects[0], files: edited.projects[0].files.map(file =>
+        file.id === model.id ? { ...file, path: 'models/Part_02.stl' } : file) });
+      expect(applied.aiProposal?.status).toBe('applied');
+      expect(await readdir(intake)).toEqual([]);
+      expect(await readdir(managed)).toEqual([]);
+    } finally { await pool.query('DELETE FROM site_ai_settings'); }
+  });
+
+  it('allows selective apply from a saved pre-check proposal without reclassifying its other destinations', async () => {
+    const planned = await plan();
+    const { key, name, category, files } = planned.projects[0];
     const requestId = randomUUID();
-    const proposed = await ai.suggest(original.id, original.revision, requestId, []);
-    await expect(ai.applySuggestion(proposed.id, proposed.revision, requestId, { fileIds: [randomUUID()], metadataKeys: [] })).rejects.toThrow('Choose only');
-    const fileId = original.projects[0].files[0].id;
-    const applied = await ai.applySuggestion(proposed.id, proposed.revision, requestId, { fileIds: [fileId], metadataKeys: [] });
-    expect(applied.projects[0].name).toBe(original.projects[0].name);
-    expect(applied.projects[0].englishTitle).toBeUndefined();
-    expect(applied.projects[0].category).toBe(original.projects[0].category);
-    expect(applied.projects[0].files.find((file) => file.id === fileId)?.path).toBe(proposed.aiProposal!.projects[0].paths.find((file) => file.id === fileId)?.path);
-    expect(applied.projects[0].files.filter((file) => file.id !== fileId)).toEqual(original.projects[0].files.filter((file) => file.id !== fileId));
-    expect(applied.aiProposal?.status).toBe('applied');
+    const saved = { requestId, status: 'ready', provider: 'Fixture', model: 'legacy', createdAt: planned.createdAt, imageCount: 0, error: null,
+      projects: [{ key, name, category, englishTitle: null, paths: files.map(({ id, path }) => ({ id, path: `old/${path}` })) }] };
+    await pool.query(`UPDATE legacy_import_sessions SET snapshot=jsonb_set(snapshot, '{session,aiProposal}', $2) WHERE id=$1`,
+      [planned.id, JSON.stringify(saved)]);
+    const applied = await restart().applySuggestion(planned.id, planned.revision, requestId, { fileIds: [files[0].id], metadataKeys: [] });
+    expect(applied.projects[0].files).toEqual([{ ...files[0], path: `old/${files[0].path}` }, ...files.slice(1)]);
     expect(await readdir(intake)).toEqual([]);
-    await pool.query('DELETE FROM site_ai_settings');
   });
 
   it('rejects conflicting mixed destinations atomically but accepts the complete AI rename set', async () => {
@@ -758,6 +805,50 @@ describe('saved operator library imports', () => {
     expect((await resumed.get(failed.id)).state).toBe('organized');
   });
 
+  it('keeps the 3MF cover for both access levels when a published STL exceeds preview limits', async () => {
+    const plate = await sharp({ create: { width: 800, height: 480, channels: 3, background: '#886633' } }).jpeg().toBuffer();
+    await rm(join(source, 'Home/Holder/files/Part_02.STL'));
+    await writeFile(join(source, 'Home/Holder/files/plate.3mf'), fixtureZip([
+      { name: '[Content_Types].xml', bytes: Buffer.from('<Types/>') },
+      { name: '3D/3dmodel.model', bytes: Buffer.from('<model/>') },
+      { name: 'Metadata/plate_1.jpg', bytes: plate },
+    ]));
+    let session = await command(await plan(), 'organize');
+    await service.tick();
+    session = await command(await service.get(session.id), 'publish');
+    await service.tick();
+    const { projectId } = (await service.get(session.id)).publication!.projects[0];
+    const base = `/catalog/projects/${projectId}`;
+    const cover = (cookie: string) => server.inject({ url: `${base}/preview`, headers: { cookie } });
+    try {
+      const operator = await cover(cookie), restricted = await cover(requesterCookie);
+      expect(operator.rawPayload).toEqual(plate);
+      expect(restricted.headers['content-type']).toBe('image/png');
+      const count = 250_001;
+      const bytes = Buffer.alloc(84 + 50 * count);
+      bytes.writeUInt32LE(count, 80);
+      const uploaded = await server.inject({ method: 'POST', url: `${base}/edits?name=large.stl&uploadKey=${randomUUID()}&expectedRevision=0`,
+        headers: { cookie, 'content-type': 'application/octet-stream' }, payload: bytes });
+      expect(uploaded.statusCode, uploaded.body).toBe(200);
+      const published = await server.inject({ method: 'POST', url: `${base}/edits/${uploaded.json().edits[0].id}/publish`,
+        headers: { cookie }, payload: { expectedRevision: 1 } });
+      expect(published.statusCode, published.body).toBe(200);
+      expect((await cover(cookie)).rawPayload.equals(operator.rawPayload)).toBe(true);
+      expect((await cover(requesterCookie)).rawPayload.equals(restricted.rawPayload)).toBe(true);
+      const detail = await server.inject({ url: base, headers: { cookie } });
+      const file = detail.json().project.files.find((file: { extension: string }) => file.extension === '.stl');
+      expect(file).toMatchObject({ available: true, previewUrl: null, geometryUrl: null });
+      const download = await server.inject({ url: file.downloadUrl.slice(4), headers: { cookie } });
+      expect(download.rawPayload.equals(bytes)).toBe(true);
+    } finally {
+      await pool.query('DELETE FROM project_edits WHERE project_id=$1', [projectId]);
+      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=$1)', [projectId]);
+      await pool.query('DELETE FROM assets WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM projects WHERE id=$1', [projectId]);
+    }
+  }, 30000);
+
   it('verifies authorized variants separately from the original linked tree and blocks unsafe rollback', async () => {
     await writeFile(join(source, 'Home/Holder/model.obj'), 'mtllib material.mtl');
     await writeFile(join(source, 'Home/Holder/material.mtl'), 'newmtl fixture');
@@ -795,7 +886,17 @@ describe('saved operator library imports', () => {
       await writeFile(unapproved, bytes);
       expect(await verify()).toBe(false);
       await rm(unapproved);
-      await writeFile(join(managed, 'project-edits', projectId, edit.id, edit.publishedName), Buffer.alloc(bytes.length));
+      const variant = join(managed, 'project-edits', projectId, edit.id, edit.publishedName);
+      const indexed = Math.trunc((await fs.stat(variant)).mtimeMs);
+      const exact = () => server.inject({ url: published.json().edits[0].downloadUrl.slice(4), headers: { cookie } });
+      await fs.utimes(variant, new Date(indexed + 5000), new Date(indexed + 5000));
+      expect((await exact()).statusCode).toBe(409);
+      expect(await verify()).toBe(false);
+      await fs.utimes(variant, new Date(indexed + 1), new Date(indexed + 1));
+      expect((await exact()).statusCode).toBe(200);
+      expect(await verify()).toBe(true);
+      await writeFile(variant, Buffer.alloc(bytes.length));
+      await fs.utimes(variant, new Date(indexed), new Date(indexed));
       expect(await verify()).toBe(false);
     } finally {
       await pool.query('DELETE FROM project_edits WHERE project_id=$1', [projectId]);
