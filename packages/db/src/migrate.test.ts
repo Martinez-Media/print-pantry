@@ -15,6 +15,40 @@ const pool = createPool(url);
 afterAll(async () => pool.end());
 
 describe('versioned PostgreSQL migrations', () => {
+  it('adds private edit history to populated projects without replacing assets or permitting partial publication', async () => {
+    await runMigrations(url);
+    const namespace = `edit_upgrade_${randomUUID().replaceAll('-', '')}`;
+    const sql = await readFile(new URL('../drizzle/0020_project_edits.sql', import.meta.url), 'utf8');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`CREATE SCHEMA "${namespace}"`);
+      await client.query(`SET LOCAL search_path TO "${namespace}"`);
+      await client.query(`
+        CREATE TABLE projects (id bigint PRIMARY KEY);
+        CREATE TABLE users (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+        CREATE TABLE assets (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), project_id bigint REFERENCES projects(id));
+        CREATE TABLE asset_versions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), asset_id uuid REFERENCES assets(id));
+        INSERT INTO projects VALUES (9007199254740993);
+        INSERT INTO users DEFAULT VALUES;
+        INSERT INTO assets (project_id) SELECT id FROM projects;
+        INSERT INTO asset_versions (asset_id) SELECT id FROM assets;
+      `);
+      const inventory = () => client.query('SELECT * FROM assets a JOIN asset_versions v ON v.asset_id=a.id');
+      const before = await inventory();
+      await client.query(sql.replaceAll('"public".', `"${namespace}".`));
+      expect((await inventory()).rows).toEqual(before.rows);
+      expect((await client.query('SELECT * FROM project_edits')).rowCount).toBe(0);
+      await client.query(`INSERT INTO project_edits
+        (id,project_id,upload_key,ordinal,name,published_name,content_hash,size_bytes,mtime_ms,storage,created_by)
+        SELECT gen_random_uuid(),p.id,gen_random_uuid(),1,'part.stl','part (edit 1).stl','fixture',134,0,'{}',u.id FROM projects p, users u`);
+      await expect(client.query('UPDATE project_edits SET published_at=now()')).rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it('keeps every migration SQL file and schema snapshot in journal order', async () => {
     const meta = join(releaseMigrations, 'meta');
     const { entries }: { entries: { idx: number; tag: string }[] } =

@@ -214,8 +214,6 @@ export function registerImportIntake(
   server: FastifyInstance, pool: Pool, auth: ReturnType<typeof createAuth>,
   legacyRoot: string | undefined, storage?: ImportStorage, previews?: { enqueue(id: string): void },
 ) {
-  server.addContentTypeParser('application/octet-stream', (_request, stream, done) => done(null, stream));
-
   async function operation<T>(id: string, reply: FastifyReply, work: (client: PoolClient) => Promise<T>) {
     try {
       return await withLockedClient(pool, { id, namespace: 98419 }, async (client) => {

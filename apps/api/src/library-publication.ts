@@ -7,9 +7,10 @@ import { isDeepStrictEqual } from 'node:util';
 import type { PoolClient } from 'pg';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
 import type { LegacyImportProject, LegacyPublicationReport } from '@print-pantry/contracts';
-import { openLibraryFile } from './files.js';
+import { openLibraryFile, openManagedFile } from './files.js';
 import { hashStoredFile, IntakeError, pathKey, portablePath, projectSlug, safeDirectory, storageKey, storeStream } from './import-storage.js';
 import { storedDirectories, syncDirectory, syncDirectoryChain, syncStoredTree } from './publication-storage.js';
+import { assertRestorable, checkEditDirectory, publishedPath } from './project-edit-storage.js';
 export { syncDirectoryChain } from './publication-storage.js';
 
 type Connection = Pick<PoolClient, 'query'>;
@@ -20,7 +21,7 @@ type CatalogProject = {
 };
 type CatalogAsset = {
   id: string; relative_path: string; project_relative_path: string; name: string; current_version_id: string;
-  content_hash: string; size_bytes: string; storage_kind: string; missing_at: Date | null;
+  content_hash: string; size_bytes: string; mtime_ms: string; storage_kind: string; missing_at: Date | null;
   version_hash: string; version_asset_id: string; version_size: string; version_missing_at: Date | null;
 };
 type RegisteredFile = { id: string; versionId: string; originalPath: string; path: string; originalName: string; size: number; hash: string; existing: boolean };
@@ -115,7 +116,7 @@ function metadata(project: CatalogProject): NonNullable<PublicationItem['before'
   return { name: project.name, english_title: project.english_title, category_id: project.category_id, designer: project.designer, source_url: project.source_url };
 }
 
-async function assertCatalog(client: Connection, project: LegacyImportProject, item: PublicationItem, managed: boolean, lock = false) {
+async function assertCatalog(client: Connection, project: LegacyImportProject, item: PublicationItem, managed: boolean, lock = false, verifyRoot?: string) {
   const root = managed ? item.managedPath : project.sourcePath;
   const { rows } = await client.query<CatalogProject>(`SELECT * FROM projects WHERE id=$1 OR (storage_kind=$2 AND
     (relative_path=$3 OR starts_with(relative_path,$3||'/') OR starts_with($3,relative_path||'/')))${lock ? ' FOR UPDATE' : ''}`,
@@ -130,6 +131,27 @@ async function assertCatalog(client: Connection, project: LegacyImportProject, i
   }
 
   const assets = await catalogFiles(client, current.id, lock);
+  if (managed && lock) await assertRestorable(client, [current.id]);
+  if (managed && verifyRoot) {
+    const edits = await client.query<{ id: string; asset_id: string; version_id: string; published_name: string; size_bytes: string; content_hash: string }>(
+      `SELECT id,asset_id,version_id,published_name,size_bytes,content_hash FROM project_edits
+       WHERE project_id=$1 AND published_at IS NOT NULL`, [current.id]);
+    for (const edit of edits.rows) {
+      const path = publishedPath(current.id, edit.id, edit.published_name);
+      const file = { size: Number(edit.size_bytes), hash: edit.content_hash };
+      const index = assets.findIndex(asset => asset.id === edit.asset_id);
+      const asset = assets[index];
+      if (!asset || asset.current_version_id !== edit.version_id || asset.storage_kind !== 'managed' ||
+          asset.name !== edit.published_name || asset.project_relative_path !== edit.published_name ||
+          asset.relative_path !== path || !healthy(asset, file)) {
+        throw new IntakeError(`Published edit identity changed for ${project.name}.`, 409);
+      }
+      await checkEditDirectory(verifyRoot, path);
+      const handle = await openManagedFile(verifyRoot, asset);
+      await handle.close();
+      assets.splice(index, 1);
+    }
+  }
   const files = new Map(item.files.filter((file) => managed || item.status === 'restored' || file.existing).map((file) => [file.id, file]));
   if (assets.length !== files.size || assets.some((row) => {
     const file = files.get(row.id);
@@ -329,7 +351,7 @@ export async function reconcilePublication(client: Connection, roots: Roots, ses
   try {
     await verifyManaged(roots, sessionId, project, item, preserve);
     if (status === 'restored') await verifyOriginals(roots, project, item);
-    await assertCatalog(client, project, item, status === 'published');
+    await assertCatalog(client, project, item, status === 'published', false, roots.managedRoot);
   } catch (error) {
     issue = error instanceof IntakeError ? error.message : 'A required catalog or storage entry could not be read.';
   }

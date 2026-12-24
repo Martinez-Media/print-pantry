@@ -6,7 +6,9 @@ import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
-import { createLibraryIndexer } from '@print-pantry/indexer';
+import { createLibraryIndexer, read3mfThumbnailFromHandle } from '@print-pantry/indexer';
+import sharp from 'sharp';
+import { fixtureZip } from './import-fixture.js';
 import type { LegacyImportSession } from '@print-pantry/contracts';
 import { createLegacyImportService, discoverLegacyLibrary, planLegacySelection, type LegacyImportEntry } from './library-import.js';
 import { buildServer } from './server.js';
@@ -302,7 +304,7 @@ describe('saved operator library imports', () => {
     managed = await fixture({});
     const options = { root: source, importStorage: { intakeRoot: intake, managedRoot: managed } };
     service = createLegacyImportService(pool, options);
-    server = buildServer(pool, { ...options, pool, managedRoot: managed, secureCookie: false,
+    server = buildServer(pool, { ...options, pool, managedRoot: managed, secureCookie: false, read3mfThumbnail: read3mfThumbnailFromHandle,
       indexer: { getStatus: () => ({ running: false, lastScan: null }), rescan: async () => { throw new Error('Tests never scan real libraries'); } } });
     for (const name of [username, `${username}-member`]) {
       const response = await server.inject({ method: 'POST', url: '/auth/login', payload: { username: name, password: 'Synthetic legacy import password' } });
@@ -801,6 +803,108 @@ describe('saved operator library imports', () => {
     await resumed.organize(failed.id, failed.revision);
     await resumed.tick();
     expect((await resumed.get(failed.id)).state).toBe('organized');
+  });
+
+  it('keeps the 3MF cover for both access levels when a published STL exceeds preview limits', async () => {
+    const plate = await sharp({ create: { width: 800, height: 480, channels: 3, background: '#886633' } }).jpeg().toBuffer();
+    await rm(join(source, 'Home/Holder/files/Part_02.STL'));
+    await writeFile(join(source, 'Home/Holder/files/plate.3mf'), fixtureZip([
+      { name: '[Content_Types].xml', bytes: Buffer.from('<Types/>') },
+      { name: '3D/3dmodel.model', bytes: Buffer.from('<model/>') },
+      { name: 'Metadata/plate_1.jpg', bytes: plate },
+    ]));
+    let session = await command(await plan(), 'organize');
+    await service.tick();
+    session = await command(await service.get(session.id), 'publish');
+    await service.tick();
+    const { projectId } = (await service.get(session.id)).publication!.projects[0];
+    const base = `/catalog/projects/${projectId}`;
+    const cover = (cookie: string) => server.inject({ url: `${base}/preview`, headers: { cookie } });
+    try {
+      const operator = await cover(cookie), restricted = await cover(requesterCookie);
+      expect(operator.rawPayload).toEqual(plate);
+      expect(restricted.headers['content-type']).toBe('image/png');
+      const count = 250_001;
+      const bytes = Buffer.alloc(84 + 50 * count);
+      bytes.writeUInt32LE(count, 80);
+      const uploaded = await server.inject({ method: 'POST', url: `${base}/edits?name=large.stl&uploadKey=${randomUUID()}&expectedRevision=0`,
+        headers: { cookie, 'content-type': 'application/octet-stream' }, payload: bytes });
+      expect(uploaded.statusCode, uploaded.body).toBe(200);
+      const published = await server.inject({ method: 'POST', url: `${base}/edits/${uploaded.json().edits[0].id}/publish`,
+        headers: { cookie }, payload: { expectedRevision: 1 } });
+      expect(published.statusCode, published.body).toBe(200);
+      expect((await cover(cookie)).rawPayload.equals(operator.rawPayload)).toBe(true);
+      expect((await cover(requesterCookie)).rawPayload.equals(restricted.rawPayload)).toBe(true);
+      const detail = await server.inject({ url: base, headers: { cookie } });
+      const file = detail.json().project.files.find((file: { extension: string }) => file.extension === '.stl');
+      expect(file).toMatchObject({ available: true, previewUrl: null, geometryUrl: null });
+      const download = await server.inject({ url: file.downloadUrl.slice(4), headers: { cookie } });
+      expect(download.rawPayload.equals(bytes)).toBe(true);
+    } finally {
+      await pool.query('DELETE FROM project_edits WHERE project_id=$1', [projectId]);
+      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=$1)', [projectId]);
+      await pool.query('DELETE FROM assets WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM projects WHERE id=$1', [projectId]);
+    }
+  }, 30000);
+
+  it('verifies authorized variants separately from the original linked tree and blocks unsafe rollback', async () => {
+    await writeFile(join(source, 'Home/Holder/model.obj'), 'mtllib material.mtl');
+    await writeFile(join(source, 'Home/Holder/material.mtl'), 'newmtl fixture');
+    let session = await command(await plan(), 'organize');
+    await service.tick();
+    session = await command(await service.get(session.id), 'publish');
+    await service.tick();
+    session = await service.get(session.id);
+    const { managedPath, projectId } = session.publication!.projects[0];
+    const directory = join(managed, managedPath);
+    const verify = async () => (await restart().reconciliation(session.id)).projects[0].verified;
+    try {
+      const manifest = await readFile(join(directory, 'project.json'));
+      const base = `/catalog/projects/${projectId}/edits`;
+      const bytes = Buffer.alloc(134);
+      bytes.writeUInt32LE(1, 80);
+      const uploaded = await server.inject({ method: 'POST', url: `${base}?name=part.stl&uploadKey=${randomUUID()}&expectedRevision=0`,
+        headers: { cookie, 'content-type': 'application/octet-stream' }, payload: bytes });
+      expect(uploaded.statusCode, uploaded.body).toBe(200);
+      const edit = uploaded.json().edits[0];
+      expect(await verify()).toBe(true);
+      await expect(service.rollback(session.id, session.revision)).rejects.toThrow('private drafts');
+      const published = await server.inject({ method: 'POST', url: `${base}/${edit.id}/publish`, headers: { cookie }, payload: { expectedRevision: 1 } });
+      expect(published.statusCode, published.body).toBe(200);
+      expect(await verify()).toBe(true);
+      expect(await readFile(join(directory, 'project.json'))).toEqual(manifest);
+      expect(await readFile(join(directory, 'models/model.obj'), 'utf8')).toBe('mtllib material.mtl');
+      expect(await readFile(join(directory, 'models/material.mtl'), 'utf8')).toBe('newmtl fixture');
+      await expect(service.rollback(session.id, session.revision)).rejects.toThrow('published edits');
+      await writeFile(join(directory, 'unexpected.stl'), bytes);
+      expect(await verify()).toBe(false);
+      await rm(join(directory, 'unexpected.stl'));
+      expect(await verify()).toBe(true);
+      const unapproved = join(managed, 'project-edits', projectId, edit.id, 'unapproved.stl');
+      await writeFile(unapproved, bytes);
+      expect(await verify()).toBe(false);
+      await rm(unapproved);
+      const variant = join(managed, 'project-edits', projectId, edit.id, edit.publishedName);
+      const indexed = Math.trunc((await fs.stat(variant)).mtimeMs);
+      const exact = () => server.inject({ url: published.json().edits[0].downloadUrl.slice(4), headers: { cookie } });
+      await fs.utimes(variant, new Date(indexed + 5000), new Date(indexed + 5000));
+      expect((await exact()).statusCode).toBe(409);
+      expect(await verify()).toBe(false);
+      await fs.utimes(variant, new Date(indexed + 1), new Date(indexed + 1));
+      expect((await exact()).statusCode).toBe(200);
+      expect(await verify()).toBe(true);
+      await writeFile(variant, Buffer.alloc(bytes.length));
+      await fs.utimes(variant, new Date(indexed), new Date(indexed));
+      expect(await verify()).toBe(false);
+    } finally {
+      await pool.query('DELETE FROM project_edits WHERE project_id=$1', [projectId]);
+      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=$1)', [projectId]);
+      await pool.query('DELETE FROM assets WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM projects WHERE id=$1', [projectId]);
+    }
   });
 
   it('publishes indexed and unindexed folders with true paths, verifies after a rescan, and rolls both back', async () => {

@@ -18,6 +18,7 @@ import { createAiSettingsService, registerAiSettings, type AiSettingsOptions } f
 import { listAiModels } from './ai-providers.js';
 import { createStorageHealth } from './storage-health.js';
 import { registerLibraryReview } from './library-review.js';
+import { registerProjectEdits } from './project-edits.js';
 
 export function buildServer(
   pool: Pick<Pool, 'query'>,
@@ -44,6 +45,7 @@ export function buildServer(
         await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title, projects.review_title
           FROM users, print_requests, request_queue_state, projects LIMIT 0`);
         await pool.query('SELECT asset_versions.display_name, library_reviews.revision FROM asset_versions, library_reviews LIMIT 0');
+        await pool.query('SELECT published_at FROM project_edits LIMIT 0');
       } else {
         await pool.query('SELECT 1');
       }
@@ -75,7 +77,9 @@ export function buildServer(
     registerRequests(server, catalog.pool, auth, catalog.managedRoot);
     registerPrinterStatus(server, catalog.pool, auth, catalog.bambuConfigFile);
     registerImports(server, catalog.pool, auth);
+    server.addContentTypeParser('application/octet-stream', (_request, stream, done) => done(null, stream));
     registerImportIntake(server, catalog.pool, auth, catalog.root, catalog.importStorage, catalog.previews);
+    registerProjectEdits(server, catalog.pool, auth, catalog);
     registerSourceDiscovery(server, catalog.pool, auth, catalog);
     registerLibraryManagement(server, catalog.pool, auth, catalog, (id) => libraryMigrationForPlan(catalog.pool, id));
     registerLibraryMigrations(server, catalog.pool, auth, catalog);
