@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { LibraryBig, Palette, Printer as PrinterIcon, Sparkles } from 'lucide-react';
+import { LibraryBig, Palette, Printer as PrinterIcon, Sparkles, Users } from 'lucide-react';
 import type { Printer, PrinterStatus, PrintSettings } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage } from './api.js';
 import { AiSettings } from './AiSettings.js';
@@ -8,6 +8,7 @@ import { LibraryManagement } from './LibraryManagement.js';
 import { FarmEntry } from './PrintOperations.js';
 import { usePrinterReports } from './PrinterStatus.js';
 import { AmsImport } from './AmsImport.js';
+import { UserSettings } from './UserSettings.js';
 import './settings.css';
 
 const sections = {
@@ -15,6 +16,7 @@ const sections = {
   materials: { name: 'Materials & colors', path: '/settings/materials', icon: Palette },
   management: { name: 'Library', path: '/settings/library', icon: LibraryBig },
   'ai-settings': { name: 'AI', path: '/settings/ai', icon: Sparkles },
+  users: { name: 'Users', path: '/settings/users', icon: Users },
 };
 
 export function SettingsPage({ section }: { section: keyof typeof sections }) {
@@ -26,7 +28,8 @@ export function SettingsPage({ section }: { section: keyof typeof sections }) {
           <Link key={key} to={path} aria-current={section === key ? 'page' : undefined}><Icon size={18} aria-hidden />{name}</Link>)}
       </nav>
       <div className="settings-content">
-        {section === 'ai-settings' ? <AiSettings request={apiRequest} /> :
+        {section === 'users' ? <UserSettings /> :
+          section === 'ai-settings' ? <AiSettings request={apiRequest} /> :
           section === 'management' ? <LibraryManagement request={apiRequest} /> : <PrintConfiguration section={section} />}
       </div>
     </div>

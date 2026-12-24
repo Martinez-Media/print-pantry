@@ -272,6 +272,14 @@ export interface SessionUser extends HouseholdUser {
   canAccessSourceFiles: boolean;
 }
 
+export type AccountAccess = 'requester' | 'trusted' | 'operator';
+
+export interface AccountDirectory {
+  users: Array<{ id: string; username: string; access: AccountAccess; disabled: boolean }>;
+  pending: Array<{ id: string; username: string; createdAt: string }>;
+  invitations: Array<{ id: string; username: string; access: AccountAccess; expiresAt: string }>;
+}
+
 export interface CatalogScan {
   state: 'never' | 'running' | 'succeeded' | 'partial' | 'failed' | 'offline';
   lastSuccessfulAt: string | null;

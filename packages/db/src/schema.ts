@@ -382,6 +382,21 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const pendingAccounts = pgTable('pending_accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  username: text('username').notNull().unique(),
+  passwordHash: text('password_hash'),
+  tokenHash: text('token_hash').unique(),
+  access: text('access', { enum: ['requester', 'trusted', 'operator'] }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  check('pending_accounts_kind_check', sql`
+    (${table.passwordHash} IS NOT NULL AND ${table.tokenHash} IS NULL AND ${table.access} IS NULL AND ${table.expiresAt} IS NULL)
+    OR (${table.passwordHash} IS NULL AND ${table.tokenHash} IS NOT NULL AND ${table.access} IS NOT NULL
+        AND ${table.access} IN ('requester', 'trusted', 'operator') AND ${table.expiresAt} IS NOT NULL)`),
+]);
+
 export const sessions = pgTable('sessions', {
   id: uuid('id').primaryKey().defaultRandom(),
   tokenHash: text('token_hash').notNull().unique(),

@@ -340,7 +340,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 .metadata-form textarea { resize: vertical; }
 .login-form input:focus-visible, .metadata-form input:focus-visible, .metadata-form textarea:focus-visible { border-color: #94ab95; outline-offset: 1px; }
-.login-note { margin-top: 1.3rem !important; text-align: center; font-size: .72rem !important; }
+.login-note { margin-top: .65rem; }
+.login-form .notice { margin: 0; }
+.account-field { display: grid; gap: .4rem; min-width: 0; }
+.account-field small { color: #526052; font-size: .82rem; line-height: 1.45; }
+.login-card { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .login-form input { font-size: 1rem; }
+}
 
 .loading-shell { display: flex; min-height: 100vh; align-items: center; justify-content: center; gap: .7rem; color: #768073; font-size: .88rem; }
 .spinner { display: inline-block; width: 18px; height: 18px; border: 2px solid #dce4d8; border-top-color: var(--green); border-radius: 50%; animation: spin .75s linear infinite; }

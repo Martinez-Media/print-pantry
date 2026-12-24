@@ -198,6 +198,26 @@ side and stripped of embedded metadata. Add
 Requester accounts created before migration `0017_account_access` keep their
 source access. Project notes are operator-only.
 
+After bootstrap, use **Settings → Users** to approve or decline sign-ups and
+create invitations. A sign-up is not an active account. Confirm the username
+and request code directly with the person before approving it. A repeated
+sign-up cannot replace the original password and receives a different code.
+If the codes differ, use a private invitation with a fresh username instead.
+Choose requester unless the
+person needs original files or full operator control.
+
+Share each setup link privately. Anyone who has it can claim the selected
+access until it is used, revoked or expires after 24 hours. If a link is lost
+or sent to the wrong person, revoke it and issue another. If the recipient
+already claimed it, disable the account instead. Protect database backups:
+restoring an older backup can restore pending approvals and previously used
+or revoked invitations that have not yet expired. Review these before reopening
+access. Keep the service behind private HTTPS.
+
+Sign-up and setup each allow ten attempts per five minutes per connecting
+address. Behind the bundled reverse proxy this is a shared household limit.
+The API does not trust client-supplied forwarding headers.
+
 For account maintenance, use the same `exec -it api sh deploy/entrypoint.sh
 node apps/api/dist/provision.js` prefix with these arguments:
 

@@ -7,6 +7,7 @@ import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
 import { ProjectFileEditor } from './ProjectFileEditor.js';
 import { SettingsPage } from './SettingsPage.js';
+import { LoginForm, SetupPage } from './AuthForms.js';
 import { LibraryImport } from './LibraryImport.js';
 import { LibraryReviewPage } from './LibraryReview.js';
 import type {
@@ -41,65 +42,6 @@ function formatSize(bytes: number): string {
     unit += 1;
   }
   return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(size)} ${units[unit]}`;
-}
-
-function LoginForm({
-  onLogin,
-  busy,
-  error,
-}: {
-  onLogin: (username: string, password: string) => Promise<void>;
-  busy: boolean;
-  error: string;
-}) {
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-
-  function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void onLogin(username.trim(), password);
-  }
-
-  return (
-    <main className="login-shell">
-      <a className="brand" href="/" aria-label="Print Pantry home">
-        <span className="brand-mark" aria-hidden="true">P</span>
-        <span>Print Pantry</span>
-      </a>
-      <section className="login-card" aria-labelledby="login-heading">
-        <h1 id="login-heading">Welcome to the pantry</h1>
-        <p>Sign in to browse your household’s print projects.</p>
-        {error && <p className="notice notice-error" role="alert">{error}</p>}
-        <form className="login-form" onSubmit={submit}>
-          <label>
-            Username
-            <input
-              autoComplete="username"
-              name="username"
-              required
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-            />
-          </label>
-          <label>
-            Password
-            <input
-              autoComplete="current-password"
-              name="password"
-              required
-              type="password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-          </label>
-          <button className="button button-primary button-wide" disabled={busy} type="submit">
-            {busy ? 'Signing in…' : 'Sign in'}
-          </button>
-        </form>
-        <p className="quiet login-note">Ask your household operator for an account if you need one.</p>
-      </section>
-    </main>
-  );
 }
 
 function ProjectCard({ project, index, onOpen, onTag }: { project: CatalogProjectSummary; index: number; onOpen: () => void; onTag: (tag: string) => void }) {
@@ -576,6 +518,10 @@ function RoutedApp() {
   const [connectionError, setConnectionError] = useState('');
 
   useEffect(() => {
+    if (window.location.pathname === '/sign-in') {
+      setAuthLoading(false);
+      return;
+    }
     const controller = new AbortController();
     apiRequest<{ user: User }>('/api/auth/me', { signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) setUser(result.user); })
@@ -602,6 +548,7 @@ function RoutedApp() {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
+      if (window.location.pathname === '/sign-in') navigate('/', { replace: true });
       setUser(result.user);
     } catch (reason) {
       setAuthError(errorMessage(reason));
@@ -618,7 +565,10 @@ function RoutedApp() {
       setUser(null);
       navigate('/');
     } catch (reason) {
-      setAuthError(`Could not sign out: ${errorMessage(reason)}`);
+      if (reason instanceof ApiError && reason.status === 401) {
+        setUser(null);
+        navigate('/');
+      } else setAuthError(`Could not sign out: ${errorMessage(reason)}`);
     } finally {
       setAuthBusy(false);
     }
@@ -627,13 +577,14 @@ function RoutedApp() {
   if (authLoading) {
     return <main className="loading-shell" aria-live="polite"><span className="spinner" />Checking household session…</main>;
   }
-  if (!user) return <LoginForm onLogin={login} busy={authBusy} error={authError || connectionError} />;
+  if (!user) return <LoginForm onLogin={login} busy={authBusy} error={authError || connectionError} clearError={() => setAuthError('')} />;
   return <HouseholdWorkspace key={user.id} user={user} logout={logout} authBusy={authBusy} authError={authError} />;
 }
 
 const views = {
   '/': 'library', '/settings': 'printers', '/settings/printers': 'printers', '/settings/materials': 'materials',
   '/settings/library': 'management', '/settings/ai': 'ai-settings', '/import-library': 'library-import', '/library-review': 'library-review',
+  '/settings/users': 'users',
   '/manage-library': 'management', '/imports': 'imports', '/requests': 'requests', '/queue': 'requests',
 } as const;
 type View = typeof views[keyof typeof views];
@@ -649,6 +600,7 @@ function WorkspacePage({ view, user }: { view: Exclude<View, 'library'>; user: U
       'library-import': 'Library import requires operator access.',
       'library-review': 'Library review requires operator access.',
       management: 'Library management requires operator access.',
+      users: 'User management requires operator access.',
     }[view];
     return <main className="content-wrap"><p className="notice notice-error" role="alert">{reason}</p><Link to="/">Back to library</Link></main>;
   }
@@ -801,6 +753,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
 }
 
 function App() {
+  if (window.location.pathname === '/setup') return <SetupPage />;
   return <BrowserRouter><RoutedApp /></BrowserRouter>;
 }
 

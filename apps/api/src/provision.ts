@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createPool } from '@print-pantry/db';
-import { hashPassword } from './auth.js';
+import { hashPassword, lockAccountChanges, validUsername } from './auth.js';
 
 async function promptPassword(): Promise<string> {
   if (!process.stdin.isTTY || !process.stdin.setRawMode) {
@@ -39,15 +39,14 @@ type AccountCommand = { action: 'create'; username: string; role: 'operator' | '
   | { action: 'disable' | 'enable' | 'reset-password' | 'revoke-sessions'; username: string };
 
 export function parseAccountCommand(args: string[]): AccountCommand {
-  const valid = (name?: string) => !!name && /^[a-z][a-z0-9._-]{2,31}$/i.test(name);
   const [first, second] = args;
-  if (args.length === 2 && valid(second) &&
+  if (args.length === 2 && validUsername(second) &&
       (first === 'disable' || first === 'enable' || first === 'reset-password' || first === 'revoke-sessions')) {
     return { action: first, username: second.toLowerCase() };
   }
   const createArgs = first === 'create' && args.length >= 3 ? args.slice(1) : args;
   const [username, role, flag] = createArgs;
-  if (valid(username) && (role === 'operator' || role === 'requester') &&
+  if (validUsername(username) && (role === 'operator' || role === 'requester') &&
       (createArgs.length === 2 || (createArgs.length === 3 && role === 'requester' && flag === '--trusted'))) {
     return { action: 'create', username: username.toLowerCase(), role, trusted: flag === '--trusted' };
   }
@@ -63,7 +62,7 @@ export async function changeAccount(
   const connection = await pool.connect();
   try {
     await connection.query('BEGIN');
-    await connection.query("SELECT pg_advisory_xact_lock(hashtext('print_pantry_account_provision'))");
+    await lockAccountChanges(connection);
     if (action === 'create') {
       if (command.role === 'requester' && !(await connection.query(
         "SELECT 1 FROM users WHERE role = 'operator' AND disabled_at IS NULL LIMIT 1",
@@ -74,6 +73,8 @@ export async function changeAccount(
         'INSERT INTO users (id, username, password_hash, role, can_access_source_files) VALUES ($1, $2, $3, $4, $5)',
         [randomUUID(), username, passwordHash, command.role, command.trusted],
       );
+      // A public request must never reserve the name needed for CLI recovery.
+      await connection.query('DELETE FROM pending_accounts WHERE username = $1', [username]);
       await connection.query('COMMIT');
       return `Created ${command.role} account ${username}.`;
     }
