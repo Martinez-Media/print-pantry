@@ -136,7 +136,26 @@ export interface LibraryManagementResponse {
 export type LibraryAdoptionState = 'planning' | 'review' | 'copying' | 'awaiting_activation' | 'activating' |
   'restoring' | 'canceling' | 'paused' | 'completed' | 'partial' | 'canceled' | 'restored';
 export type LibraryAdoptionItemStatus = 'pending' | 'ready' | 'blocked' | 'copying' | 'copied' | 'activated' | 'failed' | 'restored' | 'canceled';
-export type LibraryAdoptionCommand = 'approve_copy' | 'activate' | 'pause' | 'resume' | 'retry' | 'cancel' | 'restore';
+export const libraryAdoptionStages = ['copy', 'activate', 'restore', 'cancel'] as const;
+export type LibraryAdoptionStage = typeof libraryAdoptionStages[number];
+export function isLibraryAdoptionStage(value: string | undefined): value is LibraryAdoptionStage {
+  return libraryAdoptionStages.some(stage => stage === value);
+}
+
+export type LibraryAdoptionIntent =
+  | { action: 'approve_copy'; expectedFingerprint: string; confirmRetainedCopies: true; acknowledgeWarnings: true }
+  | { action: 'activate'; expectedFingerprint: string; confirmActivation: true }
+  | { action: 'cancel'; confirmCancellation: true }
+  | { action: 'restore'; confirmRestoration: true }
+  | { action: 'retry'; stage: LibraryAdoptionStage }
+  | { action: 'pause' | 'resume' };
+export type LibraryAdoptionCommand = LibraryAdoptionIntent & { expectedRevision: number; expectedFingerprint?: string };
+
+export function libraryAdoptionCommand(intent: LibraryAdoptionIntent, expectedRevision: number, fingerprint?: string): LibraryAdoptionCommand {
+  // A reviewed fingerprint belongs to the approval, never replace it with a refreshed value.
+  return { ...(fingerprint ? { expectedFingerprint: fingerprint } : {}), ...intent, expectedRevision };
+}
+
 export interface LibraryAdoptionRun {
   id: string;
   state: LibraryAdoptionState;
@@ -478,6 +497,10 @@ export interface OperatorWork {
 
 export type ImportStatus = 'submitted' | 'awaiting_files' | 'ready_for_review' |
   'publishing' | 'catalog_pending' | 'imported' | 'declined' | 'canceled';
+
+export type ImportDecision =
+  | { action: 'accept'; expectedRevision: number; note?: string }
+  | { action: 'decline' | 'cancel'; expectedRevision: number; expectedMembershipVersion: string; note: string };
 
 export interface ImportMetadata {
   name: string;

@@ -45,7 +45,10 @@ function setup(options: { noSelection?: boolean; run?: LibraryAdoptionRun; failC
   render(<MemoryRouter initialEntries={[options.noSelection ? '/manage-library' : '/manage-library?adoption=adoption-run']}>
     <LibraryAdoption request={transport} legacyCount={2} refresh={0} onStorageChanged={onStorageChanged} /><Location />
   </MemoryRouter>);
-  return { request, onStorageChanged };
+  const commands = () => request.mock.calls
+    .filter(([path, init]) => path === `/api/library/adoptions/${initial.id}/commands` && init?.method === 'POST')
+    .map(([, init]) => JSON.parse(String(init?.body)));
+  return { request, commands, onStorageChanged };
 }
 afterEach(cleanup);
 
@@ -62,7 +65,7 @@ it('offers initialization planning without starting it automatically and bookmar
 });
 
 it('requires batch acknowledgements and a separate activation confirmation, with partial outcomes clearly reported', async () => {
-  const { request, onStorageChanged } = setup();
+  const { request, commands, onStorageChanged } = setup();
   const approve = await screen.findByRole('button', { name: 'Approve batch copy and verification' });
   expect(screen.getAllByText(initial.legacyRoot).some((element) => !element.closest('details'))).toBe(true);
   expect(screen.getAllByText(initial.managedRoot).some((element) => !element.closest('details'))).toBe(true);
@@ -74,36 +77,43 @@ it('requires batch acknowledgements and a separate activation confirmation, with
   fireEvent.click(screen.getByRole('checkbox', { name: /projects that will be left behind/ }));
   fireEvent.click(approve);
   await screen.findByRole('button', { name: 'Review batch activation' });
-  expect(request).toHaveBeenCalledWith('/api/library/adoptions/adoption-run/commands', {
-    method: 'POST', body: JSON.stringify({ action: 'approve_copy', expectedRevision: 4, expectedFingerprint: initial.fingerprint,
-      confirmRetainedCopies: true, acknowledgeWarnings: true }),
-  });
+  expect(commands()).toEqual([{ action: 'approve_copy', expectedRevision: 4, expectedFingerprint: initial.fingerprint,
+    confirmRetainedCopies: true, acknowledgeWarnings: true }]);
   expect(request.mock.calls.filter(([, init]) => init?.method)).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Review batch activation' }));
   expect(request.mock.calls.filter(([, init]) => init?.method)).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Confirm batch activation' }));
   await screen.findByRole('heading', { name: 'Partial result; review remaining projects' });
-  expect(request).toHaveBeenCalledWith('/api/library/adoptions/adoption-run/commands', {
-    method: 'POST', body: JSON.stringify({ action: 'activate', expectedRevision: 5, expectedFingerprint: initial.fingerprint, confirmActivation: true }),
-  });
+  expect(commands()[1]).toEqual({ action: 'activate', expectedRevision: 5, expectedFingerprint: initial.fingerprint, confirmActivation: true });
   await waitFor(() => expect(onStorageChanged).toHaveBeenCalled());
   expect(screen.getByText('1 blocked / 0 failed')).toBeTruthy();
 });
 
 it('restores bookmarked paused progress without automatically resuming or activating', async () => {
-  const { request } = setup({ run: { ...initial, state: 'paused', resumeState: 'copying', lastError: 'Managed storage is unavailable.' } });
+  const { request, commands } = setup({ run: { ...initial, state: 'paused', resumeState: 'copying', lastError: 'Managed storage is unavailable.' } });
   await screen.findByRole('button', { name: 'Resume paused operation' });
   expect(screen.getByRole('alert').textContent).toContain('Managed storage');
   expect(request.mock.calls.every(([, init]) => !init?.method)).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Resume paused operation' }));
   await screen.findByRole('button', { name: 'Review batch activation' });
-  expect(request).toHaveBeenCalledWith('/api/library/adoptions/adoption-run/commands', {
-    method: 'POST', body: JSON.stringify({ action: 'resume', expectedRevision: 4, expectedFingerprint: initial.fingerprint }),
-  });
+  expect(commands()).toEqual([{ action: 'resume', expectedRevision: 4, expectedFingerprint: initial.fingerprint }]);
+});
+
+it('pauses during planning without submitting an empty plan fingerprint', async () => {
+  const { commands } = setup({ run: { ...initial, state: 'planning', fingerprint: '' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Pause adoption' }));
+  expect(commands()).toEqual([{ action: 'pause', expectedRevision: 4 }]);
+});
+
+it('retries only the selected failed stage without granting a fresh approval', async () => {
+  const { commands } = setup({ run: { ...initial, state: 'partial', counts: { ...initial.counts, ready: 0, failed: 1 } } });
+  fireEvent.change(await screen.findByRole('combobox', { name: 'Failed stage' }), { target: { value: 'activate' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Retry failed stage' }));
+  expect(commands()).toEqual([{ action: 'retry', stage: 'activate', expectedRevision: 4, expectedFingerprint: initial.fingerprint }]);
 });
 
 it('requires confirmation for batch cancellation and restoration', async () => {
-  const { request } = setup({ run: { ...initial, state: 'partial', counts: { ...initial.counts, ready: 0, activated: 1 } } });
+  const { request, commands } = setup({ run: { ...initial, state: 'partial', counts: { ...initial.counts, ready: 0, activated: 1 } } });
   fireEvent.click(await screen.findByRole('button', { name: 'Restore activated projects' }));
   expect(request.mock.calls.every(([, init]) => !init?.method)).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Confirm batch restoration' }));
@@ -112,10 +122,14 @@ it('requires confirmation for batch cancellation and restoration', async () => {
   expect(request.mock.calls.filter(([, init]) => init?.method)).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Confirm batch cancellation' }));
   await screen.findByRole('heading', { name: 'Remaining work canceled' });
+  expect(commands()).toEqual([
+    { action: 'restore', expectedRevision: 4, expectedFingerprint: initial.fingerprint, confirmRestoration: true },
+    { action: 'cancel', expectedRevision: 5, expectedFingerprint: initial.fingerprint, confirmCancellation: true },
+  ]);
 });
 
 it('refreshes durable revision and surfaces failed commands instead of showing success', async () => {
-  const { request } = setup({ failCommand: true });
+  const { commands } = setup({ failCommand: true });
   await screen.findByRole('button', { name: 'Approve batch copy and verification' });
   fireEvent.click(screen.getByRole('checkbox', { name: /verified backups/ }));
   fireEvent.click(screen.getByRole('checkbox', { name: /projects that will be left behind/ }));
@@ -123,9 +137,7 @@ it('refreshes durable revision and surfaces failed commands instead of showing s
   await screen.findByText('Storage request failed');
   await screen.findByText('Disk full; free managed storage first');
   fireEvent.click(screen.getByRole('button', { name: 'Resume paused operation' }));
-  await waitFor(() => expect(request).toHaveBeenCalledWith('/api/library/adoptions/adoption-run/commands', {
-    method: 'POST', body: JSON.stringify({ action: 'resume', expectedRevision: 5, expectedFingerprint: initial.fingerprint }),
-  }));
+  await waitFor(() => expect(commands()[1]).toEqual({ action: 'resume', expectedRevision: 5, expectedFingerprint: initial.fingerprint }));
 });
 
 it('filters outcomes and paginates with exact decimal-string cursors, keeping evidence accessible', async () => {

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
-import type { ImportMatch, ImportRequest } from '@print-pantry/contracts';
+import { afterEach, expect, expectTypeOf, it, vi } from 'vitest';
+import type { ImportDecision, ImportMatch, ImportRequest } from '@print-pantry/contracts';
 import { ImportQueue } from './ImportQueue.js';
 
 const source = {
@@ -247,6 +247,28 @@ it('withholds shared decisions until the operator can see everyone on the last p
   fireEvent.click(decline);
   const confirmation = screen.getByRole('group', { name: 'Confirm shared decision' });
   expect(confirmation.textContent).toContain('maker, follower');
+});
+
+it('requires both membership and a note for typed shared decisions', () => {
+  expectTypeOf<{ action: 'decline'; expectedRevision: number; note: string }>().not.toExtend<ImportDecision>();
+  expectTypeOf<{ action: 'cancel'; expectedRevision: number; expectedMembershipVersion: string }>().not.toExtend<ImportDecision>();
+});
+
+it('rechecks the current note when confirming a shared decision', async () => {
+  const { calls } = setup({ operator: true });
+  const note = await screen.findByLabelText(/Decision note/);
+  fireEvent.change(note, { target: { value: 'Initial reason' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Decline import' }));
+  fireEvent.change(note, { target: { value: '   ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm decline' }));
+  await screen.findByText('A note is required to decline or cancel an import.');
+  expect(calls.some(call => call.method === 'PATCH')).toBe(false);
+  fireEvent.change(note, { target: { value: '  Updated reason  ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm decline' }));
+  await screen.findByText('Declined');
+  expect(calls.find(call => call.method === 'PATCH')?.body).toEqual({
+    action: 'decline', expectedRevision: 1, expectedMembershipVersion: initial.membershipVersion, note: 'Updated reason',
+  });
 });
 
 it.each(['decline', 'cancel'] as const)('requires a note to %s a shared import', async (action) => {
