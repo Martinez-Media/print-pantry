@@ -87,3 +87,22 @@ it('reports scan failures without exposing stale paths or allowing another opera
   expect(screen.queryByRole('button', { name: 'Check folder now' })).toBeNull();
   expect(screen.queryByDisplayValue(folder.clientPath)).toBeNull();
 });
+
+it('clears paths and notifies the editor when polling detects a changed account', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ configured: true, folder, revision: 5 }))
+    .mockResolvedValueOnce(Response.json({ error: 'Signed-in operator changed.' }, { status: 403 }));
+  vi.stubGlobal('fetch', fetch);
+  const onAccessLost = vi.fn();
+  render(<ProjectWorkspace project={{ id: '123', files: [source] }} operatorId="op" revision={5}
+    onEditsChanged={vi.fn()} onAccessLost={onAccessLost} />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByDisplayValue(folder.clientPath)).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(15_000));
+  expect(new Headers(fetch.mock.calls[1][1]?.headers).get('X-Expected-Operator')).toBe('op');
+  expect(screen.queryByDisplayValue(folder.clientPath)).toBeNull();
+  expect(onAccessLost).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

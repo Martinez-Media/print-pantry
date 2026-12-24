@@ -92,9 +92,6 @@ async function scan(pool: Pool, client: PoolClient, options: WorkspaceOptions, r
   let revision = result.revision;
   // Include terminal edits: a lost commit response or discard must not replay the same bytes.
   const known = new Set(rows.map(edit => edit.content_hash));
-  const assets = await client.query<{ content_hash: string }>(
-    'SELECT content_hash FROM assets WHERE project_id=$1 AND content_hash IS NOT NULL', [projectId]);
-  for (const asset of assets.rows) known.add(asset.content_hash);
   const files: Observation[] = [];
   await withFolder(row.storage, async directory => {
     const names = await entries(directory);
@@ -125,7 +122,8 @@ async function scan(pool: Pool, client: PoolClient, options: WorkspaceOptions, r
       remaining -= size;
       try {
         await readStableFile(full, stamp, size, async (source, hash) => {
-          if (known.has(hash)) return;
+          if (known.has(hash) || (await client.query(
+            'SELECT 1 FROM assets WHERE project_id=$1 AND content_hash=$2 LIMIT 1', [projectId, hash])).rowCount) return;
           const edits = await ingestProjectEdit(pool, options, {
             actorId, projectId, name, expectedRevision: revision, uploadKey: randomUUID(),
             stream: source.createReadStream({ start: 0, end: size - 1, autoClose: false }),
@@ -218,6 +216,10 @@ export function registerWorkspaces(server: FastifyInstance, pool: Pool, auth: Re
 
   server.get<{ Params: { id: string } }>(base, { onRequest: auth.operatorOnly, schema: { params } }, (request, reply) =>
     operation(reply, request.params.id, async client => {
+      const expected = request.headers['x-expected-operator'];
+      if (expected !== undefined && expected !== auth.currentUser(request).id) {
+        throw new IntakeError('The signed-in operator changed. Reload the page.', 403);
+      }
       await project(client, request.params.id);
       return status(client, options, request.params.id, auth.currentUser(request).id);
     }, false));

@@ -26,5 +26,13 @@
 .project-workspace .workspace-path input,
 .project-workspace .workspace-source label { flex: 1 1 14rem; min-width: 0; }
 .project-workspace .workspace-path input { font: .8rem ui-monospace, monospace; }
-.project-workspace :is(input, select) { width: 100%; min-height: 36px; }
+.project-workspace :is(input, select) {
+  width: 100%;
+  min-height: 36px;
+  padding: .45rem .6rem;
+  border: 1px solid #b5bdb2;
+  border-radius: 6px;
+  color: var(--ink);
+  background: white;
+}
 .project-workspace .workspace-path span { flex-basis: 100%; }

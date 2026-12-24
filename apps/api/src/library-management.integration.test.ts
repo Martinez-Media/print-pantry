@@ -335,6 +335,9 @@ describe('read-only library management and saved migration dry runs', () => {
         expect(await readdir(workspaceRoot)).toEqual([]);
         const { directory, folder, command, copy } = await fixture.enable();
         expect(folder.clientPath).toBe(`/Volumes/Test Work/${basename(directory)}`);
+        const switched = await server.inject({ url: fixture.endpoint, headers: { ...headers(), 'x-expected-operator': users[1].id } });
+        expect(switched.statusCode).toBe(403);
+        expect(switched.body).not.toContain(folder.id);
         await expect(assertRestorable(pool, [owner.id])).rejects.toThrow('Disconnect');
         expect((await post('copy', { ...copy, versionId: randomUUID() })).statusCode).toBe(409);
         expect((await post('copy', copy, false)).statusCode).toBe(403);
@@ -344,6 +347,11 @@ describe('read-only library management and saved migration dry runs', () => {
         const working = join(directory, 'Test plate.3mf');
         expect(await readFile(working)).toEqual(original.bytes);
         expect((await post('copy', copy)).statusCode).toBe(409);
+        await writeFile(working, original.bytes);
+        await tick();
+        advance();
+        await tick();
+        expect((await list(owner.id)).revision).toBe(0);
         await writeFile(join(workspaceRoot, 'misplaced.stl'), stl);
         for (const name of ['.hidden.stl', 'part.tmp.stl', 'part.stl.partial', '~plate.3mf', 'backup.stl']) {
           await writeFile(join(directory, name), stl);

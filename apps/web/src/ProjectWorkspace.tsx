@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CatalogProjectDetail, ProjectWorkspaceStatus } from '@print-pantry/contracts';
-import { apiRequest, errorMessage, safeSameOriginUrl } from './api.js';
+import { ApiError, apiRequest, errorMessage, safeSameOriginUrl } from './api.js';
 import { useImportOperation } from './useImportOperation.js';
 import './project-workspace.css';
 
@@ -10,6 +10,7 @@ type Props = {
   revision: number;
   editorBusy?: boolean;
   onEditsChanged: () => void;
+  onAccessLost?: () => void;
 };
 
 function MacPath({ label, path }: { label: string; path: string }) {
@@ -33,7 +34,7 @@ export function ProjectWorkspace(props: Props) {
   return <WorkingFolder key={`${props.project.id}:${props.operatorId}`} {...props} />;
 }
 
-function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChanged }: Props) {
+function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChanged, onAccessLost }: Props) {
   const base = `/api/catalog/projects/${encodeURIComponent(project.id)}/workspace`;
   const [status, setStatus] = useState<ProjectWorkspaceStatus>();
   const { busy, run } = useImportOperation(undefined, operatorId);
@@ -45,6 +46,18 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
   const [retry, setRetry] = useState(0);
   const active = useRef<AbortController | null>(null);
   const observed = useRef(revision);
+  const [accessLost, setAccessLost] = useState(false);
+  useEffect(() => {
+    if (accessLost && !editorBusy) onAccessLost?.();
+  }, [accessLost, editorBusy, onAccessLost]);
+  function failed(reason: unknown, notify: (message: string) => void) {
+    if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
+      setStatus(undefined);
+      setMessage('');
+      setAccessLost(true);
+      setLoadError('Operator access changed. Reload the page.');
+    } else notify(errorMessage(reason));
+  }
   useEffect(() => {
     if (!status?.folder || editorBusy || status.revision <= Math.max(revision, observed.current)) return;
     observed.current = status.revision;
@@ -57,18 +70,20 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
       const controller = new AbortController();
       active.current = controller;
       try {
-        const next = await apiRequest<ProjectWorkspaceStatus>(base, { signal: controller.signal });
+        const next = await apiRequest<ProjectWorkspaceStatus>(base, {
+          signal: controller.signal, headers: { 'X-Expected-Operator': operatorId },
+        });
         if (controller.signal.aborted) return;
         setStatus(next);
         setLoadError('');
         if (next.configured && next.folder) timer = window.setTimeout(load, 15_000);
       } catch (reason) {
-        if (!controller.signal.aborted) setLoadError(errorMessage(reason));
+        if (!controller.signal.aborted) failed(reason, setLoadError);
       }
     }
-    if (!busy) void load();
+    if (!busy && !accessLost) void load();
     return () => { window.clearTimeout(timer); active.current?.abort(); };
-  }, [base, busy, retry]);
+  }, [base, busy, retry, operatorId, accessLost]);
 
   const files = project.files.filter(file => file.available && file.versionId && /\.(stl|3mf)$/i.test(file.name));
   const source = files.find(file => file.id === selected) ?? files[0];
@@ -91,7 +106,7 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
         refresh: next.folder?.files.some(file => file.pending) ? 'Waiting for saves to finish. Checks continue automatically.' : 'Folder checked.',
         disconnect: 'Checks stopped. Files and drafts were kept.',
       }[action]);
-    }, reason => setError(errorMessage(reason)));
+    }, reason => failed(reason, setError));
   }
 
   const blocked = busy || editorBusy;
@@ -99,7 +114,7 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
   return <section className="project-workspace" aria-label="Bambu Studio working folder">
     <h4>Bambu Studio working folder</h4>
     {loadError && <p role="alert" className="notice notice-error">{loadError}{' '}
-      <button type="button" className="button button-small button-outline" onClick={() => setRetry(n => n + 1)}>Retry</button></p>}
+      {!accessLost && <button type="button" className="button button-small button-outline" onClick={() => setRetry(n => n + 1)}>Retry</button>}</p>}
     {!loadError && status && <>
       {!folder ? <>
         <p>Enable a separate folder for this project. New or changed STL and 3MF files become private drafts under your account. Only publishing makes them available to others.</p>
