@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import type { LibraryAdoptionCommand, LibraryAdoptionItems, LibraryAdoptionItemStatus, LibraryAdoptionRun, LibraryAdoptionState } from '@print-pantry/contracts';
+import {
+  isLibraryAdoptionStage, libraryAdoptionCommand, type LibraryAdoptionIntent, type LibraryAdoptionItems,
+  type LibraryAdoptionItemStatus, type LibraryAdoptionRun, type LibraryAdoptionStage, type LibraryAdoptionState,
+} from '@print-pantry/contracts';
 import { LibraryFileSize, libraryByteLabel as bytes } from './LibraryFileSize.js';
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
@@ -35,8 +38,8 @@ export function LibraryAdoption({ request, legacyCount, refresh, onStorageChange
   const [listError, setListError] = useState('');
   const [retained, setRetained] = useState(false);
   const [reviewed, setReviewed] = useState(false);
-  const [confirmation, setConfirmation] = useState('');
-  const [retryStage, setRetryStage] = useState('copy');
+  const [confirmation, setConfirmation] = useState<'activate' | 'restore' | 'cancel' | ''>('');
+  const [retryStage, setRetryStage] = useState<LibraryAdoptionStage>('copy');
   const requestKey = useRef<string | null>(null);
   const previousStorage = useRef('');
   const cursor = cursors.at(-1) ?? '';
@@ -90,19 +93,12 @@ export function LibraryAdoption({ request, legacyCount, refresh, onStorageChange
     } catch (reason) { setError(errorMessage(reason)); }
     finally { setBusy(false); }
   }
-  async function command(action: LibraryAdoptionCommand) {
+  async function command(intent: LibraryAdoptionIntent) {
     if (!run) { setError('Select an adoption run before submitting a command.'); return; }
     setBusy(true); setError('');
     try {
       const next = await request<LibraryAdoptionRun>(`/api/library/adoptions/${encodeURIComponent(run.id)}/commands`, {
-        method: 'POST', body: JSON.stringify({
-          action, expectedRevision: run.revision, expectedFingerprint: run.fingerprint,
-          ...(action === 'approve_copy' ? { confirmRetainedCopies: retained, acknowledgeWarnings: reviewed } : {}),
-          ...(action === 'activate' ? { confirmActivation: true } : {}),
-          ...(action === 'restore' ? { confirmRestoration: true } : {}),
-          ...(action === 'cancel' ? { confirmCancellation: true } : {}),
-          ...(action === 'retry' ? { stage: retryStage } : {}),
-        }),
+        method: 'POST', body: JSON.stringify(libraryAdoptionCommand(intent, run.revision, run.fingerprint)),
       });
       setRun(next); setConfirmation(''); setReload((value) => value + 1);
     } catch (reason) { setError(errorMessage(reason)); setReload((value) => value + 1); }
@@ -153,13 +149,16 @@ export function LibraryAdoption({ request, legacyCount, refresh, onStorageChange
         <label className="source-candidate-choice"><input type="checkbox" checked={reviewed} disabled={busy}
           onChange={(event) => setReviewed(event.target.checked)} />I reviewed the plans, notes, storage estimates, and projects that will be left behind.</label>
         <div className="library-management-actions"><button type="button" className="button button-primary" disabled={busy || !retained || !reviewed || !run.counts.ready}
-          onClick={() => void command('approve_copy')}>Approve batch copy and verification</button></div>
+          onClick={() => {
+            if (retained && reviewed) void command({ action: 'approve_copy', expectedFingerprint: run.fingerprint,
+              confirmRetainedCopies: retained, acknowledgeWarnings: reviewed });
+          }}>Approve batch copy and verification</button></div>
       </>}
       <div className="library-management-actions">
         {run.state === 'awaiting_activation' && <button type="button" className="button button-primary" disabled={busy || !run.counts.copied}
           onClick={() => setConfirmation('activate')}>Review batch activation</button>}
-        {active && <button type="button" className="button button-outline" disabled={busy} onClick={() => void command('pause')}>Pause adoption</button>}
-        {run.state === 'paused' && <button type="button" className="button button-primary" disabled={busy} onClick={() => void command('resume')}>Resume paused operation</button>}
+        {active && <button type="button" className="button button-outline" disabled={busy} onClick={() => void command({ action: 'pause' })}>Pause adoption</button>}
+        {run.state === 'paused' && <button type="button" className="button button-primary" disabled={busy} onClick={() => void command({ action: 'resume' })}>Resume paused operation</button>}
         {run.state !== 'canceled' && run.state !== 'canceling' && <button type="button" className="button button-outline" disabled={busy}
           onClick={() => setConfirmation('cancel')}>Cancel unactivated work</button>}
         {terminal.includes(run.state) && run.counts.activated > 0 && <button type="button" className="button button-outline" disabled={busy}
@@ -170,14 +169,21 @@ export function LibraryAdoption({ request, legacyCount, refresh, onStorageChange
           confirmation === 'restore' ? `Restore ${run.counts.activated} activated projects to migration-only legacy storage? They will disappear from the live library and their print files become unavailable. Both copies must still verify. Managed copies and later display metadata are retained.` :
           'Cancel remaining unactivated work? Copies are retained and already activated projects stay managed.'}</p>
         <div className="library-management-actions"><button type="button" className="button button-primary" disabled={busy}
-          onClick={() => void command(confirmation === 'activate' ? 'activate' : confirmation === 'restore' ? 'restore' : 'cancel')}>
+          onClick={() => {
+            if (confirmation === 'activate') void command({ action: confirmation, expectedFingerprint: run.fingerprint, confirmActivation: true });
+            else if (confirmation === 'restore') void command({ action: confirmation, confirmRestoration: true });
+            else if (confirmation === 'cancel') void command({ action: confirmation, confirmCancellation: true });
+          }}>
           {confirmation === 'activate' ? 'Confirm batch activation' : confirmation === 'restore' ? 'Confirm batch restoration' : 'Confirm batch cancellation'}</button>
           <button type="button" className="button button-quiet" disabled={busy} onClick={() => setConfirmation('')}>Back</button></div>
       </div>}
       {!active && run.counts.failed > 0 && <div className="library-management-actions">
-        <label>Failed stage <select value={retryStage} onChange={(event) => setRetryStage(event.target.value)} disabled={busy}>
+        <label>Failed stage <select value={retryStage} onChange={(event) => {
+          if (isLibraryAdoptionStage(event.target.value)) setRetryStage(event.target.value);
+          else setError('Choose a valid stage to retry.');
+        }} disabled={busy}>
           <option value="copy">Copy</option><option value="activate">Activation</option><option value="restore">Restoration</option><option value="cancel">Cancellation</option>
-        </select></label><button type="button" className="button button-outline" disabled={busy} onClick={() => void command('retry')}>Retry failed stage</button>
+        </select></label><button type="button" className="button button-outline" disabled={busy} onClick={() => void command({ action: 'retry', stage: retryStage })}>Retry failed stage</button>
       </div>}
       <details className="library-technical-details"><summary>Adoption storage and technical details</summary><dl>
         <div><dt>Legacy root</dt><dd>{run.legacyRoot}</dd></div><div><dt>Managed root</dt><dd>{run.managedRoot}</dd></div>

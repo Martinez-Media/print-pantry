@@ -942,6 +942,8 @@ reviewed `expectedFingerprint`, `confirmRetainedCopies: true` and
 `confirmActivation: true`. Cancellation/restoration require
 `confirmCancellation: true` / `confirmRestoration: true`. `retry` specifies
 `stage: copy|activate|restore|cancel` and never updates approved evidence.
+During planning there is no reviewed fingerprint yet. Omit `expectedFingerprint`
+for commands such as `pause` rather than sending an empty string.
 Storage roots are configured on the server, not supplied by the utility.
 
 The runner starts with the API and is claimed through a separate PostgreSQL

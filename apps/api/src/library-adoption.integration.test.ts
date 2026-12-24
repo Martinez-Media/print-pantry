@@ -126,6 +126,19 @@ it('requires operator access on all routes and refuses copying/activation withou
   }
   const reviewed = await drain(run.id);
   expect(reviewed.state).toBe('review');
+  const copy = { action: 'approve_copy', expectedRevision: reviewed.revision, expectedFingerprint: reviewed.fingerprint,
+    confirmRetainedCopies: true, acknowledgeWarnings: true };
+  for (const [payload, status] of [
+    [{ ...copy, acknowledgeWarnings: undefined }, 409],
+    [{ ...copy, expectedFingerprint: undefined }, 409],
+    [{ ...copy, expectedFingerprint: '0'.repeat(64) }, 409],
+    [{ action: 'cancel', expectedRevision: reviewed.revision, confirmCancellation: false }, 409],
+    [{ action: 'retry', expectedRevision: reviewed.revision, stage: 'planning' }, 400],
+  ] as const) {
+    const response = await server.inject({ method: 'POST', url: `/library/adoptions/${run.id}/commands`, headers: headers(), payload });
+    expect(response.statusCode, response.body).toBe(status);
+  }
+  expect(await service.get(run.id)).toMatchObject({ state: 'review', revision: reviewed.revision });
   await expect(command(run.id, 'approve_copy', { confirmRetainedCopies: false })).rejects.toThrow('acknowledge');
   await expect(command(run.id, 'activate')).rejects.toThrow('approve batch activation');
   await expect(service.command(run.id, { action: 'pause', expectedRevision: 0 }, users[0].id)).rejects.toThrow('changed');

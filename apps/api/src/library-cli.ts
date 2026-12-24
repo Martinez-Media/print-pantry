@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import type { LibraryAdoptionItems, LibraryAdoptionRun, HouseholdUser } from '@print-pantry/contracts';
+import {
+  isLibraryAdoptionStage, libraryAdoptionCommand, type HouseholdUser, type LibraryAdoptionIntent,
+  type LibraryAdoptionItems, type LibraryAdoptionRun,
+} from '@print-pantry/contracts';
 
 const help = `Print Pantry library adoption utility
 
@@ -99,12 +102,31 @@ export async function runLibraryCli(args: string[], overrides: Partial<IO> = {})
     if (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname))) {
       throw new Error('Non-loopback API URLs require HTTPS.');
     }
-    if (['copy', 'activate'].includes(command) && !/^[a-f0-9]{64}$/.test(values.fingerprint ?? '')) throw new Error('Supply the reviewed --fingerprint for copy or activation.');
-    if (command === 'copy' && (!values['confirm-retained-copies'] || !values['acknowledge-warnings'])) throw new Error('Copy requires --confirm-retained-copies and --acknowledge-warnings.');
-    if (command === 'activate' && !values['confirm-activation']) throw new Error('Activation requires --confirm-activation.');
-    if (command === 'cancel' && !values['confirm-cancellation']) throw new Error('Cancellation requires --confirm-cancellation.');
-    if (command === 'restore' && !values['confirm-restoration']) throw new Error('Restoration requires --confirm-restoration.');
-    if (command === 'retry' && !['copy', 'activate', 'restore', 'cancel'].includes(values.stage ?? '')) throw new Error('Retry requires --stage copy|activate|restore|cancel.');
+    let intent: LibraryAdoptionIntent | undefined;
+    if (command === 'copy' || command === 'activate') {
+      const expectedFingerprint = values.fingerprint;
+      if (!expectedFingerprint || !/^[a-f0-9]{64}$/.test(expectedFingerprint)) throw new Error('Supply the reviewed --fingerprint for copy or activation.');
+      if (command === 'copy') {
+        const confirmRetainedCopies = values['confirm-retained-copies'];
+        const acknowledgeWarnings = values['acknowledge-warnings'];
+        if (!confirmRetainedCopies || !acknowledgeWarnings) throw new Error('Copy requires --confirm-retained-copies and --acknowledge-warnings.');
+        intent = { action: 'approve_copy', expectedFingerprint, confirmRetainedCopies, acknowledgeWarnings };
+      } else {
+        if (!values['confirm-activation']) throw new Error('Activation requires --confirm-activation.');
+        intent = { action: command, expectedFingerprint, confirmActivation: values['confirm-activation'] };
+      }
+    } else if (command === 'cancel') {
+      if (!values['confirm-cancellation']) throw new Error('Cancellation requires --confirm-cancellation.');
+      intent = { action: command, confirmCancellation: values['confirm-cancellation'] };
+    } else if (command === 'restore') {
+      if (!values['confirm-restoration']) throw new Error('Restoration requires --confirm-restoration.');
+      intent = { action: command, confirmRestoration: values['confirm-restoration'] };
+    } else if (command === 'retry') {
+      if (!isLibraryAdoptionStage(values.stage)) throw new Error('Retry requires --stage copy|activate|restore|cancel.');
+      intent = { action: command, stage: values.stage };
+    } else if (command === 'pause' || command === 'resume') {
+      intent = { action: command };
+    }
     const revision = values.revision === undefined ? undefined : Number(values.revision);
     if (revision !== undefined && (!/^\d+$/.test(values.revision!) || !Number.isSafeInteger(revision))) throw new Error('Revision must be a nonnegative safe integer.');
     const api = base.href.replace(/\/$/, '');
@@ -160,17 +182,9 @@ export async function runLibraryCli(args: string[], overrides: Partial<IO> = {})
       if (command === 'plan') requestedRunId = randomUUID();
       let run = command === 'plan' ? await request<LibraryAdoptionRun>('/library/adoptions', { method: 'POST', body: JSON.stringify({ requestKey: requestedRunId }) }) :
         await request<LibraryAdoptionRun>(`/library/adoptions/${id}`);
-      if (!['plan', 'status', 'wait'].includes(command)) {
-        const action = command === 'copy' ? 'approve_copy' : command;
-        run = await request<LibraryAdoptionRun>(`/library/adoptions/${run.id}/commands`, { method: 'POST', body: JSON.stringify({
-          action, expectedRevision: revision ?? run.revision,
-          ...(values.fingerprint ? { expectedFingerprint: values.fingerprint } : {}),
-          ...(command === 'copy' ? { confirmRetainedCopies: true, acknowledgeWarnings: true } : {}),
-          ...(command === 'activate' ? { confirmActivation: true } : {}),
-          ...(command === 'cancel' ? { confirmCancellation: true } : {}),
-          ...(command === 'restore' ? { confirmRestoration: true } : {}),
-          ...(command === 'retry' ? { stage: values.stage } : {}),
-        }) });
+      if (intent) {
+        const body = libraryAdoptionCommand(intent, revision ?? run.revision, values.fingerprint);
+        run = await request<LibraryAdoptionRun>(`/library/adoptions/${run.id}/commands`, { method: 'POST', body: JSON.stringify(body) });
       }
       if (command === 'wait' || values.wait) { run = await wait(run); if (incomplete(run)) exit = 2; }
       printRun(run);

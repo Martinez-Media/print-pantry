@@ -5,9 +5,9 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
 import { libraryMutationLock, transaction, withLockedClient, type createPool } from '@print-pantry/db';
 import {
-  isProjectId, projectIdPattern, type LibraryAdoptionCommand, type LibraryAdoptionItem,
+  isProjectId, libraryAdoptionStages, projectIdPattern, type LibraryAdoptionCommand, type LibraryAdoptionItem,
   type LibraryAdoptionItems, type LibraryAdoptionItemStatus, type LibraryAdoptionRun,
-  type LibraryAdoptionState, type LibraryPlanIssue,
+  type LibraryAdoptionStage, type LibraryAdoptionState, type LibraryPlanIssue,
 } from '@print-pantry/contracts';
 import type { createAuth } from './auth.js';
 import type { CatalogOptions } from './catalog.js';
@@ -31,10 +31,10 @@ type Item = {
   last_error: string | null; failed_action: string | null;
 };
 type Connection = Pick<PoolClient, 'query'>;
-type CommandBody = {
-  action: LibraryAdoptionCommand; expectedRevision: number; expectedFingerprint?: string;
+// The wire schema checks field formats, not consent or eligibility for the requested action.
+type AdoptionCommandInput = Pick<LibraryAdoptionCommand, 'action' | 'expectedRevision' | 'expectedFingerprint'> & {
   confirmRetainedCopies?: boolean; acknowledgeWarnings?: boolean; confirmActivation?: boolean;
-  confirmRestoration?: boolean; confirmCancellation?: boolean; stage?: 'copy' | 'activate' | 'restore' | 'cancel';
+  confirmRestoration?: boolean; confirmCancellation?: boolean; stage?: LibraryAdoptionStage;
 };
 const workingStates = ['planning', 'copying', 'activating', 'restoring', 'canceling'];
 const terminalStates = ['completed', 'partial', 'canceled', 'restored'];
@@ -131,7 +131,7 @@ export function createLibraryAdoptionService(pool: Pool, options: CatalogOptions
         return publicRun(client, await getRun(client, id));
       });
     },
-    command: (id: string, body: CommandBody, actorId: string) => transaction(pool, async (client) => {
+    command: (id: string, body: AdoptionCommandInput, actorId: string) => transaction(pool, async (client) => {
       const run = await getRun(client, id, true);
       if (run.revision !== body.expectedRevision) throw new IntakeError('Adoption progress changed; refresh before continuing', 409);
       const current = await publicRun(client, run);
@@ -307,14 +307,14 @@ export function registerLibraryAdoption(server: FastifyInstance, pool: Pool, aut
       status: { enum: ['pending', 'ready', 'blocked', 'copying', 'copied', 'activated', 'failed', 'restored', 'canceled'] },
     } } },
   }, (request, reply) => respond(reply, () => service.items(request.params.id, request.query.after, request.query.status)));
-  server.post<{ Params: { id: string }; Body: CommandBody }>('/library/adoptions/:id/commands', {
+  server.post<{ Params: { id: string }; Body: AdoptionCommandInput }>('/library/adoptions/:id/commands', {
     preHandler: auth.operatorOnly, schema: { params, body: { type: 'object', additionalProperties: false,
       required: ['action', 'expectedRevision'], properties: {
         action: { enum: ['approve_copy', 'activate', 'pause', 'resume', 'retry', 'cancel', 'restore'] },
         expectedRevision: { type: 'integer', minimum: 0 }, expectedFingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$' },
         confirmRetainedCopies: { type: 'boolean' }, acknowledgeWarnings: { type: 'boolean' },
         confirmActivation: { type: 'boolean' }, confirmRestoration: { type: 'boolean' }, confirmCancellation: { type: 'boolean' },
-        stage: { enum: ['copy', 'activate', 'restore', 'cancel'] },
+        stage: { enum: libraryAdoptionStages },
       } } },
   }, (request, reply) => respond(reply, () => service.command(request.params.id, request.body, auth.currentUser(request).id)));
 }

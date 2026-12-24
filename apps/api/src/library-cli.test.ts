@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { expect, it, vi } from 'vitest';
-import type { LibraryAdoptionRun, LibraryAdoptionState } from '@print-pantry/contracts';
+import { expect, expectTypeOf, it, vi } from 'vitest';
+import type { LibraryAdoptionCommand, LibraryAdoptionIntent, LibraryAdoptionRun, LibraryAdoptionState } from '@print-pantry/contracts';
 import { runLibraryCli } from './library-cli.js';
 
 const id = '12345678-1234-4234-8234-123456789abc';
@@ -21,6 +21,13 @@ function transport(result = run) {
     return new Response(JSON.stringify(result));
   });
 }
+it('excludes incomplete adoption approvals and retries from typed clients', () => {
+  expectTypeOf<{ action: 'approve_copy'; expectedRevision: number; expectedFingerprint: string; confirmRetainedCopies: true }>()
+    .not.toExtend<LibraryAdoptionCommand>();
+  expectTypeOf<{ action: 'activate'; expectedRevision: number; confirmActivation: true }>().not.toExtend<LibraryAdoptionCommand>();
+  expectTypeOf<{ action: 'cancel'; expectedRevision: number; confirmCancellation: false }>().not.toExtend<LibraryAdoptionCommand>();
+  expectTypeOf<{ action: 'retry'; expectedRevision: number }>().not.toExtend<LibraryAdoptionCommand>();
+});
 it('prints help without reading credentials or contacting a server', async () => {
   const fetcher = vi.fn<typeof fetch>(); const password = vi.fn(); const out = vi.fn();
   expect(await runLibraryCli(['--help'], { fetch: fetcher, password, out })).toBe(0);
@@ -46,6 +53,12 @@ it.each(['succeeded', 'partial', 'failed'])('explicitly indexes a legacy migrati
 });
 it.each([
   ['copy', id], ['activate', id], ['cancel', id], ['restore', id], ['retry', id],
+  ['copy', id, '--fingerprint', fingerprint, '--confirm-retained-copies'],
+  ['copy', id, '--fingerprint', fingerprint, '--acknowledge-warnings'],
+  ['copy', id, '--confirm-retained-copies', '--acknowledge-warnings'],
+  ['activate', id, '--fingerprint', fingerprint, '--confirm-retained-copies', '--acknowledge-warnings'],
+  ['activate', id, '--confirm-activation', '--fingerprint', 'invalid'],
+  ['retry', id, '--stage', 'planning'],
   ['status', 'not-a-uuid'], ['unknown'], ['plan', id],
   ['status', id, '--url', 'http://example.test'], ['status', id, '--url', 'https://user:password@example.test'],
   ['status', id, '--revision', '9007199254740993'],
@@ -75,11 +88,20 @@ it('submits copy only with its fingerprint/retention flags and never sends an ac
   expect(body).toEqual({ action: 'approve_copy', expectedRevision: 7, expectedFingerprint: fingerprint, confirmRetainedCopies: true, acknowledgeWarnings: true });
   expect(fetcher.mock.calls.filter(([path]) => String(path).endsWith('/commands'))).toHaveLength(1);
 });
+it('keeps the reviewed fingerprint and pinned revision instead of approving a refreshed run', async () => {
+  const fetcher = transport({ ...run, fingerprint: 'b'.repeat(64) });
+  expect(await runLibraryCli(['activate', id, ...credentials, '--fingerprint', fingerprint, '--revision', '0', '--confirm-activation'],
+    { fetch: fetcher, password: async () => 'Synthetic password', out: vi.fn() })).toBe(0);
+  const commands = fetcher.mock.calls.filter(([path]) => String(path).endsWith('/commands'));
+  expect(commands.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { action: 'activate', expectedRevision: 0, expectedFingerprint: fingerprint, confirmActivation: true },
+  ]);
+});
 it('runs the documented adoption examples against the intended endpoints and waits only for the requested stage', async () => {
   const guide = await readFile(new URL('../../../docs/import-queue.md', import.meta.url), 'utf8');
   const block = [...guide.matchAll(/^```text\r?\n([\s\S]*?)^```/gm)].find(match => match[1].includes('RUN_ID'));
   const examples = block?.[1].trim().split(/\r?\n/).map(line => line.trim().split(/\s+/)) ?? [];
-  const cases: Record<string, { body?: object; working?: LibraryAdoptionState; end: LibraryAdoptionState }> = {
+  const cases: Record<string, { body?: LibraryAdoptionIntent; working?: LibraryAdoptionState; end: LibraryAdoptionState }> = {
     status: { end: 'partial' },
     items: { end: 'partial' },
     copy: { body: { action: 'approve_copy', expectedFingerprint: fingerprint, confirmRetainedCopies: true, acknowledgeWarnings: true },

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import type { HouseholdUser, ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, SubmitImport } from '@print-pantry/contracts';
+import type { HouseholdUser, ImportDecision, ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, SubmitImport } from '@print-pantry/contracts';
 import { ImportIntake } from './ImportIntake.js';
 import { ApiError as ImportApiError, apiRequest as request, errorMessage as message } from './api.js';
 import { defaultIntent, preferenceName, PrintChoices, usePrintSettings } from './PrintChoices.js';
@@ -133,7 +133,7 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
   </section>;
 }
 
-type SharedDecision = { action: 'decline' | 'cancel'; expectedRevision: number; expectedMembershipVersion: string };
+type SharedDecision = Omit<Exclude<ImportDecision, { action: 'accept' }>, 'note'>;
 
 function ImportCard({ item, user, onChanged }: { item: ImportRequest; user: HouseholdUser; onChanged: () => void }) {
   const operator = user.role === 'operator';
@@ -178,8 +178,8 @@ function ImportCard({ item, user, onChanged }: { item: ImportRequest; user: Hous
     setPending({ action, expectedRevision: detail.revision, expectedMembershipVersion: detail.membershipVersion });
   }
 
-  async function decide(decision: SharedDecision | { action: 'accept'; expectedRevision: number }) {
-    if (decision.action !== 'accept' && !note.trim()) {
+  async function decide(decision: ImportDecision) {
+    if (decision.action !== 'accept' && !decision.note) {
       setError('A note is required to decline or cancel an import.');
       return;
     }
@@ -189,7 +189,7 @@ function ImportCard({ item, user, onChanged }: { item: ImportRequest; user: Hous
     try {
       const result = await request<{ request: ImportRequest }>(`/api/imports/${encodeURIComponent(detail.id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ ...decision, ...(note.trim() ? { note: note.trim() } : {}) }),
+        body: JSON.stringify(decision),
       });
       setDetail(result.request);
       setNote('');
@@ -245,10 +245,11 @@ function ImportCard({ item, user, onChanged }: { item: ImportRequest; user: Hous
       {pending && !confirm && <p role="alert">This import changed. Review the submissions before confirming again.</p>}
       {confirm ? <div className="request-actions" role="group" aria-label="Confirm shared decision">
         <p>This will {confirm.action} the import for everyone following it, including {Array.from(new Set(detail.submissions.map(s => s.requester.username))).join(', ')}.</p>
-        <button className="button button-primary" disabled={busy} onClick={() => void decide(confirm)}>Confirm {confirm.action}</button>
+        <button className="button button-primary" disabled={busy} onClick={() => void decide({ ...confirm, note: note.trim() })}>Confirm {confirm.action}</button>
         <button className="button button-quiet" disabled={busy} onClick={() => setPending(undefined)}>Go back</button>
       </div> : <div className="request-actions">
-        {detail.status === 'submitted' && <button className="button button-primary" disabled={busy} type="button" onClick={() => void decide({ action: 'accept', expectedRevision: detail.revision })}>Accept — Awaiting files</button>}
+        {detail.status === 'submitted' && <button className="button button-primary" disabled={busy} type="button"
+          onClick={() => void decide({ action: 'accept', expectedRevision: detail.revision, note: note.trim() || undefined })}>Accept — Awaiting files</button>}
         <button className="button button-outline" disabled={busy || !!detail.nextSubmissions} type="button" onClick={() => review('decline')}>Decline import</button>
         <button className="button button-quiet" disabled={busy || !!detail.nextSubmissions} type="button" onClick={() => review('cancel')}>Cancel import for everyone</button>
       </div>}

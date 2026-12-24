@@ -4,7 +4,7 @@ import type { PoolClient } from 'pg';
 import { transaction } from '@print-pantry/db';
 import { isProjectId, projectIdPattern } from '@print-pantry/contracts';
 import type {
-  ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, ImportSubmission, SubmitImport,
+  ImportDecision, ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, ImportSubmission, SubmitImport,
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import { importSource, InvalidSourceUrlError } from './import-sources.js';
@@ -12,6 +12,8 @@ import {
   type Connection, type Pool, errorReply, fileAccess, intentSchema, lockSubmission, normalizeIntent,
   readQueue, RequestError, swatchFor, text, uuid, idParams as params, choiceVersion,
 } from './print-core.js';
+
+type ImportDecisionInput = Pick<ImportDecision, 'action' | 'expectedRevision' | 'note'> & { expectedMembershipVersion?: string };
 
 type ImportRow = {
   id: string; source_key: string; source_url: string; canonical_url: string;
@@ -290,9 +292,7 @@ export function registerImports(
     }
   });
 
-  server.patch<{ Params: { id: string }; Body: {
-    action: 'accept' | 'decline' | 'cancel'; expectedRevision: number; expectedMembershipVersion?: string; note?: string;
-  } }>('/imports/:id', {
+  server.patch<{ Params: { id: string }; Body: ImportDecisionInput }>('/imports/:id', {
     preHandler: auth.operatorOnly,
     schema: { params, body: {
       type: 'object', additionalProperties: false, required: ['action', 'expectedRevision'],
