@@ -122,18 +122,29 @@ it('checks explicitly, then submits a source and optional details without upload
   expect(screen.getByText(/Model ID: 123/).textContent).toContain('Profile ID: 456');
   fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
   await screen.findByText('Import submitted for operator review.');
+  expect(screen.getByRole('link', { name: 'Track your print' })).toBeTruthy();
   const submit = calls.find((call) => call.path === '/api/imports')!;
   expect(submit.body).toMatchObject({ url: source.url, intent: 'print', print: { quantity: 1, preference: { kind: 'operator' } }, title: 'A new tray', notes: 'Small profile please' });
   expect(submit.body?.submissionKey).toMatch(/^[0-9a-f-]{36}$/i);
   expect(calls.every((call) => !call.path.includes('upload'))).toBe(true);
 });
 
+it('keeps operators on Imports until the print is available in Queue', async () => {
+  setup({ operator: true });
+  await checkSource();
+  fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
+  await screen.findByText(/The print will appear in Queue after publication/);
+  expect(screen.queryByRole('link', { name: 'Track your print' })).toBeNull();
+});
+
 it('submits a save-only link without converting prior material choices into a print', async () => {
   const { calls } = setup({ items: [] });
   fireEvent.click(screen.getByLabelText('Save to library only'));
+  expect(screen.getByText(/No print will be requested/)).toBeTruthy();
   await checkSource();
   fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
   await screen.findByText('Import submitted for operator review.');
+  expect(screen.queryByRole('link', { name: 'Track your print' })).toBeNull();
   const payload = calls.find(c => c.path === '/api/imports')?.body;
   expect(payload?.intent).toBe('save');
   expect(payload).not.toHaveProperty('print');

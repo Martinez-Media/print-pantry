@@ -27,8 +27,7 @@ export function SourceDiscovery({ projectId, request }: { projectId: string; req
       if (!open) void run(async () => apply((await request<{ preview: SourceDiscoveryPreview | null }>(base)).preview));
     }}>{open ? 'Hide source discovery' : 'Manage sources'}</button>
     {open && <>
-      <h3>Discover existing sources</h3>
-      <p className="small-note">Read this project’s catalog URL and recognized shortcuts/metadata without fetching websites or changing files. Review and explicitly approve source associations for duplicate detection. Display metadata, project IDs, and print requests stay unchanged.</p>
+      <p className="small-note">Find links in the catalog URL, shortcuts and metadata without opening websites or changing files. Approve links for duplicate detection only. Project details and print requests stay unchanged.</p>
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {busy && <p role="status">Working on source discovery…</p>}
       <button className="button button-outline" disabled={busy} type="button" onClick={() => void run(async () =>

@@ -159,7 +159,7 @@ function RequestCard({
       )}
       {isOperator && (canReview || status === 'queued' || status === 'printing' || status === 'failed') && (
         <label className="operator-note">Operator note
-          <input disabled={busy} maxLength={2000} onChange={(event) => setNote(event.target.value)} placeholder="Optional note for this request" value={note} />
+          <input disabled={busy} maxLength={2000} onChange={(event) => setNote(event.target.value)} value={note} />
         </label>
       )}
       {isOperator && status === 'queued' && !legacySelection && <div className="printer-assignment">
@@ -430,7 +430,7 @@ export function RequestsPage({ user }: { user: SessionUser }) {
   return (
     <main className="content-wrap requests-page">
       <section className="requests-heading">
-        <div><h1>{isOperator ? 'Print queue' : 'Your requests'}</h1><p>{isOperator ? 'Review requests, set the queue order, and record each print’s progress.' : 'Follow your links and prints from submission through completion.'}</p></div>
+        <h1>{isOperator ? 'Print queue' : 'Your requests'}</h1>
         <button className="button button-outline" disabled={loading || queueBusy || queueDirty} onClick={changed} type="button">Refresh</button>
       </section>
       {(error || message) && <p className={`notice ${error ? 'notice-error' : 'notice-success'}`} role={error ? 'alert' : 'status'}>{error || message}</p>}

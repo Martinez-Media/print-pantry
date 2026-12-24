@@ -265,7 +265,7 @@ function ImportWorkspace({ id, request, onStart }: {
   });
   return <section className="legacy-import" aria-labelledby="legacy-import-title">
     <Link className="back-link" to="/manage-library"><ArrowLeft size={16} /> Manage library</Link>
-    <header className="legacy-heading"><div><h1 id="legacy-import-title">Import library</h1><p className="quiet">{session ? labels[session.state] : 'Legacy folders'}</p></div>
+    <header className="legacy-heading"><div><h1 id="legacy-import-title">Import library</h1>{session && <p className="quiet">{labels[session.state]}</p>}</div>
       {session && <button type="button" className="legacy-icon-button" title="Refresh import" aria-label="Refresh import" disabled={busy || aiBusy || dirtyKeys.size > 0}
         onClick={() => void command()}><RefreshCw size={18} /></button>}
     </header>
@@ -276,7 +276,7 @@ function ImportWorkspace({ id, request, onStart }: {
       <div className="legacy-start"><FolderOpen size={36} /><h2>Choose from your legacy folders</h2>
         <label className="legacy-scope">Start in a folder (optional)<input value={scope} onChange={(event) => setScope(event.target.value)}
           disabled={busy} maxLength={4096} placeholder="e.g. Home/Workshop" aria-describedby="legacy-scope-help" /></label>
-        <p id="legacy-scope-help" className="small-note quiet">Use a path relative to the legacy library to browse just that folder.</p>
+        <p id="legacy-scope-help" className="small-note quiet">Enter a path relative to the legacy library, or leave blank to browse all folders.</p>
         <button className="button button-primary" type="button" disabled={busy || recent?.configured === false} onClick={() => void start()}><FolderOpen size={18} /> {busy ? 'Reading folders…' : 'Browse folders'}</button>
         <p className="small-note quiet">Original files stay unchanged.</p>
         {recent?.configured === false && <p role="status">Legacy library storage is not configured.</p>}
