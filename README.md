@@ -329,6 +329,10 @@ Pre-upgrade selections containing non-printable files retain their history but
 cannot start. The owner can cancel or the operator can decline them, even
 if already queued, then a new request can specify eligible files.
 
+For optional read-only X1 Carbon and AMS reports in the operator queue,
+see [Local printer monitoring](docs/printer-monitoring.md). Monitoring is
+off by default and never updates the manual settings below.
+
 `GET /print-settings` provides the shared queue revision, material/color
 swatches and (for operators) named printers. Operators `POST /swatches`
 (`material`, `color`, `hex` as `#RRGGBB`, `available`) or `POST /printers`

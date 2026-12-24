@@ -52,7 +52,7 @@ const indexer = root ? createLibraryIndexer({
 };
 const previews = createPreviewWorker(pool);
 const server = buildServer(pool, {
-  pool, root,
+  pool, root, bambuConfigFile: process.env.BAMBU_CONFIG_FILE,
   indexer, read3mfGeometry: read3mfGeometryFromHandle,
   read3mfThumbnail: read3mfThumbnailFromHandle, secureCookie: cookieSecure === 'true',
   managedRoot, managedClientMountPrefix: process.env.MANAGED_CLIENT_MOUNT_PREFIX,
