@@ -26,8 +26,8 @@ export function PrintChoices({ value, onChange, settings }: {
   return <div className="print-choices">
     <label>Quantity<input type="number" min={1} max={100} step={1} required value={value.quantity || ''}
       onChange={e => onChange({ ...value, quantity: Number(e.target.value) })} /></label>
-    <label>Variant or profile notes<input maxLength={500} value={value.variantNote ?? ''}
-      onChange={e => onChange({ ...value, variantNote: e.target.value })} placeholder="Optional: size, fit or model profile" /></label>
+    <label>Variant or profile (optional)<input maxLength={500} value={value.variantNote ?? ''}
+      onChange={e => onChange({ ...value, variantNote: e.target.value })} /></label>
     <fieldset><legend>Material and color</legend>
       {settings.error && <p role="alert">Could not load the palette: {settings.error} <button className="text-button" type="button" onClick={settings.reload}>Retry palette</button></p>}
       {swatches && preference.kind === 'swatch' && !chosen &&

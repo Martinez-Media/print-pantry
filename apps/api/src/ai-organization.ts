@@ -1,9 +1,9 @@
-import { basename, extname } from 'node:path';
+import { basename, dirname, extname } from 'node:path';
 import { decodeWordSeparators, isExplicitBackup, type LegacyImportProject, type LegacyImportSession } from '@print-pantry/contracts';
 import type { AiImage } from './ai-providers.js';
 import { AiError } from './ai-secrets.js';
 import { validatedImageType } from './image-validation.js';
-import { validatePlanPaths } from './import-storage.js';
+import { standardFolder, validatePlanPaths } from './import-storage.js';
 
 export type ProposalProjects = NonNullable<LegacyImportSession['aiProposal']>['projects'];
 export type RenderAttachment = { fileId: string; data: string };
@@ -13,7 +13,7 @@ Compare the original folder (sourcePath) and originalPath with the current revie
 Repeated + separators in an encoded phrase such as Desk+Cable+Clip mean spaces. In Rotor+Wheel+-+4+Rings the +-+ is a spaced dash, not a sign. Keep literal symbols in PLA+, B+, A + B, #3, C++, +2.5mm, and ambiguous names. Preserve numbers, punctuation and the original words in project names; propose formatting only. A separate English title is for translation, not renaming.
 Ignore clearly identified backup files, such as names marked backup/back-up, files in backup/backups folders, .bak/.backup extensions or trailing ~. Return each backup's file ID and current destination path exactly unchanged; do not rename, move, inspect or use it to infer project naming/categories/grouping. This overrides filename sanitization and filing advice. A ZIP extension, timestamp, version or variant alone does not identify a backup. Deterministic standardization places ZIPs and backups together in zip/backup/; retain those placements.
 For standardize layout, use only models/ (meshes and editable CAD), images/ (independent images), docs/ (documentation and unclassified support files), exports/ (printer/machine output), zip/backup/ (ZIP archives and explicitly identified backups). Root files are limited to recognized README, LICENSE/COPYING, AUTHORS/CREDITS/attribution text sidecars and source shortcuts (source.url or *.webloc). Put PDF/HTML instructions in docs/, even if named README. project.json is reserved; retain an imported copy as docs/source-project.json.
-Correct organization only when originalPath/sourcePath and the inventory clearly show a deterministic mistake. Preserve meaningful variant/dependency subfolders and distinct parts; add grouping only when clearly needed. Do not invent archive folders beyond zip/backup/, links or format-only folders. Do not inspect or unpack archive/3MF contents. Leave uncertain files at their current destinations.
+Correct organization only when originalPath/sourcePath and the inventory clearly show a deterministic mistake. For filename cleanup, keep the current folder even if it is custom. Preserve meaningful variant/dependency subfolders and distinct parts; add grouping only when clearly needed. Do not invent archive folders beyond zip/backup/, links or format-only folders. Do not inspect or unpack archive/3MF contents. Leave uncertain files at their current destinations.
 For linked projects or preserve layout, retain every destination path exactly; this overrides all renaming/filing advice. Never separate referenced resources.
 Keep project titles/categories unless obvious cleanup or a clear misclassification is supported by the inventory. Do not invent taxonomy or repeat the project title in its category.
 For a clearly non-English project, suggest a separate englishTitle in English. Otherwise return null. Do not translate name, source paths or filenames. Keep brands, designer attribution, model numbers, dimensions, signs, units and versions verbatim. Keep an existing reviewed English title. Copy markers such as N°, #, ±, +, ° and % literally in order, without converting units or localizing number markers. If uncertain return null.
@@ -64,7 +64,7 @@ function safeFilenameCleanup(current: string, proposed: string) {
   }
 }
 
-export function validateOrganization(text: string, projects: LegacyImportProject[], preserve: boolean, requireEnglishField = false): ProposalProjects {
+export function validateOrganization(text: string, projects: LegacyImportProject[], preserve: boolean, fromProvider = false): ProposalProjects {
   if (text.length > 1_000_000) throw new AiError('The AI proposal exceeds the response limit.', 502);
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { throw new AiError('The AI returned invalid JSON. Your plan is unchanged.', 502); }
@@ -73,7 +73,7 @@ export function validateOrganization(text: string, projects: LegacyImportProject
   const seen = new Set<string>();
   return proposed.map((value) => {
     const hasTitle = value !== null && typeof value === 'object' && 'englishTitle' in value;
-    const entry = object(value, ['key', 'name', 'category', 'paths', ...(requireEnglishField || hasTitle ? ['englishTitle'] : [])]);
+    const entry = object(value, ['key', 'name', 'category', 'paths', ...(fromProvider || hasTitle ? ['englishTitle'] : [])]);
     const project = projects.find((item) => item.key === entry.key);
     if (!project || seen.has(project.key)) throw new AiError('The proposal changed project identities.', 502);
     seen.add(project.key);
@@ -98,6 +98,13 @@ export function validateOrganization(text: string, projects: LegacyImportProject
       if (hasTitle && proposed.path !== file.path && !safeFilenameCleanup(file.path, proposed.path)) throw new AiError('The proposal rewrote a filename rather than cleaning its formatting.', 502);
       if ((project.linked || preserve) && proposed.path !== file.path) throw new AiError('The proposal changed a protected file layout.', 502);
       if (proposed.path !== file.path && isExplicitBackup(file.originalPath)) throw new AiError('The proposal changed a protected backup destination.', 502);
+      if (fromProvider && dirname(proposed.path) !== dirname(file.path)) {
+        const folder = standardFolder(file.originalPath);
+        if (folder ? !proposed.path.startsWith(`${folder}/`) : proposed.path.includes('/')) {
+          const expected = folder ? `${folder}/` : 'the project root';
+          throw new AiError(`The AI proposed the wrong folder for "${file.path}". Expected ${expected}. Your plan is unchanged.`, 502);
+        }
+      }
       return { id: file.id, path: proposed.path };
     });
     try { validatePlanPaths(paths.map((file) => ({ ...file, include: true }))); }

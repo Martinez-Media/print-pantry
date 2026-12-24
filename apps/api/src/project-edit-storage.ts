@@ -29,9 +29,12 @@ export async function removeUnregisteredDraft(file: string, owned: Stats) {
 export async function checkEditDirectory(root: string, path: string) {
   const directory = join(root, dirname(path));
   if (await realpath(directory) !== directory) throw new IntakeError('Unsafe published edit directory.', 409);
+  let present = false;
   for await (const entry of await opendir(directory)) {
     if (!entry.isFile() || entry.name !== basename(path)) throw new IntakeError('Unexpected entry in published edit directory.', 409);
+    present = true;
   }
+  return present;
 }
 
 export async function editStorage(options: EditOptions, projectPath: string, expected?: unknown) {

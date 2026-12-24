@@ -2,15 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { isProjectId, projectIdPattern, type ProjectEdits } from '@print-pantry/contracts';
 import { inTransaction, libraryMutationLock, transaction, withLockedClient } from '@print-pantry/db';
 import { classifyLibraryExtension, Invalid3mfError } from '@print-pantry/indexer';
 import type { createAuth } from './auth.js';
 import { openManagedFile } from './files.js';
-import { importLimits, IntakeError, pathKey, portablePath, safeDirectory, storeStream } from './import-storage.js';
-import { putVerifiedFile, syncDirectoryChain } from './library-publication.js';
+import { hashStoredFile, importLimits, IntakeError, pathKey, portablePath, safeDirectory, storeStream } from './import-storage.js';
+import { putVerifiedFile } from './library-publication.js';
+import { syncDirectoryChain } from './publication-storage.js';
 import { createPreviewLimiter } from './preview-limit.js';
 import { libraryError } from './catalog.js';
 import { idSchema, revisionSchema, uuid } from './print-core.js';
@@ -148,8 +149,16 @@ async function publish(client: PoolClient, options: EditOptions, projectPath: st
   const handle = await openManagedFile(intake.path, { ...edit, relative_path: draftPath(projectId, id) });
   try {
     await safeDirectory(managed.path, dirname(destination));
-    await checkEditDirectory(managed.path, destination);
-    await putVerifiedFile(managed.path, destination, handle.createReadStream({ start: 0, autoClose: false }), Number(size), hash);
+    if (await checkEditDirectory(managed.path, destination)) {
+      // A crash after linking can leave a complete file without a catalog row.
+      const existing = await hashStoredFile(managed.path, destination, { sync: true });
+      if (existing.size !== Number(size) || existing.hash !== hash) {
+        throw new IntakeError('Published edit bytes differ from the draft. Nothing will be overwritten.', 409);
+      }
+      await syncDirectoryChain(managed.path, dirname(destination));
+    } else {
+      await putVerifiedFile(managed.path, destination, handle.createReadStream({ start: 0, autoClose: false }), Number(size), hash);
+    }
   } finally { await handle.close(); }
   await editStorage(options, projectPath, edit.storage);
   const stats = await lstat(join(managed.path, destination));
@@ -182,6 +191,12 @@ export function registerProjectEdits(server: FastifyInstance, pool: Pool, auth: 
     }
   }
   const guard = { onRequest: auth.operatorOnly };
+  const mutation = [auth.operatorOnly, async (request: FastifyRequest, reply: FastifyReply) => {
+    const owner = request.headers['x-expected-operator'];
+    if (owner !== undefined && owner !== auth.currentUser(request).id) {
+      return reply.code(403).send({ error: 'The signed-in operator changed. Reload and retry.' });
+    }
+  }];
   server.get<{ Params: { id: string } }>(base, { ...guard, schema: { params } }, (request, reply) =>
     operation(reply, () => transaction(pool, async client => {
       await project(client, request.params.id);
@@ -189,7 +204,7 @@ export function registerProjectEdits(server: FastifyInstance, pool: Pool, auth: 
     }, true)));
 
   server.post<{ Params: { id: string }; Querystring: Pick<Upload, 'name' | 'uploadKey' | 'expectedRevision'>; Body: Readable }>(
-    base, { onRequest: [auth.operatorOnly, async (request, reply) => {
+    base, { onRequest: [...mutation, async (request, reply) => {
       if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/octet-stream') {
         return reply.code(415).send({ error: 'Upload using application/octet-stream.' });
       }
@@ -201,8 +216,6 @@ export function registerProjectEdits(server: FastifyInstance, pool: Pool, auth: 
       properties: { name: { type: 'string', minLength: 1, maxLength: 170 }, uploadKey: idSchema, expectedRevision: revisionSchema },
     } } }, (request, reply) => operation(reply, async () => {
       const actorId = auth.currentUser(request).id;
-      const owner = request.headers['x-expected-operator'];
-      if (owner !== undefined && owner !== actorId) throw new IntakeError('The signed-in operator changed. Reload and retry.', 403);
       if (!(request.body instanceof Readable)) throw new IntakeError('Upload using application/octet-stream.', 415);
       return ingestProjectEdit(pool, options, { ...request.query, actorId, projectId: request.params.id, stream: request.body });
     }));
@@ -223,25 +236,25 @@ export function registerProjectEdits(server: FastifyInstance, pool: Pool, auth: 
 
   for (const action of ['publish', 'discard']) {
     server.post<{ Params: Params; Body: { expectedRevision: number } }>(`${base}/:editId/${action}`, {
-      ...guard, schema: { params: editParams, body: { type: 'object', additionalProperties: false,
+      onRequest: mutation, schema: { params: editParams, body: { type: 'object', additionalProperties: false,
         required: ['expectedRevision'], properties: { expectedRevision: revisionSchema } } },
     }, (request, reply) => operation(reply, async () => {
       const { id, editId } = request.params;
       const actor = auth.currentUser(request).id;
-      const result = await withLockedClient(pool, libraryMutationLock, client => inTransaction(client, async () => {
+      const decision = await withLockedClient(pool, libraryMutationLock, client => inTransaction(client, async () => {
         const path = await project(client, id, actor, true);
         const { rows, result } = await history(client, id);
         const edit = rows.find(row => row.id === editId.toLowerCase());
         if (!edit) throw new IntakeError('Edit not found.', 404);
-        if (action === 'publish' ? edit.published_at : edit.discarded_at) return result;
+        if (action === 'publish' ? edit.published_at : edit.discarded_at) return { result, published: false };
         if (edit.discarded_at || edit.published_at) throw new IntakeError('Only private drafts can be changed.', 409);
         checkRevision(result, request.body.expectedRevision);
         if (action === 'publish') await publish(client, options, path, edit, actor);
         else await client.query('UPDATE project_edits SET discarded_at=now(),discarded_by=$2 WHERE id=$1', [edit.id, actor]);
-        return (await history(client, id)).result;
+        return { result: (await history(client, id)).result, published: action === 'publish' };
       }), () => { throw new IntakeError('Library changes are in progress. Refresh and retry.', 409); });
-      if (action === 'publish') options.previews?.enqueue(id);
-      return result;
+      if (decision.published) options.previews?.enqueue(id);
+      return decision.result;
     }));
   }
 }

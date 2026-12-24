@@ -34,7 +34,12 @@ function SourceMetadata({ source }: { source: ImportSource }) {
   </p>;
 }
 
-function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequest; joined: boolean }) => void }) {
+function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequest; joined: boolean }, intent: 'print' | 'save') => void }) {
+  const location = useLocation();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (location.hash === '#add') heading.current?.focus();
+  }, [location.hash]);
   const [url, setUrl] = useState('');
   const [intent, setIntent] = useState<'print' | 'save'>('print');
   const [print, setPrint] = useState(defaultIntent);
@@ -83,7 +88,7 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
       setMatch(null);
       setAllowExisting(false);
       clear();
-      onSubmitted(result);
+      onSubmitted(result, intent);
     } catch (reason) {
       if (reason instanceof ImportApiError && reason.status === 409) settings.reload();
       setError(message(reason));
@@ -92,18 +97,20 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
     }
   }
 
-  return <section className="import-add info-card" aria-labelledby="add-print-heading">
-    <h2 id="add-print-heading">Add New Print</h2>
-    <p className="quiet small-note">Share a model link. An operator prepares the files and confirms your print; you won’t need to request it again.</p>
+  return <section id="add" className="import-add info-card" aria-labelledby="add-print-heading">
+    <h2 id="add-print-heading" ref={heading} tabIndex={-1}>Add a model link</h2>
+    <p className="quiet small-note">{intent === 'print'
+      ? 'An operator will confirm the files. You won’t need to request the print again.'
+      : 'An operator will review the link for the library. No print will be requested.'}</p>
     <form ref={form} className="import-form" onSubmit={(event) => { event.preventDefault(); void check(); }}>
-      <label>Source URL<input required type="url" value={url} disabled={busy} onChange={(event) => { setUrl(event.target.value); setMatch(null); setAllowExisting(false); }} placeholder="https://…" /></label>
+      <label>Source URL<input required type="url" value={url} disabled={busy} onChange={(event) => { setUrl(event.target.value); setMatch(null); setAllowExisting(false); }} /></label>
       <label>Title (optional)<input value={title} disabled={busy} maxLength={256} onChange={(event) => setTitle(event.target.value)} /></label>
       <fieldset disabled={busy}><legend>What would you like?</legend><div className="choice-list">
         <label><input type="radio" name="link-intent" checked={intent === 'print'} onChange={() => setIntent('print')} />Request a print</label>
         <label><input type="radio" name="link-intent" checked={intent === 'save'} onChange={() => setIntent('save')} />Save to library only</label>
       </div>{intent === 'print' && <PrintChoices settings={settings} value={print} onChange={setPrint} />}</fieldset>
       <label>Notes (optional)<textarea value={notes} disabled={busy} maxLength={2000} rows={3} onChange={(event) => setNotes(event.target.value)} /></label>
-      <button className="button button-outline" disabled={busy} type="submit">{busy ? 'Please wait…' : 'Check source'}</button>
+      <button className={`button ${match ? 'button-outline' : 'button-primary'}`} disabled={busy} type="submit">{busy ? 'Please wait…' : 'Check source'}</button>
     </form>
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     <div ref={preview} tabIndex={-1}>
@@ -251,19 +258,13 @@ function ImportCard({ item, user, onChanged }: { item: ImportRequest; user: Hous
 }
 
 export function ImportQueue({ user }: { user: HouseholdUser }) {
-  const location = useLocation();
   const [page, setPage] = useState(1);
   const [data, setData] = useState<ImportPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [success, setSuccess] = useState<{ message: string; trackPrint: boolean }>();
   const [refresh, setRefresh] = useState(0);
-  const heading = useRef<HTMLHeadingElement>(null);
   const operator = user.role === 'operator';
-
-  useEffect(() => {
-    if (location.hash === '#add') heading.current?.focus();
-  }, [location.hash]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -278,17 +279,23 @@ export function ImportQueue({ user }: { user: HouseholdUser }) {
 
   return <main className="content-wrap requests-page import-page">
     <div className="requests-heading">
-      <div><p className="eyebrow">{operator ? 'Household sources' : 'Your shared discoveries'}</p><h1>Imports</h1><p>{operator ? 'Review model links, upload files, and publish reviewed projects to the managed library.' : 'Submit model links and follow your imports here.'}</p></div>
+      <h1>Imports</h1>
       <button className="button button-outline" disabled={loading} type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh imports</button>
     </div>
-    <div id="add"><h2 className="sr-only" ref={heading} tabIndex={-1}>Add a new print source</h2>
-      <AddPrint onSubmitted={(result) => {
-        setSuccess(result.request.status === 'imported' ? 'Matched to the library. Your print is awaiting file selection.' : result.joined ? 'You are following the existing import. Your source link and notes were saved.' : 'Import submitted for operator review.');
-        setPage(1);
-        setRefresh((value) => value + 1);
-      }} />
-    </div>
-    {success && <div className="notice notice-success" role="status"><p>{success}</p><Link to={operator ? '/queue' : '/requests'}>Track your print</Link></div>}
+    <AddPrint onSubmitted={(result, intent) => {
+      const print = intent === 'print';
+      const message = print && result.request.status === 'imported' ? 'Matched to the library. Your print is awaiting file selection.'
+        : result.joined ? 'You are following the existing import. Your source link and notes were saved.' : 'Import submitted for operator review.';
+      const awaitingImport = operator && print && result.request.status !== 'imported';
+      setSuccess({
+        message: awaitingImport ? `${message} The print will appear in Queue after publication.` : message,
+        trackPrint: print && !awaitingImport,
+      });
+      setPage(1);
+      setRefresh((value) => value + 1);
+    }} />
+    {success && <div className="notice notice-success" role="status"><p>{success.message}</p>
+      {success.trackPrint && <Link to={operator ? '/queue' : '/requests'}>Track your print</Link>}</div>}
     <section className="request-list-section" aria-labelledby="imports-list-heading" aria-busy={loading}>
       <div className="section-heading"><h2 id="imports-list-heading">{operator ? 'Household imports' : 'Your imports'}</h2>{data && <span className="quiet">{data.total} total</span>}</div>
       {error && <p className="notice notice-error" role="alert">{error}</p>}

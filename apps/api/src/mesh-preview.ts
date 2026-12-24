@@ -8,6 +8,7 @@ const maxTriangles = 250_000;
 const batchSize = 4096;
 const headerBytes = 84;
 const recordBytes = 50;
+export const maxStlPreviewBytes = Math.min(maxMeshBytes, Math.max(maxAsciiBytes, headerBytes + recordBytes * maxTriangles));
 export type Point = [number, number, number];
 export type Triangle = [Point, Point, Point];
 

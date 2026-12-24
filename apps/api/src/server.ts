@@ -5,6 +5,7 @@ import type { Pool } from 'pg';
 import { createAuth } from './auth.js';
 import { registerCatalog, type CatalogOptions } from './catalog.js';
 import { registerRequests } from './requests.js';
+import { registerPrinterStatus } from './printer-status.js';
 import { registerImports } from './imports.js';
 import { registerImportIntake } from './import-intake.js';
 import { registerSourceDiscovery } from './source-discovery.js';
@@ -22,7 +23,7 @@ import type { WorkspaceOptions } from './workspace-storage.js';
 
 export function buildServer(
   pool: Pick<Pool, 'query'>,
-  catalog?: CatalogOptions & WorkspaceOptions & { secureCookie: boolean; ai?: Partial<AiSettingsOptions> },
+  catalog?: CatalogOptions & WorkspaceOptions & { secureCookie: boolean; ai?: Partial<AiSettingsOptions>; bambuConfigFile?: string },
   publicOrigin?: string,
 ) {
   const server = Fastify({ logger: true });
@@ -75,6 +76,7 @@ export function buildServer(
     registerLibraryReview(server, catalog.pool, auth, catalog.managedRoot, ai);
     registerCatalog(server, catalog, auth, catalog.importStorage?.intakeRoot);
     registerRequests(server, catalog.pool, auth, catalog.managedRoot);
+    registerPrinterStatus(server, catalog.pool, auth, catalog.bambuConfigFile);
     registerImports(server, catalog.pool, auth);
     server.addContentTypeParser('application/octet-stream', (_request, stream, done) => done(null, stream));
     registerImportIntake(server, catalog.pool, auth, catalog.root, catalog.importStorage, catalog.previews);
