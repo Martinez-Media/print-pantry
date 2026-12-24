@@ -416,6 +416,21 @@ operations. Do not expose dev SSH ports, reuse development SSH keys, or claim
 that live NAS, external-database, or reverse-proxy behavior was verified by
 this repository.
 
+### Managed review upgrade (0019)
+
+This is a schema upgrade, not an image-only deployment. The migration adds
+`library_reviews`, `projects.review_title` and `asset_versions.display_name`;
+existing projects and versions start with null overrides. Back up and verify
+the existing installation with its matching ledger first. Rehearse the new
+migrator and review/apply/undo path on a separate clone of the restore, with
+the copied files mounted read-only. Quiesce writers, recheck the backup
+boundary and use the explicit migration command above. Keep the database
+container and all storage mappings unchanged. Verify the 20-entry ledger,
+current downloads, prior requests and operator-only review access. Retire
+the previous image rollback record. The prior API refuses the new ledger;
+on failure keep writes paused and recover the coordinated pre-upgrade database,
+files and runtime configuration together, never just the old application image.
+
 ## Backup and restore verification
 
 The database and filesystem stores are separate recovery domains. Back up all:

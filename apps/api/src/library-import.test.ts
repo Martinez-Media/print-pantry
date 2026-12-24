@@ -818,6 +818,9 @@ describe('saved operator library imports', () => {
       expect(existing.managedPath).toBe(`projects/${indexedId}-holder`);
       expect(await identity(indexedId)).toEqual(indexedAssets);
       const addedAssets = await identity(added.projectId);
+      await pool.query(`UPDATE projects SET review_title='Catalog-only label' WHERE id=$1`, [added.projectId]);
+      await pool.query(`UPDATE asset_versions SET display_name='Catalog-only label.obj' WHERE id IN
+        (SELECT current_version_id FROM assets WHERE project_id=$1 AND extension='.obj')`, [added.projectId]);
       const detail = await server.inject({ url: `/catalog/projects/${indexedId}`, headers: { cookie: requesterCookie } });
       expect(detail.statusCode, detail.body).toBe(200);
       expect(detail.json().project).toMatchObject({ originalName: 'Holder', name: 'Reviewed holder',

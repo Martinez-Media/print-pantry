@@ -5,7 +5,7 @@ import { LibraryAdoption } from './LibraryAdoption.js';
 import { LibraryFileSize as FileSize, libraryByteLabel as byteLabel } from './LibraryFileSize.js';
 import { LegacyLibraryScan } from './LegacyLibraryScan.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
-import { FolderInput } from 'lucide-react';
+import { FolderInput, ListChecks } from 'lucide-react';
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
 const errorMessage = (reason: unknown) => reason instanceof Error ? reason.message : 'Library management failed; retry shortly.';
@@ -268,6 +268,9 @@ export function LibraryManagement({ request }: { request: Request }) {
     </section>
     <section className="legacy-management-entry"><div><h2>Import library</h2><p className="quiet">Legacy folders, project selection, and file organization.</p></div>
       <Link className="button button-primary" to="/import-library"><FolderInput size={18} /> Import library</Link></section>
+    <section className="legacy-management-entry"><div><h2>Review published projects</h2>
+      <p className="quiet">Compare model files and review suggestions for clearer catalog names.</p></div>
+      <Link className="button button-outline" to="/library-review"><ListChecks size={18} /> AI library review</Link></section>
     <details className="legacy-advanced" open={Boolean(planId) || undefined}><summary>Advanced migration tools</summary>
     <p className="notice">Generating a dry run saves a database snapshot only. No files are copied, renamed, deleted, or activated by a preview. Migration requires separate approval, copying, verification, and activation.</p>
     <LegacyLibraryScan request={request} refresh={refresh} onIndexed={refreshInventory} />

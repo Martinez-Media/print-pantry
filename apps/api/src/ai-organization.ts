@@ -16,7 +16,7 @@ For standardize layout, use only models/ (meshes and editable CAD), images/ (ind
 Correct organization only when originalPath/sourcePath and the inventory clearly show a deterministic mistake. Preserve meaningful variant/dependency subfolders and distinct parts; add grouping only when clearly needed. Do not invent archive folders beyond zip/backup/, links or format-only folders. Do not inspect or unpack archive/3MF contents. Leave uncertain files at their current destinations.
 For linked projects or preserve layout, retain every destination path exactly; this overrides all renaming/filing advice. Never separate referenced resources.
 Keep project titles/categories unless obvious cleanup or a clear misclassification is supported by the inventory. Do not invent taxonomy or repeat the project title in its category.
-For a clearly non-English project, suggest a separate englishTitle in English. Otherwise return null. Do not translate name, source paths or filenames. Keep brands, designer attribution, model numbers, dimensions, signs, units and versions verbatim. Keep an existing reviewed English title.
+For a clearly non-English project, suggest a separate englishTitle in English. Otherwise return null. Do not translate name, source paths or filenames. Keep brands, designer attribution, model numbers, dimensions, signs, units and versions verbatim. Keep an existing reviewed English title. Copy markers such as N°, #, ±, +, ° and % literally in order, without converting units or localizing number markers. If uncertain return null.
 Filename cleanup may normalize case, whitespace and separators or remove clearly repeated trailing copy markers such as "(1) (1)" or "final-FINAL". Do not remove single suffixes, change technical expressions or replace words; when uncertain keep the current path.
 Use portable relative paths: no traversal, backslashes, control characters, <>:"|?*, trailing dots/spaces or Windows device names. Maximum 700 characters/path, 12 components, 200 bytes/component. Avoid case-insensitive/Unicode-normalized collisions and file/directory conflicts.
 Return every project key and file ID exactly once, including unchanged files. Never add/drop files, merge/split projects, invent metadata or rewrite file contents. The operator reviews before applying.`;
@@ -34,7 +34,7 @@ function object(value: unknown, keys: string[]): Record<string, unknown> {
 }
 const hasControl = (value: string) => [...value].some((character) => character.charCodeAt(0) < 32);
 // Numeric identifiers and signed dimensions are data, not translation choices.
-function identifiers(title: string) {
+export function identifiers(title: string) {
   const decoded = decodeWordSeparators(title);
   const numbers = decoded.match(/(?:\b[xyz]\s*[:=]?\s*|[A-Za-z]+(?=\d))?[+\-\u2212±]?(?:\d+(?:[.,]\d+)*|[.,]\d+)(?:\s*(?:°|%|(?:mm|cm|inches|inch|in|deg)\b)|\p{L}*)/giu) ?? [];
   // A suffix such as PLA+ must stay attached to that token, not just appear

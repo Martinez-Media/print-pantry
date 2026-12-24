@@ -16,6 +16,7 @@ import { registerLegacyImports } from './library-import.js';
 import { createAiSettingsService, registerAiSettings, type AiSettingsOptions } from './ai-settings.js';
 import { listAiModels } from './ai-providers.js';
 import { createStorageHealth } from './storage-health.js';
+import { registerLibraryReview } from './library-review.js';
 
 export function buildServer(
   pool: Pick<Pool, 'query'>,
@@ -39,8 +40,9 @@ export function buildServer(
     try {
       if (publicOrigin) {
         await assertMigrationHead(pool);
-        await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title
+        await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title, projects.review_title
           FROM users, print_requests, request_queue_state, projects LIMIT 0`);
+        await pool.query('SELECT asset_versions.display_name, library_reviews.revision FROM asset_versions, library_reviews LIMIT 0');
       } else {
         await pool.query('SELECT 1');
       }
@@ -67,6 +69,7 @@ export function buildServer(
     }
     const ai = createAiSettingsService(catalog.pool, { listModels: listAiModels, ...catalog.ai });
     registerAiSettings(server, ai, auth);
+    registerLibraryReview(server, catalog.pool, auth, catalog.managedRoot, ai);
     registerCatalog(server, catalog, auth, catalog.importStorage?.intakeRoot);
     registerRequests(server, catalog.pool, auth, catalog.managedRoot);
     registerImports(server, catalog.pool, auth);

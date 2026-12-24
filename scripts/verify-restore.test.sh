@@ -110,6 +110,7 @@ BEGIN
     OR (SELECT kind FROM project_boundary_overrides WHERE relative_path = 'Synthetic/Gadgets/Lamp') IS DISTINCT FROM 'project'
     OR (SELECT count(*) FROM asset_versions) IS DISTINCT FROM 2
     OR (SELECT snapshot->>'fixture' FROM legacy_import_sessions) IS DISTINCT FROM 'restore'
+    OR (SELECT snapshot->>'fixture' FROM library_reviews) IS DISTINCT FROM 'restore'
     OR (SELECT configuration->>'fixture' FROM site_ai_settings) IS DISTINCT FROM 'restore'
     OR (SELECT count(*) FROM users WHERE role IN ('operator', 'requester')) IS DISTINCT FROM 2
     OR (SELECT count(*) FROM sessions WHERE token_hash = 'not-a-real-session-token-hash') IS DISTINCT FROM 1

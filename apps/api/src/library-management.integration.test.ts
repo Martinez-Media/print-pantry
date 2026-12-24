@@ -5,7 +5,7 @@ import { basename, dirname, extname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDatabase, createPool, libraryMutationLock, runMigrations } from '@print-pantry/db';
 import { createLibraryIndexer, ScanInProgressError } from '@print-pantry/indexer';
-import type { LibraryManagementResponse, LibraryMigrationJob, LibraryReorganizationPlan } from '@print-pantry/contracts';
+import type { LibraryManagementResponse, LibraryMigrationJob, LibraryReorganizationPlan, LibraryReview } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
 import { buildServer } from './server.js';
 import { createPreviewWorker } from './preview-worker.js';
@@ -66,6 +66,7 @@ beforeAll(async () => {
 afterAll(async () => {
   try {
     await server?.close();
+    await pool.query('DELETE FROM library_reviews WHERE created_by=$1', [users[0].id]);
     await pool.query('DELETE FROM library_migration_projects WHERE migration_id IN (SELECT id FROM library_migrations WHERE created_by=ANY($1::uuid[]))', [users.map((user) => user.id)]);
     await pool.query('DELETE FROM library_migrations WHERE created_by=ANY($1::uuid[])', [users.map((user) => user.id)]);
     await pool.query('DELETE FROM library_reorganization_plans WHERE created_by=ANY($1::uuid[])', [users.map((user) => user.id)]);
@@ -98,8 +99,8 @@ async function project(path = `Legacy/${randomUUID()}`, storageKind = 'legacy', 
   await mkdir(join(storageKind === 'managed' ? managedRoot : storageRoot, path), { recursive: true });
   return { id: row.id, relativePath: path, storageKind };
 }
-async function asset(owner: Awaited<ReturnType<typeof project>>, path = 'models/Small/part.stl', storageRoot = root) {
-  const bytes = Buffer.from('Synthetic model bytes; no website access.');
+async function asset(owner: Awaited<ReturnType<typeof project>>, path = 'models/Small/part.stl', storageRoot = root,
+  bytes = Buffer.from('Synthetic model bytes; no website access.')) {
   const relative = `${owner.relativePath}/${path}`;
   const absolute = join(storageRoot, relative);
   await mkdir(dirname(absolute), { recursive: true });
@@ -114,7 +115,7 @@ async function asset(owner: Awaited<ReturnType<typeof project>>, path = 'models/
   [id, owner.id, relative, path, basename(path), extname(path), stat.size, Math.trunc(stat.mtimeMs), stat.ino, stat.dev, hash]);
   await pool.query(`INSERT INTO asset_versions (id,asset_id,content_hash,size_bytes,mtime_ms) VALUES ($1,$2,$3,$4,$5)`,
     [versionId, id, hash, stat.size, Math.trunc(stat.mtimeMs)]);
-  await pool.query('UPDATE assets SET current_version_id=$1 WHERE id=$2', [versionId, id]);
+  await pool.query('UPDATE assets SET current_version_id=$1,storage_kind=$3 WHERE id=$2', [versionId, id, owner.storageKind]);
   return { id, versionId, absolute, bytes, hash, path };
 }
 async function preview(ids: string[], configured = server) {
@@ -132,6 +133,94 @@ async function catalogSnapshot(id: string) {
     FROM projects p WHERE p.id=$1`, [id])).rows[0];
 }
 const codes = (plan: LibraryReorganizationPlan) => [...plan.issues, ...plan.projects.flatMap((item) => item.issues)].map((item) => item.code);
+
+describe('managed library review', () => {
+  const url = '/library/reviews';
+  const compare = (id: string, projectIds: string[], operator = true) =>
+    server.inject({ method: 'POST', url, headers: headers(operator), payload: { id, projectIds } });
+  it('limits access and selection and rejects unavailable or stale evidence', async () => {
+    const owner = await project(`Review/${randomUUID()}`, 'managed');
+    const file = await asset(owner, 'models/Left+Panel+Clip.stl', managedRoot);
+    const id = randomUUID();
+    expect((await compare(id, [owner.id], false)).statusCode).toBe(403);
+    expect((await compare(id, [owner.id, owner.id])).statusCode).toBe(400);
+    expect((await compare(id, [(await project()).id])).statusCode).toBe(409);
+    const result = await compare(id, [owner.id]);
+    expect(result.statusCode, result.body).toBe(200);
+    const review = result.json<LibraryReview>();
+    expect(review.ai).toBeNull();
+    expect(review.findings).toMatchObject([{ before: 'Left+Panel+Clip.stl', after: 'Left Panel Clip.stl' }]);
+    expect((await compare(id, [owner.id])).json()).toEqual(review);
+    expect((await server.inject({ url: `${url}/${id}`, headers: headers(false) })).statusCode).toBe(403);
+    const decision = { method: 'POST' as const, url: `${url}/${id}/decision`, headers: headers(),
+      payload: { expectedRevision: 0, findingId: review.findings[0].id, action: 'apply' } };
+    expect((await server.inject({ ...decision, headers: headers(false) })).statusCode).toBe(403);
+    await pool.query(`UPDATE projects SET english_title='Manual correction' WHERE id=$1`, [owner.id]);
+    expect((await server.inject(decision)).statusCode).toBe(409);
+    expect((await pool.query('SELECT display_name FROM asset_versions WHERE id=$1', [file.versionId])).rows[0].display_name).toBeNull();
+  });
+
+  it('compares complete records, flags matching bounds without calling them copies and never applies inspection notes', async () => {
+    const owner = await project(`Review/${randomUUID()}`, 'managed');
+    const mesh = Buffer.alloc(134);
+    mesh.writeUInt32LE(1, 80);
+    mesh.writeFloatLE(20, 108);
+    mesh.writeFloatLE(10, 124);
+    await asset(owner, 'models/first.stl', managedRoot, mesh);
+    mesh[0] = 1;
+    await asset(owner, 'models/second.stl', managedRoot, mesh);
+    mesh.writeFloatLE(1, 96);
+    await asset(owner, 'models/third.stl', managedRoot, mesh);
+    const id = randomUUID();
+    const result = await compare(id, [owner.id]);
+    expect(result.statusCode, result.body).toBe(200);
+    const review = result.json<LibraryReview>();
+    expect(review.compared).toBe(3);
+    expect(review.findings).toMatchObject([
+      { kind: 'inspect', after: null, reason: expect.stringContaining('triangle records'), evidence: expect.any(Array) },
+      { kind: 'inspect', after: null, reason: expect.stringContaining('spans') },
+    ]);
+    expect(review.findings.map(f => f.evidence.length)).toEqual([2, 3]);
+    const decide = (action: string) => server.inject({ method: 'POST', url: `${url}/${id}/decision`, headers: headers(),
+      payload: { expectedRevision: 0, findingId: review.findings[0].id, action } });
+    expect((await decide('apply')).statusCode).toBe(400);
+    expect((await decide('dismiss')).statusCode).toBe(200);
+    expect((await decide('dismiss')).statusCode).toBe(409);
+  });
+
+  it('undoes only the approved override even when an unrelated project has changed', async () => {
+    const a = await project(`Review/${randomUUID()}`, 'managed');
+    const b = await project(`Review/${randomUUID()}`, 'managed');
+    await asset(a, 'models/Desk+Left+Panel.stl', managedRoot);
+    await asset(b, 'models/Desk+Right+Panel.stl', managedRoot);
+    const id = randomUUID();
+    const review = (await compare(id, [a.id, b.id])).json<LibraryReview>();
+    const item = review.findings.find(f => f.projectId === a.id && f.kind === 'file')!;
+    const decide = (action: string, expectedRevision: number, findingId = item.id) => server.inject({
+      method: 'POST', url: `${url}/${id}/decision`, headers: headers(), payload: { expectedRevision, findingId, action },
+    });
+    expect((await decide('apply', 0)).statusCode).toBe(200);
+    await pool.query(`UPDATE projects SET english_title='Different title' WHERE id=$1`, [b.id]);
+    expect((await decide('undo', 1)).statusCode).toBe(200);
+    expect((await decide('apply', 2, review.findings.find(f => f.projectId === b.id && f.kind === 'file')!.id)).statusCode).toBe(409);
+    const detail = (await server.inject({ url: `/catalog/projects/${a.id}`, headers: headers(false) })).json().project;
+    expect(detail.files[0].name).toBe('Desk+Left+Panel.stl');
+  });
+
+  it('blocks a competing title at approval and shows the conflict on a new review', async () => {
+    const a = await project(`Review/${randomUUID()}`, 'managed');
+    const b = await project(`Review/${randomUUID()}`, 'managed');
+    await pool.query(`UPDATE projects SET name='Shelf+Clip+Assembly' WHERE id=$1`, [a.id]);
+    const id = randomUUID();
+    const review = (await compare(id, [a.id])).json<LibraryReview>();
+    expect(review.findings[0].after).toBe('Shelf Clip Assembly');
+    await pool.query(`UPDATE projects SET english_title='SHELF CLIP ASSEMBLY' WHERE id=$1`, [b.id]);
+    const result = await server.inject({ method: 'POST', url: `${url}/${id}/decision`, headers: headers(),
+      payload: { expectedRevision: 0, findingId: review.findings[0].id, action: 'apply' } });
+    expect(result.statusCode).toBe(409);
+    expect((await compare(randomUUID(), [a.id])).json().findings[0]).toMatchObject({ kind: 'inspect', after: null });
+  });
+});
 
 describe('read-only library management and saved migration dry runs', () => {
   it('requires operator access on every endpoint and validates exact project-count and bigint bounds', async () => {

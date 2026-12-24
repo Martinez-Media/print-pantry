@@ -49,7 +49,7 @@ export async function selectionFiles(
 ) {
   const selection = normalizedSelection(selected);
   const { rows } = await client.query<FileSnapshot & { storage_kind: string; missing: boolean }>(
-    `SELECT a.id, a.name, a.project_relative_path, a.relative_path, a.kind, a.extension, a.storage_kind,
+    `SELECT a.id, coalesce(v.display_name,a.name) AS name, a.project_relative_path, a.relative_path, a.kind, a.extension, a.storage_kind,
             a.size_bytes, a.mtime_ms, v.content_hash, v.id AS version_id, s.count,
             (a.missing_at IS NOT NULL OR v.missing_at IS NOT NULL OR v.size_bytes <> a.size_bytes) AS missing
      FROM jsonb_to_recordset($1::jsonb) AS s("assetId" uuid, "versionId" uuid, count int)
