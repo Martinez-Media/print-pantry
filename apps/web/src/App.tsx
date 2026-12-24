@@ -23,6 +23,10 @@ type RequestResponse = { request: PrintRequestDetail };
 type Project = CatalogProjectDetail;
 type ProjectResponse = { project: Project };
 
+function withProjectFiles(project: Project, source: Project): Project {
+  return { ...project, files: source.files, assetCount: source.assetCount, previewUrl: source.previewUrl };
+}
+
 const requestableFileTypes = new Set(['mesh', 'source', 'print']);
 
 function formatSize(bytes: number): string {
@@ -381,9 +385,11 @@ function ProjectDetail({
   const [conflict, setConflict] = useState(false);
   const isOperator = user.role === 'operator';
 
-  const loadProject = useCallback(async (signal?: AbortSignal) => {
+  const loadProject = useCallback(async (signal?: AbortSignal, snapshot?: Project | null) => {
     const result = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
-    if (!signal?.aborted) setProject(result.project);
+    // A file publication can finish while a metadata refresh is still in flight.
+    if (!signal?.aborted) setProject(current => current && snapshot && current.files !== snapshot.files
+      ? withProjectFiles(result.project, current) : result.project);
   }, [projectId]);
 
   useEffect(() => {
@@ -412,7 +418,7 @@ function ProjectDetail({
       });
       onMetadataChanged();
       setEditing(false);
-      await loadProject();
+      await loadProject(undefined, project);
       setActionMessage('Project metadata saved.');
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) {
@@ -428,7 +434,7 @@ function ProjectDetail({
   async function reloadMetadata() {
     setActionBusy(true);
     try {
-      await loadProject();
+      await loadProject(undefined, project);
       setEditing(false);
       setConflict(false);
       setActionError('');
@@ -491,9 +497,8 @@ function ProjectDetail({
         <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={async (signal) => {
           onMetadataChanged();
           const { project: updated } = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
-          if (!signal.aborted) setProject(current => current && {
-            ...current, files: updated.files, assetCount: updated.assetCount, previewUrl: updated.previewUrl,
-          });
+          if (updated.metadataVersion === null) throw new ApiError('Operator access changed. Reload the page.', 403);
+          if (!signal.aborted) setProject(current => current && withProjectFiles(current, updated));
         }} />
       )}
 

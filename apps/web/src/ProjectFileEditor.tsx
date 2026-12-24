@@ -42,6 +42,9 @@ function Editor({ project, operatorId, onFilesChanged }: Props) {
       if (next.edits.some(edit => edit.assetId && !known.has(edit.assetId))) {
         try { await onFilesChanged(signal); }
         catch (reason) {
+          if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
+            throw new ApiError(`${success ? 'Change saved. ' : ''}Operator access changed. Reload the page.`, reason.status);
+          }
           if (!signal.aborted) setError(`Could not refresh print choices. Refresh files to retry. ${errorMessage(reason)}`);
         }
       }

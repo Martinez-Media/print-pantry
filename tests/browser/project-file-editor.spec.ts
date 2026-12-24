@@ -84,9 +84,30 @@ test('private saves, publication and discard preserve the original and earlier f
   await select('sample.stl', second);
   await save.click();
   await expect(editor.getByText('Proposed name: sample (edit 2).stl')).toBeVisible();
+  // Return an older metadata read after a newer file list has been selected.
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const detail = `**/api/catalog/projects/${id}`;
+  let holdNextRead = true;
+  await operator.route(detail, async route => {
+    if (!holdNextRead || route.request().method() !== 'GET') return route.continue();
+    holdNextRead = false;
+    const response = await route.fetch();
+    captured.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  await operator.getByRole('button', { name: 'Save metadata' }).click();
+  await captured.promise;
   await button('Publish').click();
   await confirm.click();
   await expect(editor.getByText('Published variants (2)')).toBeVisible();
+  const added = source(operator).getByRole('checkbox', { name: 'sample (edit 2).stl' });
+  await added.check();
+  release.resolve();
+  await expect(operator.getByText('Project metadata saved.')).toBeVisible();
+  await expect(added).toBeChecked();
+  await expect(original).toBeChecked();
   const variants = (await history()).edits;
   for (const [index, variant] of variants.entries()) {
     const link = editor.getByRole('link', { name: `Download ${variant.publishedName}` });

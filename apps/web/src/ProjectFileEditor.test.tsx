@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { CatalogProjectDetail, ProjectEdit } from '@print-pantry/contracts';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ProjectFileEditor } from './ProjectFileEditor.js';
+import { ApiError } from './api.js';
 
 const project: CatalogProjectDetail = {
   id: '9007199254740993', name: 'Tray', originalName: 'Tray', englishTitle: null, category: null,
@@ -60,6 +61,17 @@ it('requires fresh review after a conflict and distinguishes publication from a 
   click('Refresh files');
   await waitFor(() => expect(onFilesChanged).toHaveBeenCalledTimes(2));
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('hides remaining private drafts when the account expires after publication succeeds', async () => {
+  const { request, onFilesChanged } = await setup();
+  request.mockResolvedValueOnce(history(4, published, { ...draft, id: 'other', name: 'private.stl' }));
+  onFilesChanged.mockRejectedValueOnce(new ApiError('Sign in required', 401));
+  click('Publish');
+  click('Confirm publication');
+  expect((await screen.findByRole('alert')).textContent).toContain('Change saved. Operator access changed.');
+  expect(screen.queryByText(/Original:/)).toBeNull();
+  expect(screen.queryByRole('link')).toBeNull();
 });
 
 it('cancels an in-flight upload and clears private state on operator change', async () => {
