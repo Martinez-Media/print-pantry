@@ -190,15 +190,18 @@ starting a new review can incur another charge. Local decisions are available
 after an interrupted request times out. Only the creating operator can reopen
 the review; the most recent 20 are listed. Retain the review URL for older ones.
 
-Review each before/after pair separately. **Apply label** sets a catalog
-override, never a disk rename. English translations need explicit confirmation;
+The summary separates changes you accepted from names you can still choose
+and files that need a closer look. **What we checked** lists projects and
+comparison details. Review each pair separately. **Use this name** changes
+the name in your library, never on disk. English translations need explicit confirmation;
 manual English titles take precedence over review titles in English mode.
 File labels follow the current version. Existing downloads retain their
 original filename, path and bytes. Linked resources and backups cannot receive
 file suggestions. New requests use current display labels; historical selections
-remain snapshots. **Undo** removes the approved override without undoing other
-edits. A changed inventory blocks new approvals: start a fresh review.
-**Check manually** findings cannot change files or merge projects.
+remain snapshots. Under **Already reviewed**, **Undo** removes the approved
+override without undoing other edits. A changed inventory blocks new approvals:
+start a fresh review. **What to compare** shows the files behind a check.
+**Mark reviewed** closes the check without changing files or merging projects.
 
 ### Optional AI organization
 
