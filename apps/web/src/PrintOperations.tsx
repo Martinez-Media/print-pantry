@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import type { CatalogProjectDetail, ConfirmFulfillment, ImportPage, PendingFulfillment, Printer, PrintOption, PrintRequestSelection, PrintSettings, PrintSwatch } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, useResource } from './api.js';
 import { preferenceName } from './PrintChoices.js';
+import { PrinterStatusPanel } from './PrinterStatus.js';
 
 function FileCounts({ project, selected, onChange }: {
   project: Pick<CatalogProjectDetail, 'files'>; selected: PrintRequestSelection[]; onChange: (s: PrintRequestSelection[]) => void;
@@ -168,12 +169,15 @@ function FarmEntry({ printer, swatch, kind, revision, onChanged }: { printer?: P
 }
 
 export function FarmSettings({ settings, onChanged }: { settings: PrintSettings; onChanged: () => void }) {
-  return <details className="operation-panel"><summary>Printers and palette</summary>
+  return <>
+  {settings.printers.length > 0 && <PrinterStatusPanel printers={settings.printers} />}
+  <details className="operation-panel"><summary>Printers and palette</summary>
     <h3>Printers</h3>{settings.printers.map(p => <FarmEntry key={p.id} printer={p} kind="printer" revision={settings.revision} onChanged={onChanged} />)}
     <FarmEntry kind="printer" revision={settings.revision} onChanged={onChanged} />
     <h3>Material palette</h3>{settings.swatches.map(s => <FarmEntry key={s.id} swatch={s} kind="swatch" revision={settings.revision} onChanged={onChanged} />)}
     <FarmEntry kind="swatch" revision={settings.revision} onChanged={onChanged} />
-  </details>;
+  </details>
+  </>;
 }
 
 export function OwnedImports({ refresh }: { refresh: number }) {
