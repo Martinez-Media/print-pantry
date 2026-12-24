@@ -110,11 +110,11 @@ test('reviewed AI filing survives reload, publication, search and download witho
   await operator.reload();
   const file = operator.getByRole('article', { name: /File name/ });
   const title = operator.getByRole('article', { name: /Project title/ });
-  await expect(summary).toContainText('You can make 1 project title more specific and fix the spelling in 1 file name.');
+  await expect(summary).toContainText('Suggested changes: make 1 project title more specific and fix the spelling in 1 file name.');
   await file.getByRole('button', { name: 'Use this name' }).click();
   await expect(file.getByText('Applied', { exact: true })).toBeVisible();
   await expect(summary).toContainText('You fixed the spelling in 1 file name.');
-  await expect(summary).toContainText('You can make 1 project title more specific.');
+  await expect(summary).toContainText('Suggested changes: make 1 project title more specific.');
   await title.getByRole('button', { name: 'Use this name' }).click();
   await expect(title.getByText('Applied', { exact: true })).toBeVisible();
   await openProject(page, 'Desk Cable Guide');
@@ -129,7 +129,7 @@ test('reviewed AI filing survives reload, publication, search and download witho
   await expect(page.getByRole('alert')).toContainText('operator access');
   await operator.reload();
   await expect(summary).toContainText('You made 1 project title more specific and fixed the spelling in 1 file name.');
-  await expect(title.getByText('In your library')).toBeVisible();
+  await expect(title.getByText('Applied in this review')).toBeVisible();
   await title.getByRole('button', { name: 'Undo' }).click();
   await expect(title.getByText('Undone')).toBeVisible();
   await file.getByRole('button', { name: 'Undo' }).click();

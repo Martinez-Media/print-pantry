@@ -27,7 +27,7 @@ function nameChanges(items: ReviewFinding[], applied: boolean) {
   if (titles) changes.push(`${applied ? 'made' : 'make'} ${count(titles, 'project title')} more specific`);
   if (files) changes.push(`${applied ? 'fixed' : 'fix'} the spelling in ${count(files, 'file name')}`);
   if (translations) changes.push(`${applied ? 'added' : 'add'} ${count(translations, 'English title')}`);
-  return `${applied ? 'You' : 'You can'} ${list.format(changes)}.`;
+  return `${applied ? 'You' : 'Suggested changes:'} ${list.format(changes)}.`;
 }
 
 function ReviewSummary({ review }: { review: LibraryReview }) {
@@ -38,7 +38,7 @@ function ReviewSummary({ review }: { review: LibraryReview }) {
     {applied.length > 0 && <p>{nameChanges(applied, true)}</p>}
     {suggestions.length > 0 && <p>{nameChanges(suggestions, false)} Choose which suggestions to accept.</p>}
     {checks > 0 && <p>{count(checks, 'item')} {checks === 1 ? 'needs' : 'need'} a closer look. Compare the files before you print.</p>}
-    {!review.findings.length && <p>No changes suggested. Your library hasn’t changed.</p>}
+    {!review.findings.length && <p>No changes suggested in this review.</p>}
     {review.findings.length > 0 && !applied.length && !suggestions.length && !checks && <p>No names changed in this review.</p>}
     {review.skipped > 0 && <p>Print Pantry skipped the shape check for {count(review.skipped, 'STL file')} because of size or format limits.</p>}
   </div>;
@@ -201,7 +201,7 @@ function Finding({ item, project, disabled, decide }: {
   return <article className="legacy-project review-finding" aria-label={`${labels[item.kind]} for ${project}`}>
     <header><h3><Link to={`/projects/${item.projectId}`}>{project}</Link> · {labels[item.kind]}</h3>
       <small>{item.source === 'ai' ? 'AI suggestion' : 'Print Pantry'}</small></header>
-    {item.after && <dl><div><dt>Original</dt><dd>{item.before}</dd></div><div><dt>{applied ? 'In your library' : 'Suggested'}</dt><dd>{item.after}</dd></div></dl>}
+    {item.after && <dl><div><dt>Original</dt><dd>{item.before}</dd></div><div><dt>{applied ? 'Applied in this review' : 'Suggested'}</dt><dd>{item.after}</dd></div></dl>}
     <p>{reason}</p>
     {item.after && item.kind !== 'file' && item.state === 'open' && <small>This title appears when your library is set to English.</small>}
     <details><summary>{item.kind === 'inspect' ? 'What to compare' : 'Why this name?'}</summary>
