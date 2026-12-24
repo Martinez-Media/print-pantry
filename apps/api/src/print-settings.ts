@@ -1,5 +1,5 @@
 import { isProjectId, projectIdPattern, type Printer, type PrintOption, type PrintSettings,
-  type PrintSwatch } from '@print-pantry/contracts';
+  type AmsSwatch, type PrinterStatus, type PrintSwatch } from '@print-pantry/contracts';
 import type { FastifyInstance } from 'fastify';
 import type { createAuth } from './auth.js';
 import { type Connection, type Pool, errorReply, fileAccess, idParams, idSchema, noteSchema, readQueue,
@@ -18,9 +18,80 @@ async function queueRevision(client: Connection) {
 
 export async function settings(client: Connection, operator: boolean): Promise<PrintSettings> {
   const revision = await queueRevision(client);
-  const swatches = (await client.query<PrintSwatch>('SELECT * FROM print_swatches ORDER BY material, color')).rows;
+  const swatches = (await client.query<PrintSwatch>('SELECT * FROM print_swatches WHERE $1 OR available ORDER BY material, color', [operator])).rows;
   const printers = operator ? (await client.query<Printer>('SELECT * FROM printers ORDER BY name')).rows : [];
   return { revision, swatches: swatches.map(s => ({ ...s, version: swatchVersion(s) })), printers };
+}
+
+export function registerPrinterActions(server: FastifyInstance, pool: Pool, auth: ReturnType<typeof createAuth>,
+  observe: (printerId: string) => PrinterStatus | undefined) {
+  const guard = { preHandler: auth.operatorOnly };
+  server.delete<{ Params: { id: string }; Body: { expectedRevision: number } }>('/printers/:id', {
+    ...guard, schema: { params: idParams, body: { type: 'object', required: ['expectedRevision'],
+      additionalProperties: false, properties: { expectedRevision: revisionSchema } } },
+  }, async (request, reply) => {
+    const id = request.params.id.toLowerCase();
+    try {
+      const { value, revision } = await withQueueMutation(pool, request.body.expectedRevision, async client => {
+        if (observe(id)) throw new RequestError(409, 'Remove this printer from server monitoring and restart the app before deleting it.');
+        const assigned = await client.query(`SELECT 1 FROM print_requests WHERE printer->>'id'=$1
+          AND status IN ('queued','printing') UNION ALL SELECT 1 FROM print_attempts
+          WHERE printer_id=$1::uuid AND status='printing' LIMIT 1`, [id]);
+        if (assigned.rowCount) throw new RequestError(409, 'Unassign queued work or finish the active print before deleting this printer.');
+        // Completed attempts keep their original printer snapshot, not a live assignment.
+        await client.query("UPDATE print_attempts SET printer_id=NULL WHERE printer_id=$1 AND status IN ('completed','failed')", [id]);
+        const removed = await client.query('DELETE FROM printers WHERE id=$1', [id]);
+        if (!removed.rowCount) throw new RequestError(404, 'Printer not found.');
+        return settings(client, true);
+      });
+      return { ...value, revision };
+    } catch (error) { return errorReply(reply, error); }
+  });
+
+  server.post<{ Params: { id: string }; Body: { expectedRevision: number; swatches: AmsSwatch[] } }>(
+    '/printers/:id/swatches', { ...guard, schema: { params: idParams, body: {
+      type: 'object', additionalProperties: false, required: ['expectedRevision', 'swatches'],
+      properties: { expectedRevision: revisionSchema, swatches: { type: 'array', minItems: 1, maxItems: 16, items: {
+        type: 'object', additionalProperties: false, required: ['unit', 'slot', 'material', 'hex', 'color', 'available'],
+        properties: {
+          unit: { type: 'integer', minimum: 1, maximum: 4 }, slot: { type: 'integer', minimum: 1, maximum: 4 },
+          material: label, hex: { type: 'string', pattern: '^#[a-fA-F0-9]{6}$' }, color: label, available: { type: 'boolean' },
+        },
+      } } },
+    } } }, async (request, reply) => {
+      const { expectedRevision, swatches } = request.body;
+      try {
+        const { value, revision } = await withQueueMutation(pool, expectedRevision, async client => {
+          const current = await settings(client, true);
+          const printer = observe(request.params.id.toLowerCase());
+          if (printer?.connection !== 'receiving' || !current.printers.some(p => p.id === printer.printerId)) {
+            throw new RequestError(409, 'No current AMS report. Refresh the printer and try again.');
+          }
+          const colors = new Set(current.swatches.map(s => `${s.material}:${s.hex}`.toLowerCase()));
+          for (const swatch of swatches) {
+            const slot = printer.slots.find(s => s.unit === swatch.unit && s.slot === swatch.slot);
+            if (slot?.state !== 'loaded' || !slot.material || !slot.color ||
+                slot.material !== swatch.material || slot.color !== swatch.hex.toUpperCase()) {
+              throw new RequestError(409, 'A spool changed or its details expired. Refresh the AMS and review your choices.');
+            }
+            const key = `${slot.material}:${slot.color}`.toLowerCase();
+            if (colors.has(key)) throw new RequestError(409, 'That material and color are already in the palette. Refresh and review your choices.');
+            colors.add(key);
+          }
+          for (const s of swatches) {
+            await client.query('INSERT INTO print_swatches (material,color,hex,available) VALUES ($1,$2,$3,$4)',
+              [s.material, s.color.trim(), s.hex.toUpperCase(), s.available]);
+          }
+          return settings(client, true);
+        });
+        return { ...value, revision };
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === '23505') {
+          return reply.code(409).send({ error: 'Choose a different color name for this material. No swatches were added.' });
+        }
+        return errorReply(reply, error);
+      }
+    });
 }
 
 export async function availablePrinter(client: Connection, id: string | null) {

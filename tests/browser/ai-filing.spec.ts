@@ -83,7 +83,8 @@ test('reviewed AI filing survives reload, publication, search and download witho
   expect(download.status()).toBe(200);
   expect(await download.text()).toBe('synthetic bracket');
 
-  await operator.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Manage library' }).click();
+  await operator.getByRole('link', { name: 'Settings', exact: true }).click();
+  await operator.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Library' }).click();
   await operator.getByRole('link', { name: 'AI library review' }).click();
   await operator.getByLabel('Find projects to review').fill('Cable Guide');
   await button('Search').click();

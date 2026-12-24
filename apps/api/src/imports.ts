@@ -8,6 +8,7 @@ import type {
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import { importSource, InvalidSourceUrlError } from './import-sources.js';
+import { lookupModelTitle } from './model-title.js';
 import {
   type Connection, type Pool, errorReply, fileAccess, intentSchema, lockSubmission, normalizeIntent,
   readQueue, RequestError, swatchFor, text, uuid, idParams as params, choiceVersion,
@@ -155,6 +156,17 @@ export async function findImportMatches(client: Connection, source: ImportSource
 export function registerImports(
   server: FastifyInstance, pool: Pool, auth: ReturnType<typeof createAuth>,
 ) {
+  server.post<{ Body: { url: string } }>('/imports/title', {
+    preHandler: auth.authenticate, schema: { body: urlBody },
+  }, async (request, reply) => {
+    try {
+      return { title: await lookupModelTitle(importSource(request.body.url)) };
+    } catch (error) {
+      if (error instanceof InvalidSourceUrlError) return reply.code(400).send({ error: error.message });
+      request.log.warn('Public model title unavailable; use the local suggestion.');
+      return { title: null };
+    }
+  });
   server.post<{ Body: { url: string } }>('/imports/check', {
     preHandler: auth.authenticate, schema: { body: urlBody },
   }, async (request, reply) => {
@@ -210,6 +222,7 @@ export function registerImports(
       ...urlBody, required: ['url', 'submissionKey'],
       properties: {
         ...urlBody.properties, title: { type: 'string', maxLength: 256 },
+        startReview: { type: 'boolean' },
         notes: { type: 'string', maxLength: 2000 },
         intent: { type: 'string', enum: ['save', 'print'] }, print: intentSchema,
         projectId: { type: 'string', pattern: projectIdPattern },
@@ -226,6 +239,10 @@ export function registerImports(
     }
     const user = auth.currentUser(request);
     const input = request.body;
+    if (input.startReview && (user.role !== 'operator' || request.headers['x-expected-operator'] !== user.id)) {
+      return reply.code(403).send({ error: 'Sign in as the same operator to prepare files.' });
+    }
+    if (input.startReview && (input.print || input.projectId)) return reply.code(400).send({ error: 'Start a file review for a new library project only.' });
     if ((input.intent === 'print') !== Boolean(input.print) || (input.projectId && !isProjectId(input.projectId))) {
       return reply.code(400).send({ error: 'Provide print preferences only for a print submission and a valid project ID' });
     }
@@ -259,6 +276,9 @@ export function registerImports(
           }
         }
         const snapshot = print ? { ...print, swatch: await swatchFor(client, print.preference) } : null;
+        if (input.startReview && (pending.rowCount || (await findImportMatches(client, source)).projects.length)) {
+          throw new RequestError(409, 'This link already exists. Check the source before adding files.');
+        }
         let id = match ? undefined : pending.rows[0]?.id;
         const joined = !!id;
         if (!id) {
@@ -276,6 +296,10 @@ export function registerImports(
             `INSERT INTO import_events (request_id, actor_id, status) VALUES ($1,$2,$3)`,
             [id, user.id, match ? 'imported' : 'submitted'],
           );
+          if (input.startReview) {
+            await client.query("UPDATE import_requests SET status='awaiting_files',revision=revision+1 WHERE id=$1", [id]);
+            await client.query("INSERT INTO import_events (request_id, actor_id, status) VALUES ($1,$2,'awaiting_files')", [id, user.id]);
+          }
         }
         await client.query(
           `INSERT INTO import_submissions (request_id, requester_id, submission_key, source_url, title, notes, profile_id, print, project_id)

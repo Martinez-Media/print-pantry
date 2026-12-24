@@ -264,7 +264,7 @@ function ImportWorkspace({ id, request, onStart }: {
     return { ...choices, [kind]: selected ? [...new Set([...choices[kind], key])] : choices[kind].filter((item) => item !== key) };
   });
   return <section className="legacy-import" aria-labelledby="legacy-import-title">
-    <Link className="back-link" to="/manage-library"><ArrowLeft size={16} /> Manage library</Link>
+    <Link className="back-link" to="/settings/library?advanced"><ArrowLeft size={16} /> Library settings</Link>
     <header className="legacy-heading"><div><h1 id="legacy-import-title">Import library</h1>{session && <p className="quiet">{labels[session.state]}</p>}</div>
       {session && <button type="button" className="legacy-icon-button" title="Refresh import" aria-label="Refresh import" disabled={busy || aiBusy || dirtyKeys.size > 0}
         onClick={() => void command()}><RefreshCw size={18} /></button>}

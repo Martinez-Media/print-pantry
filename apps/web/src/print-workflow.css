@@ -76,8 +76,8 @@
 .status-failed { background: #f4dfd4; color: #70371f; }
 @media (max-width: 760px) {
   .topbar-nav { overflow-x: auto; white-space: nowrap; }
-  .catalog-title-row { flex-direction: row; align-items: center; }
-  .catalog-actions { width: auto; flex-shrink: 0; }
+  .catalog-title-row { flex-flow: row wrap; align-items: center; gap: .8rem; }
+  .catalog-actions { width: auto; flex-shrink: 1; }
   .catalog-title-row h1 { font-size: 1.75rem; }
   .catalog-title-row p { font-size: .85rem; }
   .catalog-section { padding-top: 1.2rem; }

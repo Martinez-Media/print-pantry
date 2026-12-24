@@ -260,17 +260,19 @@ export function LibraryManagement({ request }: { request: Request }) {
     setSelected((current) => current.filter((id) => !job.projects.some((project) => project.projectId === id && project.status === 'activated')));
     setInventoryRefresh((value) => value + 1);
   }
-  return <main className="content-wrap library-management">
+  return <section className="library-management">
     <section className="requests-heading">
-      <h1>Manage library</h1>
+      <h2>Library</h2>
       <button className="button button-outline" type="button" disabled={busy || loading || planLoading} onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
     </section>
-    <section className="legacy-management-entry"><div><h2>Legacy folders</h2><p className="quiet">Choose projects and organize their files before publishing.</p></div>
-      <Link className="button button-primary" to="/import-library"><FolderInput size={18} /> Import library</Link></section>
+    <section className="legacy-management-entry"><div><h3>Add a project</h3><p className="quiet">Start with a model link and its files.</p></div>
+      <Link className="button button-primary" to="/imports#add">Add to library</Link></section>
     <section className="legacy-management-entry"><div><h2>Review published projects</h2>
       <p className="quiet">Compare model files and review suggestions for clearer catalog names.</p></div>
       <Link className="button button-outline" to="/library-review"><ListChecks size={18} /> AI library review</Link></section>
-    <details className="legacy-advanced" open={Boolean(planId) || undefined}><summary>Advanced migration tools</summary>
+    <details className="legacy-advanced" open={Boolean(planId || params.get('adoption') || params.has('advanced')) || undefined}><summary>Advanced</summary>
+    <section className="legacy-management-entry"><div><h3>Import existing folders</h3><p className="quiet">Organize multiple projects from a folder on the server.</p></div>
+      <Link className="button button-outline" to="/import-library"><FolderInput size={18} /> Bulk import</Link></section>
     <p className="notice">Generating a dry run saves a database snapshot only. No files are copied, renamed, deleted, or activated by a preview. Migration requires separate approval, copying, verification, and activation.</p>
     <LegacyLibraryScan request={request} refresh={refresh} onIndexed={refreshInventory} />
     <LibraryAdoption request={request} legacyCount={data?.summary.legacy} refresh={refresh} onStorageChanged={refreshInventory} />
@@ -344,5 +346,5 @@ export function LibraryManagement({ request }: { request: Request }) {
       </details>
     </section>}
     </details>
-  </main>;
+  </section>;
 }

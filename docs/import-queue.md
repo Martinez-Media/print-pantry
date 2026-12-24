@@ -12,12 +12,17 @@ Start the app with `npm run dev`. Startup applies the versioned migrations.
 Use the existing operator account, and create a requester with the documented
 account-provisioning command if you do not already have one.
 
-1. As a requester, choose **Add New Print**.
+For a new project you already downloaded, choose **Add to library**, paste the
+link, and select files or ZIPs. **Review files** checks for matches, saves the
+originals, and suggests a layout. It does not publish. If the link already
+exists, no files are uploaded. For a link without files, use **Check source**.
+
+1. As a requester, choose **Request from a link**.
 2. Enter a complete source URL, optional title, and notes.
 3. Check the source, review existing-project or pending-import matches, then
    explicitly submit or join the existing import.
-4. Open **Imports** and reload. The request and notes should remain.
-5. As an operator, open **Imports**. Open the source website in a new tab.
+4. Open **Model links** and reload. The request and notes should remain.
+5. As an operator, open **Model links**. Open the source website in a new tab.
 6. Accept the request and confirm **Awaiting files**, then prepare its intake.
 7. Download a small model from the website yourself. Upload its ZIP or individual
    files through the operator workspace. Start with synthetic/test files.
@@ -49,8 +54,13 @@ https://makerworld.com/en/models/2747706-universal-drill-bit-holder-fits-kobalt-
 ```
 
 Known-site matching recognizes MakerWorld, Thingiverse, Printables, and common
-Thangs model URLs. Recognition is offline; it does not promise metadata or
-downloads from those sites. Unknown websites are accepted without an adapter.
+Thangs model URLs. Matching is offline. Separately, when you leave the URL
+field, `POST /api/imports/title` can request the canonical public model page
+over HTTPS to suggest an editable title. It sends no cookies, query string,
+profile, notes or files. It reads up to 128 KiB with a 3.5-second deadline
+and follows at most two same-origin redirects for that model. Blocked or
+missing titles fall back to the link text or selected filename.
+Unknown websites are accepted without contacting them.
 Their query parameters and fragments are retained because they may identify
 the model or desired variant.
 
@@ -75,6 +85,10 @@ and review the full list again on 409.
 ## Individual fulfillment
 
 `POST /api/imports` accepts `intent: "save"` (the default) or `"print"`.
+For a new save-only link, operators can send `startReview: true` and their
+`X-Expected-Operator` ID to start in `awaiting_files`. Existing matches
+return 409 instead of joining. Preparation, upload, planning and publication
+use the same revision checks as manual intake.
 Only print submissions include `print: {quantity, preference, variantNote?}`.
 Use `preference: {kind: "operator"}`, `{kind: "swatch", swatchId, swatchVersion}` or
 `{kind: "special", description}`. Swatches must be available at submission;
@@ -106,7 +120,7 @@ replacing the version on an existing draft.
 
 ## Guided legacy library import
 
-Open **Manage library > Import library** (`/import-library`) as an operator.
+Open **Settings > Library > Advanced > Bulk import** (`/import-library`) as an operator.
 Configure separate `LEGACY_LIBRARY_ROOT`, `IMPORT_STORAGE_ROOT`, and
 `MANAGED_LIBRARY_ROOT` directories. No catalog scan is required. Opening the
 page lists recent sessions; **Browse folders** explicitly starts discovery.
@@ -171,7 +185,7 @@ recovery copies, or managed copies are automatically purged.
 
 ### Review published projects
 
-Operators can open **Manage library → AI library review** or start with a
+Operators can open **Library → Review names** or start with a
 project's **Review with AI** link. Select up to 20 managed projects (250 files)
 across searches. **Compare locally** saves a private review, not a catalog edit.
 It compares recorded hashes, normalizes obvious spacing and encoded separators,
@@ -672,7 +686,7 @@ Bulk-library discovery and automatic approval are not implemented.
 
 ## Library management: read-only reorganization preview
 
-Operators can open **Manage library** from the main navigation. The paginated
+Operators can open **Settings → Library → Advanced**. The paginated
 inventory distinguishes legacy and managed projects, shows catalog availability,
 classification, file counts, and indexed bytes, and links to project metadata
 and source recovery. Opening the screen does not scan the filesystem.
@@ -729,7 +743,7 @@ new dry run after resolving blockers or changing files/metadata.
 
 1. Use a small **synthetic** indexed legacy project first; approve its source
    through **Manage sources** if applicable.
-2. Open **Manage library**, select it, and generate a preview.
+2. Open **Settings → Library → Advanced**, select it, and generate a preview.
 3. Review old/new paths, metadata, file mappings, checked-file counts, blockers,
    and space estimates. Managed projects cannot be selected through the UI.
 4. Reload or reopen the saved URL; the snapshot should persist.
@@ -855,7 +869,7 @@ must remain running; the utility is not an offline database/filesystem importer.
    and app-generated IDs form the initial catalog; review uncertain boundaries
    and recover/approve sources where appropriate. This workflow does not guess
    new boundaries or automatically approve discovered URLs.
-3. Open **Manage library → Initialize or adopt an existing library → Plan
+3. Open **Settings → Library → Advanced → Initialize or adopt an existing library → Plan
    existing library**. No manual 25-project selection is required.
 4. Review the source and destination boxes, space estimate, totals, blocked/failed
    filters, and saved per-project previews. The run URL is bookmarkable as
@@ -939,7 +953,7 @@ writable host/NAS destination and `LEGACY_LIBRARY_HOST_PATH` only for an old
 read-only source. Leave legacy unset for a new installation. Normal catalog
 and file endpoints never serve legacy content.
 
-Index a configured legacy source explicitly from **Manage library → Index
+Index a configured legacy source explicitly from **Settings → Library → Advanced → Index
 legacy library for migration** or the authenticated CLI command `index --wait`
 before planning. Indexing does not run on startup or a timer. Its operator-only
 status and trigger endpoint is `/api/library/legacy-scan`. Legacy boundary

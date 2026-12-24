@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { PrintOption, PrintSettings } from '@print-pantry/contracts';
+import type { PrinterStatus, PrintOption, PrintSettings } from '@print-pantry/contracts';
+import { AmsImport } from './AmsImport.js';
 import { afterEach, expect, it, vi } from 'vitest';
-import { FarmSettings, FulfillmentReview, OptionEditor } from './PrintOperations.js';
+import { FarmEntry, FulfillmentReview, OptionEditor } from './PrintOperations.js';
+import { PrinterStatusPanel } from './PrinterStatus.js';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -19,6 +21,36 @@ const option: PrintOption = {
   version: 'option-version', selected: [{ assetId: 'part', versionId: 'asset-version', count: 2 }],
 };
 
+it('keeps selected AMS names through polling and requires a new review after a spool changes', async () => {
+  const slot = { unit: 1, slot: 1, material: 'PLA', color: '#0067BF', estimatedPercent: 81, state: 'loaded' as const };
+  const report: PrinterStatus = {
+    printerId: 'p', connection: 'receiving', lastReportAt: null, job: { state: null, progressPercent: null },
+    activeAttempt: null, external: null, slots: [slot, { ...slot, slot: 2, color: '#CCEECC' }, { ...slot, slot: 3, material: null }],
+  };
+  const reload = vi.fn();
+  const review = (current: PrinterStatus) => <AmsImport settings={settings} printers={settings.printers}
+    report={current} reports={[current]} select={vi.fn()} close={vi.fn()} reload={reload} />;
+  const fetch = vi.fn().mockResolvedValue(Response.json({}));
+  vi.stubGlobal('fetch', fetch);
+  const view = render(review(report));
+  expect(screen.getByText(/Already saved/)).toBeTruthy();
+  expect(screen.getByText(/Missing material or color/)).toBeTruthy();
+  fireEvent.click(screen.getByText('Select all 1'));
+  fireEvent.change(screen.getByLabelText(/Color name for/), { target: { value: 'Ocean' } });
+  view.rerender(review({ ...report, slots: [{ ...slot, estimatedPercent: 80 }] }));
+  expect(screen.getByDisplayValue('Ocean')).toBeTruthy();
+  view.rerender(review({ ...report, slots: [{ ...slot, color: '#FFFFFF' }] }));
+  expect(screen.getByText('Import 1 swatch')).toHaveProperty('disabled', true);
+  expect(fetch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Review current slots'));
+  fireEvent.click(screen.getByText('Select all 1'));
+  fireEvent.click(screen.getByText('Import 1 swatch'));
+  await screen.findByText(/Added 1 swatch. 0 available/);
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ expectedRevision: 8,
+    swatches: [{ material: 'PLA', hex: '#FFFFFF', color: 'White', available: false }] });
+  expect(reload).toHaveBeenCalledOnce();
+});
+
 it('ignores a pre-offline printer response even if it resolves after reconnect', async () => {
   let finishFirst!: (response: Response) => void;
   let finishSecond!: (response: Response) => void;
@@ -26,7 +58,7 @@ it('ignores a pre-offline printer response even if it resolves after reconnect',
     .mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve; }))
     .mockReturnValueOnce(new Promise(resolve => { finishSecond = resolve; }));
   vi.stubGlobal('fetch', fetch);
-  render(<FarmSettings settings={settings} onChanged={vi.fn()} />);
+  render(<PrinterStatusPanel printers={settings.printers} refresh={0} />);
   fireEvent.click(screen.getByText('Printer status and filament'));
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   fireEvent(window, new Event('offline'));
@@ -46,12 +78,15 @@ it('preserves dirty farm inputs but prevents saving them against a refreshed rev
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({}));
   vi.stubGlobal('fetch', fetch);
   const onChanged = vi.fn();
-  const page = render(<FarmSettings settings={settings} onChanged={onChanged} />);
-  fireEvent.click(screen.getByText('Printers and palette'));
+  const entries = ({ revision, printers, swatches }: PrintSettings) => <>
+    <FarmEntry kind="printer" printer={printers[0]} revision={revision} onChanged={onChanged} />
+    <FarmEntry kind="swatch" swatch={swatches[0]} revision={revision} onChanged={onChanged} />
+  </>;
+  const page = render(entries(settings));
   fireEvent.change(screen.getByDisplayValue('Printer A'), { target: { value: 'My printer' } });
   fireEvent.change(screen.getByDisplayValue('Sage'), { target: { value: 'My color' } });
-  page.rerender(<FarmSettings settings={{ revision: 9, printers: [{ ...settings.printers[0], name: 'Printer B' }],
-    swatches: [{ ...settings.swatches[0], color: 'Blue', version: 'new', available: false }] }} onChanged={onChanged} />);
+  page.rerender(entries({ revision: 9, printers: [{ ...settings.printers[0], name: 'Printer B' }],
+    swatches: [{ ...settings.swatches[0], color: 'Blue', version: 'new', available: false }] }));
   expect(screen.getByDisplayValue('My printer')).toBeTruthy();
   expect(screen.getByDisplayValue('My color')).toBeTruthy();
   fireEvent.click(screen.getByText('Save printer'));

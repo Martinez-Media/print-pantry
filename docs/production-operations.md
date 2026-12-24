@@ -53,7 +53,7 @@ requires re-entering provider credentials; database restore alone is insufficien
 Do not print it, commit it, or place it in an image. Development creates a private
 key under ignored `.pantry-data/ai-settings.key` unless a key path is configured.
 
-After deployment, operators open **AI settings**, add OpenAI API credentials or
+After deployment, operators open **Settings → AI**, add OpenAI API credentials or
 a separately authorized GitHub token with Copilot access, refresh account models,
 save a model selection, and choose one default provider. Copilot requires an
 eligible account/subscription and organizational approval where applicable; it
@@ -402,7 +402,7 @@ If the dedicated-database guard rejects the target, correct the URL or
 provision an empty application-only database; do not bypass it.
 
 Legacy indexing is read-only and migration-only. Operators trigger it explicitly
-from **Manage library**, `library index`, or `/api/library/legacy-scan`; there
+from **Settings → Library → Advanced**, `library index`, or `/api/library/legacy-scan`; there
 is no startup scan or scheduler. Managed catalog records come from publication
 and adoption, not legacy scans. Configure ignored directories only
 by directory name with `LEGACY_LIBRARY_IGNORED_DIRS`; do not use path fragments or

@@ -70,13 +70,13 @@ review. An explicitly requested AI organization review can suggest a title;
 display language never triggers a provider call, renames files, changes the host
 locale, or rewrites existing print requests.
 
-Operators can open **Manage library > Import library** (`/import-library`) to
+Operators can open **Settings > Library > Advanced > Bulk import** (`/import-library`) to
 select project roots from a searchable folder tree, review editable categories
 and file paths, and prepare verified recovery and organized intake copies.
 Selections and edits persist across reloads; no prior catalog scan is required.
 Optional **AI organization** adds a separately reviewed proposal before staging.
 Operators configure OpenAI or GitHub Copilot SDK profiles, account models, and a
-site default at **AI settings** (`/settings/ai`). Credentials remain encrypted
+site default at **Settings > AI** (`/settings/ai`). Credentials remain encrypted
 server-side; inventory sharing requires consent, and render sharing is off by
 default. Deterministic imports require no provider. After staging, operators
 can explicitly publish verified copies to the managed catalog, reconcile them,
@@ -128,7 +128,7 @@ An old library is optional and used **only for migration**. Set
 `LEGACY_LIBRARY_HOST_PATH` in Compose to mount it read-only at
 `LEGACY_LIBRARY_ROOT=/mnt/legacy-library`. Outside Compose, set
 `LEGACY_LIBRARY_ROOT` directly. Leave these unset for a fresh managed-only
-installation. Legacy projects remain in **Manage library**, but are hidden
+installation. Legacy projects remain in **Settings > Library > Advanced**, but are hidden
 from normal browsing and cannot serve files or new print requests until
 activation. Restoration hides them again; historical requests are retained
 with `migration_required` file availability.
@@ -136,7 +136,7 @@ with `migration_required` file availability.
 Set `LEGACY_LIBRARY_IGNORED_DIRS` to comma-separated directory **names** to skip
 for your library (for example `recovery,temp,private`). Only explicitly
 configured names are ignored; underscore-prefixed collections remain eligible.
-There is no startup or scheduled legacy scan. In **Manage library**, choose
+There is no startup or scheduled legacy scan. In **Settings > Library > Advanced**, choose
 **Index legacy library for migration**, or use `npm run library -- index`
 with operator credentials. Operator-only `POST /api/library/legacy-scan` starts indexing;
 `GET /api/library/legacy-scan` exposes scan failures and timestamps. Failed,
@@ -214,7 +214,7 @@ and triangle records, with separate bounds on XML and component expansion.
 Interactive geometry is complete up to 250,000 faces; larger supported
 3MF builds return a flagged 75,000-face sample. Unsupported geometry leaves any valid
 static preview and source downloads available according to permissions. The app
-does not scrape external sites; operators can upload files through Imports.
+can suggest public model page titles but never downloads model files automatically.
 
 The operator UI can mark a project folder as an explicit boundary. For a deeper
 collection that the default grouping misclassifies, the same operator-only
@@ -233,16 +233,18 @@ selected-file, queue, and action-history records in restore verification.
 
 ## New-print submissions and import queue
 
-Any signed-in household user can choose **Add New Print**, check a source URL,
-and submit an optional title and notes to **Imports**. Operators can open the
+Requesters choose **Request from a link**, check a source URL,
+and submit an optional title and notes to **Model links**. Operators can open the
 source website, accept the submission into **Awaiting files**, or decline/cancel
 it with a reason. Matching active imports are shared without exposing another
 requester's private submission notes. This queue is separate from the existing
 file-backed print queue.
 
-Operators can now prepare intake storage, upload individual files or ZIPs,
-review deterministic organization and metadata, and publish a new managed
-project. Original uploads are retained separately; publishing does not write
+Operators can choose **Add to library**, paste a new model link, select files or
+ZIPs and choose **Review files**. Check the suggested title and layout before
+publishing, or save just the link for later. Print Pantry tries to read the title
+from supported public model pages. If that fails, it uses the link or filename.
+Original uploads are retained separately; publishing does not write
 to or reorganize the legacy library. Development defaults to ignored
 `.pantry-data/intake` and `.pantry-data/library`; production uses separate
 persistent volumes. No AI key is required. See
@@ -345,7 +347,10 @@ if already queued, then a new request can specify eligible files.
 
 For optional read-only X1 Carbon and AMS reports in the operator queue,
 see [Local printer monitoring](docs/printer-monitoring.md). Monitoring is
-off by default and never updates the manual settings below.
+off by default. To save loaded filament as swatches, choose **Settings >
+Materials & colors > Import from AMS**. Only colors you mark available appear
+in new requests. Use **Settings > Printers > Edit printer** to change availability
+or delete a printer that is no longer assigned or monitored.
 
 `GET /print-settings` provides the shared queue revision, material/color
 swatches and (for operators) named printers. Operators `POST /swatches`

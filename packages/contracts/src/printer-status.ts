@@ -10,6 +10,15 @@ export interface AmsSlot extends SpoolDetails {
   estimatedPercent: number | null;
 }
 
+export interface AmsSwatch {
+  unit: number;
+  slot: number;
+  material: string;
+  hex: string;
+  color: string;
+  available: boolean;
+}
+
 export interface PrinterStatus {
   printerId: string;
   connection: 'disconnected' | 'waiting' | 'receiving' | 'stale';

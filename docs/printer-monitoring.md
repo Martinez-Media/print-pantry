@@ -1,8 +1,7 @@
 # Local printer monitoring
 
 In **Queue → Active work**, operators with at least one named printer can
-expand **Printer status and filament**. Reports are independent of **Printers
-and palette**. They never change printer availability, material choices,
+expand **Printer status and filament**. Reports alone never change printer availability, material choices,
 request status, print attempts or queue order. There is no discovery, cloud
 login, command topic, snapshot request or printer control.
 
@@ -11,6 +10,28 @@ Monitoring is **off by default**. Only the API process reads configuration.
 `{ "printers": [] }` when disabled. When enabled, observations are keyed by
 `printerId`; the UI uses the existing name even after a rename. The API does
 not return addresses, serial numbers, codes, filenames or raw reports.
+
+## Save loaded colors or remove a printer
+
+Open **Settings → Printers → Import from AMS** on a connected printer, or
+choose **Settings → Materials & colors → Import from AMS** and select a printer.
+Select the colors to save. Edit the suggested names if needed: the printer
+reports RGB values, not the manufacturer's color names. Mark individual
+colors **Available for requests** or choose **Offer all selected colors**.
+Otherwise, only operators see them. Importing does not keep swatches in sync
+with later spool changes.
+
+Repeated material/RGB pairs, existing swatches and incomplete readings are
+skipped. `POST /api/printers/:id/swatches` checks `expectedRevision` and all
+selected slots against the latest report before saving them together. If a
+spool or setting changed, review the new readings before retrying.
+
+To remove a printer, open **Edit printer → Delete printer** and confirm.
+Unassign queued jobs and finish or fail active attempts first. Remove any
+monitoring entry and restart the API (unset `BAMBU_CONFIG_FILE` if it was
+the only entry). `DELETE /api/printers/:id` requires `expectedRevision`.
+Past attempts keep their printer names. Retrying after deletion leaves the
+job unassigned. Neither action sends commands to the printer.
 
 ## Match a Studio job to an attempt
 
@@ -37,7 +58,7 @@ in the database. If firmware omits or rewrites the name, continue manually.
 
 ## Configure only after verifying hardware compatibility
 
-1. Create each named printer in **Printers and palette**. Find its `id` in
+1. Create each named printer in **Settings → Printers**. Find its `id` in
    the signed-in operator's `GET /api/print-settings` response. An unavailable
    printer can still be monitored. Assign each ID to only one device.
 2. Obtain the appropriate trusted CA certificate from an independently

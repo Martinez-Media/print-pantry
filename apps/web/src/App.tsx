@@ -6,10 +6,9 @@ import { FilePreview, GalleryPreview, ProjectPreview } from './ProjectPreview.js
 import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
 import { ProjectFileEditor } from './ProjectFileEditor.js';
-import { LibraryManagement } from './LibraryManagement.js';
+import { SettingsPage } from './SettingsPage.js';
 import { LibraryImport } from './LibraryImport.js';
 import { LibraryReviewPage } from './LibraryReview.js';
-import { AiSettings } from './AiSettings.js';
 import type {
   CatalogProjectDetail, CatalogProjectSummary, PrintOption, PrintRequestDetail,
   SessionUser as User, SubmitFulfillment, SubmitPrintRequest,
@@ -633,7 +632,8 @@ function RoutedApp() {
 }
 
 const views = {
-  '/': 'library', '/settings/ai': 'ai-settings', '/import-library': 'library-import', '/library-review': 'library-review',
+  '/': 'library', '/settings': 'printers', '/settings/printers': 'printers', '/settings/materials': 'materials',
+  '/settings/library': 'management', '/settings/ai': 'ai-settings', '/import-library': 'library-import', '/library-review': 'library-review',
   '/manage-library': 'management', '/imports': 'imports', '/requests': 'requests', '/queue': 'requests',
 } as const;
 type View = typeof views[keyof typeof views];
@@ -644,17 +644,17 @@ function WorkspacePage({ view, user }: { view: Exclude<View, 'library'>; user: U
   if (user.role !== 'operator') {
     const reason = {
       'ai-settings': 'AI settings require operator access.',
+      printers: 'Printer management requires operator access.',
+      materials: 'Material management requires operator access.',
       'library-import': 'Library import requires operator access.',
       'library-review': 'Library review requires operator access.',
       management: 'Library management requires operator access.',
     }[view];
     return <main className="content-wrap"><p className="notice notice-error" role="alert">{reason}</p><Link to="/">Back to library</Link></main>;
   }
-  if (view === 'management') return <LibraryManagement request={apiRequest} />;
   if (view === 'library-review') return <LibraryReviewPage />;
-  return <main className="content-wrap">
-    {view === 'library-import' ? <LibraryImport request={apiRequest} /> : <AiSettings request={apiRequest} />}
-  </main>;
+  if (view === 'library-import') return <main className="content-wrap"><LibraryImport request={apiRequest} /></main>;
+  return <SettingsPage section={view} />;
 }
 
 function HouseholdWorkspace({ user, logout, authBusy, authError }: {
@@ -665,7 +665,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
   const projectMatch = matchPath('/projects/:projectId', location.pathname);
   const selectedProjectId = projectMatch?.params.projectId ?? null;
   const activeView = selectedProjectId ? 'library' : Object.entries(views).find(([path]) => path === location.pathname)?.[1];
-  const managingLibrary = activeView === 'management' || activeView === 'library-review' || activeView === 'library-import';
+  const inSettings = activeView === 'management' || activeView === 'library-import' || location.pathname.startsWith('/settings');
   const { searchText, setSearchText, searchTerm, category, fileType, filter, clearFilters, invalidate,
     catalog, catalogLoading, catalogError, catalogEndRef, retry, hasMore, loadMore } =
     useCatalog(activeView === 'library' && !selectedProjectId);
@@ -680,12 +680,10 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
           <span>Print Pantry</span>
         </Link>
         <nav className="topbar-nav" aria-label="Main navigation">
-          <Link className={activeView === 'library' ? 'nav-link active' : 'nav-link'} aria-current={selectedProjectId ? 'location' : activeView === 'library' ? 'page' : undefined} to="/">Library</Link>
+          <Link className={activeView === 'library' || activeView === 'library-review' ? 'nav-link active' : 'nav-link'} aria-current={selectedProjectId || activeView === 'library-review' ? 'location' : activeView === 'library' ? 'page' : undefined} to="/">Library</Link>
           <Link className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'requests' ? 'page' : undefined} to={user.role === 'operator' ? '/queue' : '/requests'}>{user.role === 'operator' ? 'Queue' : 'Requests'}</Link>
-          <Link className={activeView === 'imports' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'imports' ? 'page' : undefined} to="/imports">Imports</Link>
-          {user.role === 'operator' && <Link className={managingLibrary ? 'nav-link active' : 'nav-link'}
-            aria-current={activeView === 'management' ? 'page' : managingLibrary ? 'location' : undefined} to="/manage-library">Manage library</Link>}
-          {user.role === 'operator' && <Link className={activeView === 'ai-settings' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'ai-settings' ? 'page' : undefined} to="/settings/ai">AI settings</Link>}
+          <Link className={activeView === 'imports' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'imports' ? 'page' : undefined} to="/imports">Model links</Link>
+          {user.role === 'operator' && <Link className={inSettings ? 'nav-link active' : 'nav-link'} aria-current={inSettings ? 'location' : undefined} to="/settings/printers">Settings</Link>}
         </nav>
         <div className="account-menu">
           <span className="user-avatar" aria-hidden="true">{user.username.slice(0, 1).toUpperCase()}</span>
@@ -714,10 +712,10 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
             <div className="catalog-title-row">
               <div>
                 <h1 id="catalog-heading">Browse projects</h1>
-                <p className="quiet">Choose from the library or request a model by link.</p>
               </div>
               <div className="catalog-actions">
-                <Link className="button button-primary" to="/imports#add">Add New Print</Link>
+                {user.role === 'operator' && <Link className="button button-outline" to="/library-review">Review names</Link>}
+                <Link className="button button-primary" to="/imports#add">{user.role === 'operator' ? 'Add to library' : 'Request from a link'}</Link>
               </div>
             </div>
 

@@ -46,7 +46,7 @@ function ProviderForm({ profile, busy, save, refresh, remove }: { profile?: AiPr
 export function AiSettings({ request }: { request: Request }) {
   const [params] = useSearchParams();
   const returnValue = params.get('returnTo');
-  const returnTo = returnValue && /^\/import-library(?:\?|$)/.test(returnValue) ? returnValue : '/manage-library';
+  const returnTo = returnValue && /^\/import-library(?:\?|$)/.test(returnValue) ? returnValue : null;
   const [settings, setSettings] = useState<SiteAiSettings | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -67,8 +67,8 @@ export function AiSettings({ request }: { request: Request }) {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update AI settings'); } finally { setBusy(false); }
   }
   return <section className="legacy-import ai-settings" aria-labelledby="ai-settings-title">
-    <Link className="back-link" to={returnTo}><ArrowLeft size={16} /> {returnTo.startsWith('/import-library') ? 'Return to import' : 'Manage library'}</Link>
-    <header className="legacy-heading"><h1 id="ai-settings-title">AI settings</h1><button type="button" className="legacy-icon-button" title="Reload AI settings" aria-label="Reload AI settings" disabled={busy} onClick={() => setReload((value) => value + 1)}><RefreshCw size={18} /></button></header>
+    {returnTo && <Link className="back-link" to={returnTo}><ArrowLeft size={16} /> Return to import</Link>}
+    <header className="legacy-heading"><h2 id="ai-settings-title">AI settings</h2><button type="button" className="legacy-icon-button" title="Reload AI settings" aria-label="Reload AI settings" disabled={busy} onClick={() => setReload((value) => value + 1)}><RefreshCw size={18} /></button></header>
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     {!settings ? <p role="status">Loading AI settings...</p> : <>
       {!settings.encryptedStorageReady && <p className="notice notice-error" role="alert">Configure AI_SETTINGS_KEY_FILE on the server before saving credentials.</p>}
@@ -79,7 +79,6 @@ export function AiSettings({ request }: { request: Request }) {
       {settings.providers.map((profile) => <ProviderForm key={`${profile.id}:${settings.revision}`} profile={profile} busy={busy || !settings.encryptedStorageReady}
         save={(id, value) => command(`providers/${id}`, 'PUT', value)} refresh={(id) => void command(`providers/${id}/models`, 'POST')} remove={(id) => void command(`providers/${id}`, 'DELETE')} />)}
       {adding ? <ProviderForm busy={busy || !settings.encryptedStorageReady} save={(id, value) => command(`providers/${id}`, 'PUT', value)} refresh={() => undefined} remove={() => undefined} /> : <button type="button" className="button button-outline" disabled={busy || !settings.encryptedStorageReady || settings.providers.length >= 8} onClick={() => setAdding(true)}><Plus size={16} /> Add provider</button>}
-      {settings.defaultProviderId && returnTo.startsWith('/import-library') && <Link className="button button-primary" to={returnTo}>Return to import</Link>}
     </>}
   </section>;
 }

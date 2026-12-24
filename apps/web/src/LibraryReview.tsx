@@ -48,7 +48,7 @@ export function LibraryReviewPage() {
   const [params, setParams] = useSearchParams();
   const id = params.get('review');
   return <main className="content-wrap legacy-import review-page">
-    <Link className="back-link" to="/manage-library"><ArrowLeft size={16} /> Manage library</Link>
+    <Link className="back-link" to="/"><ArrowLeft size={16} /> Library</Link>
     <header className="legacy-heading"><div><h1>AI library review</h1>
       <p>Choose how names appear in your library. Your original files, downloads and print history stay the same.</p></div>
       {id && <Link className="button button-outline" to="/library-review">New review</Link>}

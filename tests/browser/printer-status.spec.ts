@@ -5,22 +5,21 @@ import { chooseFiles, read, signIn, test } from './household';
 test('only operators see reported filament, independently of manual settings, on desktop and mobile', async ({ operator, page }) => {
   const name = 'Workshop X1 Carbon';
   const summary = 'Printer status and filament';
-  await operator.getByRole('link', { name: 'Queue', exact: true }).click();
-  await operator.getByText('Printers and palette', { exact: true }).click();
+  await operator.getByRole('link', { name: 'Settings', exact: true }).click();
   const create = operator.getByRole('group', { name: 'New printer' });
   await create.getByLabel('Printer name').fill(name);
   await create.getByLabel('Available').uncheck();
   await create.getByRole('button', { name: 'Add printer' }).click();
-  const original = operator.getByRole('group', { name, exact: true });
-  await expect(original).toBeVisible();
+  const printer = operator.getByRole('region', { name, exact: true });
+  await expect(printer).toBeVisible();
   const before = await read<PrintSettings>(operator, 'print-settings');
   const printerId = before.printers.find(printer => printer.name === name)!.id;
+  await printer.getByRole('link', { name: 'View queue' }).click();
   const disclosure = operator.getByText(summary, { exact: true });
   await disclosure.click();
   await expect(operator.getByText(/Printer monitoring is off/)).toBeVisible();
   await disclosure.click();
   await expect(operator.getByText(/Printer monitoring is off/)).toHaveCount(0);
-  await original.getByLabel('Printer name').fill('Unsaved edit');
   const status: PrinterStatus = {
     printerId, connection: 'receiving', lastReportAt: new Date().toISOString(),
     job: { state: 'RUNNING', progressPercent: 36 }, activeAttempt: null,
@@ -45,13 +44,38 @@ test('only operators see reported filament, independently of manual settings, on
     expect(await list.evaluate(element => element.scrollWidth <= element.clientWidth &&
       element.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
   }
-  await expect(original.getByLabel('Available')).not.toBeChecked();
-  await expect(original.getByLabel('Printer name')).toHaveValue('Unsaved edit');
+  await operator.getByRole('link', { name: 'Manage printers' }).click();
+  await printer.getByText('Edit printer').click();
+  await expect(printer.getByLabel('Available for jobs')).not.toBeChecked();
+  await expect(printer.getByText(/remove it from server monitoring/)).toBeVisible();
+  await printer.getByRole('link', { name: 'Import from AMS' }).click();
+  const review = operator.getByRole('region', { name: 'Import from AMS' });
+  await review.getByText('Skipped slots (7)').click();
+  await expect(review.getByText(/Same as AMS 1/)).toBeVisible();
+  await review.getByRole('button', { name: 'Select all 1' }).click();
+  await expect(review.getByLabel('Available for requests')).not.toBeChecked();
+  await review.getByLabel('Color name for AMS 1 · Slot 1').fill('Sage');
+  await review.getByLabel('Available for requests').check();
+  for (const width of [360, 1280]) {
+    await operator.setViewportSize({ width, height: 800 });
+    await expect(review.getByLabel('Color name for AMS 1 · Slot 1')).toHaveValue('Sage');
+    expect(await operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  const submitted = operator.waitForRequest(`**/api/printers/${printerId}/swatches`);
+  await review.getByRole('button', { name: 'Import 1 swatch' }).click();
+  expect((await submitted).postDataJSON()).toEqual({ expectedRevision: before.revision, swatches: [
+    { unit: 1, slot: 1, material: 'PLA', hex: '#6BAA79', color: 'Sage', available: true },
+  ] });
+  // A mocked browser report is not sufficient: the API must have its own live reading.
+  await expect(review.getByRole('alert')).toContainText('No current AMS report');
   expect(await read<PrintSettings>(operator, 'print-settings')).toEqual(before);
   await signIn(page, 'syntheticrequester');
   await page.getByRole('link', { name: 'Requests', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your requests' })).toBeVisible();
   await expect(page.getByText(summary)).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Settings' })).toHaveCount(0);
+  await page.goto('/settings/materials');
+  await expect(page.getByRole('alert')).toContainText('requires operator access');
 });
 
 test('copying a Studio name and observing a match never drives the printer or finishes the attempt', async ({ operator, page }) => {

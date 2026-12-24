@@ -163,15 +163,15 @@ test('a conflicting printer edit stays blocked until the operator discards the s
   const name = `Fixture printer ${randomUUID()}`;
   const reviewed = `Reviewed ${name}`;
   await signIn(page, 'syntheticoperator');
-  await operator.getByRole('link', { name: 'Queue', exact: true }).click();
-  await operator.getByText('Printers and palette', { exact: true }).click();
+  await operator.getByRole('link', { name: 'Settings', exact: true }).click();
   const create = operator.getByRole('group', { name: 'New printer' });
   await create.getByLabel('Printer name').fill(name);
   await create.getByRole('button', { name: 'Add printer' }).click();
+  await operator.getByRole('region', { name }).getByText('Edit printer').click();
   const original = operator.getByRole('group', { name, exact: true });
   await expect(original).toBeVisible();
-  await page.getByRole('link', { name: 'Queue', exact: true }).click();
-  await page.getByText('Printers and palette', { exact: true }).click();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('region', { name }).getByText('Edit printer').click();
   const draft = page.getByRole('group', { name, exact: true });
   await draft.getByLabel('Printer name').fill('Stale name');
   await original.getByLabel('Printer name').fill(reviewed);
@@ -188,6 +188,11 @@ test('a conflicting printer edit stays blocked until the operator discards the s
   await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
   expect((await read<PrintSettings>(operator, 'print-settings')).printers).toContainEqual(
     expect.objectContaining({ name: reviewed, available: false }));
+  const printer = page.getByRole('region', { name: reviewed });
+  await printer.getByRole('button', { name: 'Delete printer' }).click();
+  await printer.getByRole('button', { name: 'Confirm deletion' }).click();
+  await expect(printer).toHaveCount(0);
+  expect((await read<PrintSettings>(operator, 'print-settings')).printers.map(p => p.name)).not.toContain(reviewed);
 });
 
 test('a reordered second page restarts the catalog, and sign-out clears filters without a reload', async ({ page, operator }) => {
@@ -216,5 +221,5 @@ test('a reordered second page restarts the catalog, and sign-out clears filters 
   await expect(search).toHaveValue('');
   await expect(page.getByText(/^12 of \d+$/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Clear filters' })).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Manage library' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Settings' })).toHaveCount(0);
 });
