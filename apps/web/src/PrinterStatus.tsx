@@ -13,15 +13,43 @@ function Spool({ material, color }: SpoolDetails) {
   </span>;
 }
 
-function Observation({ printer, status }: { printer: Printer; status: PrinterStatus }) {
-  const { job, connection, slots, external, lastReportAt } = status;
+function StudioReference({ attempt }: { attempt: NonNullable<PrinterStatus['activeAttempt']> }) {
+  const [feedback, setFeedback] = useState('');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(attempt.reference);
+      setFeedback('Copied.');
+    } catch {
+      setFeedback('Clipboard unavailable. Select and copy the job name above.');
+    }
+  }
+  return <>
+    <p>Use this exact job name in Bambu Studio for <a href={`#request-${attempt.requestId}`}>request {attempt.requestId.slice(0, 8)}</a>:</p>
+    <code>{attempt.reference}</code>{' '}
+    <button className="button button-small button-outline" type="button" onClick={copy}>Copy job name</button>
+    {feedback && <p role="status">{feedback}</p>}
+  </>;
+}
+
+function Observation({ printer, status, requestedAt }: { printer: Printer; status: PrinterStatus; requestedAt: number }) {
+  const { job, connection, slots, external, lastReportAt, activeAttempt } = status;
+  const [expired, setExpired] = useState<number>();
+  const remaining = activeAttempt?.matchRemainingMs;
+  useEffect(() => {
+    if (!remaining) return;
+    const timer = window.setTimeout(() => setExpired(requestedAt), remaining - (Date.now() - requestedAt));
+    return () => window.clearTimeout(timer);
+  }, [remaining, requestedAt]);
+  const matched = remaining && expired !== requestedAt;
   return <section className="printer-observation">
     <h3>{printer.name}</h3>
     <p><strong>X1 Carbon · {connectionLabel[connection]}</strong>
       {lastReportAt && <> · Last report <time dateTime={lastReportAt}>{new Date(lastReportAt).toLocaleString()}</time></>}
     </p>
+    {activeAttempt && <StudioReference key={activeAttempt.reference} attempt={activeAttempt} />}
     {connection === 'receiving' && <>
-      <p>Job: {job.state?.toLowerCase().replaceAll('_', ' ') ?? 'unknown'}
+      <p>{activeAttempt && <strong>{matched ? 'Matched this attempt. ' : 'No confirmed match. Printer only: '}</strong>}
+        Job: {job.state?.toLowerCase().replaceAll('_', ' ') ?? 'unknown'}
         {job.progressPercent !== null && ` · ${job.progressPercent}%`}</p>
       {slots.length ? <ul aria-label={`${printer.name} AMS slots`}>
         {slots.map(item => <li key={`${item.unit}-${item.slot}`}>
@@ -40,45 +68,74 @@ function Observation({ printer, status }: { printer: Printer; status: PrinterSta
 }
 
 function Reports({ printers }: { printers: Printer[] }) {
-  const [statuses, setStatuses] = useState<PrinterStatus[]>();
+  const [snapshot, setSnapshot] = useState<{ printers: PrinterStatus[]; requestedAt: number }>();
   const [error, setError] = useState('');
   useEffect(() => {
-    const controller = new AbortController();
+    let controller: AbortController;
     let timer: number;
+    function offline() {
+      controller.abort();
+      window.clearTimeout(timer);
+      setError('You’re offline.');
+    }
+    function online() {
+      window.clearTimeout(timer);
+      void refresh();
+    }
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', online);
     async function refresh() {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
       try {
+        const requestedAt = Date.now();
         const result = await apiRequest<{ printers: PrinterStatus[] }>('/api/printer-status', {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
         });
-        if (controller.signal.aborted) return;
-        setStatuses(result.printers);
+        if (signal.aborted) return;
+        const elapsed = Date.now() - requestedAt;
+        for (const { activeAttempt } of result.printers) {
+          if (activeAttempt?.matchRemainingMs && activeAttempt.matchRemainingMs <= elapsed) activeAttempt.matchRemainingMs = null;
+        }
+        setSnapshot({ printers: result.printers, requestedAt });
         setError('');
-        if (!result.printers.length) return;
+        if (!result.printers.length) {
+          unsubscribe();
+          return;
+        }
+        if (!navigator.onLine) return offline();
       } catch (reason) {
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         setError(errorMessage(reason));
       }
       timer = window.setTimeout(refresh, 15_000);
     }
+    function unsubscribe() {
+      controller.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', online);
+    }
     void refresh();
-    return () => { controller.abort(); window.clearTimeout(timer); };
+    return unsubscribe;
   }, []);
   if (error) return <p role="alert">Could not load printer reports: {error} Retrying automatically.</p>;
-  if (!statuses) return <p role="status">Loading printer reports…</p>;
-  if (!statuses.length) return <p>Printer monitoring is off. Manage printers and colors in Printers and palette.</p>;
+  if (!snapshot) return <p role="status">Loading printer reports…</p>;
+  if (!snapshot.printers.length) return <p>Printer monitoring is off. Manage printers and colors in Printers and palette.</p>;
   return <>
     <p>Read only. Reports don’t change the queue, printer availability or palette.</p>
-    {statuses.map(status => {
+    {snapshot.printers.map(status => {
       const printer = printers.find(p => p.id === status.printerId);
-      return printer && <Observation key={printer.id} printer={printer} status={status} />;
+      return printer && <Observation key={printer.id} printer={printer} status={status} requestedAt={snapshot.requestedAt} />;
     })}
   </>;
 }
 
-export function PrinterStatusPanel({ printers }: { printers: Printer[] }) {
+export function PrinterStatusPanel({ printers, refresh }: { printers: Printer[]; refresh: number }) {
   const [open, setOpen] = useState(false);
   return <details className="operation-panel" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>Printer status and filament</summary>
-    {open && <Reports printers={printers} />}
+    {open && <Reports key={refresh} printers={printers} />}
   </details>;
 }

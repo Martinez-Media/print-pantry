@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { PrintOption, PrintSettings } from '@print-pantry/contracts';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FarmSettings, FulfillmentReview, OptionEditor } from './PrintOperations.js';
@@ -18,6 +18,29 @@ const option: PrintOption = {
   projectId: project.id, id: 'kit', name: 'Complete', variantNote: null, isDefault: false, available: true,
   version: 'option-version', selected: [{ assetId: 'part', versionId: 'asset-version', count: 2 }],
 };
+
+it('ignores a pre-offline printer response even if it resolves after reconnect', async () => {
+  let finishFirst!: (response: Response) => void;
+  let finishSecond!: (response: Response) => void;
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { finishSecond = resolve; }));
+  vi.stubGlobal('fetch', fetch);
+  render(<FarmSettings settings={settings} onChanged={vi.fn()} />);
+  fireEvent.click(screen.getByText('Printer status and filament'));
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  fireEvent(window, new Event('offline'));
+  fireEvent(window, new Event('online'));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  await act(async () => finishFirst(Response.json({ printers: [{
+    printerId: 'p', connection: 'receiving', slots: [], job: { state: 'RUNNING', progressPercent: 12 },
+    activeAttempt: { requestId: 'request', reference: 'old', matchRemainingMs: 1000 },
+  }] })));
+  expect(screen.queryByText(/Matched this attempt/)).toBeNull();
+  await act(async () => finishSecond(Response.json({ printers: [] })));
+  expect(screen.getByText(/Printer monitoring is off/)).toBeTruthy();
+});
 
 it('preserves dirty farm inputs but prevents saving them against a refreshed revision', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({}));

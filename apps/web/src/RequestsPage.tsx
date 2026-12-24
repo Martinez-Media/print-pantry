@@ -462,7 +462,7 @@ export function RequestsPage({ user }: { user: SessionUser }) {
           onAction={performAction} onSelectNext={chooseNext} request={request} selectedNextId={selectedNextId} />)}</div>
       </section>)}
       {!!historyPage && (historyPage > 1 || historyTotal > 20) && <nav aria-label="Request history pages"><button disabled={historyPage === 1} onClick={() => setHistoryPage(historyPage - 1)}>Previous history</button> Page {historyPage} <button disabled={historyPage * 20 >= historyTotal} onClick={() => setHistoryPage(historyPage + 1)}>Next history</button></nav>}
-      {settings && !historyPage && !queueDirty && <FarmSettings settings={settings} onChanged={changed} />}
+      {settings && !historyPage && !queueDirty && <FarmSettings settings={settings} onChanged={changed} refresh={refresh} />}
       {!isOperator && <OwnedImports refresh={refresh} />}
     </main>
   );

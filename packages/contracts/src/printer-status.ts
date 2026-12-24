@@ -15,6 +15,11 @@ export interface PrinterStatus {
   connection: 'disconnected' | 'waiting' | 'receiving' | 'stale';
   lastReportAt: string | null;
   job: { state: string | null; progressPercent: number | null };
+  activeAttempt: {
+    requestId: string;
+    reference: string;
+    matchRemainingMs: number | null;
+  } | null;
   slots: AmsSlot[];
   external: SpoolDetails | null;
 }

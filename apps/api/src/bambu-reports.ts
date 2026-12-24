@@ -1,6 +1,7 @@
 import type { AmsSlot, PrinterStatus, SpoolDetails } from '@print-pantry/contracts';
 
 const lifetime = 120_000;
+const filamentFields = new Set(['command', 'sequence_id', 'msg', 'ams', 'vt_tray']);
 type Observation<T> = { value: T; at: number };
 type Spool = {
   material?: Observation<string>;
@@ -59,6 +60,8 @@ export class BambuReports {
   private state?: Observation<string>;
   private progress?: Observation<number>;
   private task?: string;
+  private attemptKey?: Observation<string>;
+  private completeJob = false;
   private external: Spool = {};
   private units = new Map<number, { known: boolean; slots: Slot[] }>();
 
@@ -70,6 +73,15 @@ export class BambuReports {
     if (!record(message) || !record(message.print) || message.print.command !== 'push_status') return false;
     const report = message.print;
     let observed = false;
+    // Unlike printer-wide readings, an association must come from one complete push.
+    if (Object.keys(report).some(field => !filamentFields.has(field))) {
+      const key = typeof report.subtask_name === 'string' && /^PP-([a-f0-9]{32})$/.exec(report.subtask_name);
+      // A delta can invalidate progress without ruling out a duplicate on another printer.
+      if (key) this.attemptKey = { value: key[1], at };
+      else if (typeof report.subtask_name === 'string' && report.subtask_name) this.attemptKey = undefined;
+      this.completeJob = !!key && typeof report.gcode_state === 'string' &&
+        ['RUNNING', 'PAUSE', 'FINISH', 'FAILED'].includes(report.gcode_state) && percent(report.mc_percent) !== null;
+    }
     if (typeof report.subtask_id === 'string' && this.task !== report.subtask_id) {
       this.task = report.subtask_id;
       this.state = this.progress = undefined;
@@ -89,6 +101,11 @@ export class BambuReports {
     if (record(report.ams) && this.updateUnits(report.ams, at)) observed = true;
     if (observed) this.lastReport = at;
     return observed;
+  }
+
+  jobEvidence(now: number) {
+    if (!this.attemptKey || !fresh(this.attemptKey, now) || now < this.attemptKey.at) return null;
+    return { key: this.attemptKey.value, remainingMs: this.completeJob ? this.attemptKey.at + lifetime - now : null };
   }
 
   private updateUnits(ams: Record<string, unknown>, at: number) {
@@ -149,6 +166,7 @@ export class BambuReports {
     const external = details(this.external, now);
     return {
       printerId, connection, lastReportAt: this.lastReport === undefined ? null : new Date(this.lastReport).toISOString(),
+      activeAttempt: null,
       job: connected ? { state: fresh(this.state, now), progressPercent: fresh(this.progress, now) }
         : { state: null, progressPercent: null },
       slots, external: connected && (external.material || external.color) ? external : null,

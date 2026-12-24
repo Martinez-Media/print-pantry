@@ -168,9 +168,9 @@ function FarmEntry({ printer, swatch, kind, revision, onChanged }: { printer?: P
   </fieldset>{draft.feedback}</form>;
 }
 
-export function FarmSettings({ settings, onChanged }: { settings: PrintSettings; onChanged: () => void }) {
+export function FarmSettings({ settings, onChanged, refresh = 0 }: { settings: PrintSettings; onChanged: () => void; refresh?: number }) {
   return <>
-  {settings.printers.length > 0 && <PrinterStatusPanel printers={settings.printers} />}
+  {settings.printers.length > 0 && <PrinterStatusPanel printers={settings.printers} refresh={refresh} />}
   <details className="operation-panel"><summary>Printers and palette</summary>
     <h3>Printers</h3>{settings.printers.map(p => <FarmEntry key={p.id} printer={p} kind="printer" revision={settings.revision} onChanged={onChanged} />)}
     <FarmEntry kind="printer" revision={settings.revision} onChanged={onChanged} />
