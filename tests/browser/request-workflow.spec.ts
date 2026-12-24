@@ -1,6 +1,6 @@
 import { lstat, readFile, realpath, rename } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { expect, type Browser, type Page } from '@playwright/test';
+import { expect, type Browser, type Locator, type Page } from '@playwright/test';
 import { meshMediaType } from '@print-pantry/contracts';
 import { baseURL, chooseFiles as openProject, signIn, syntheticStorage, test } from './household';
 
@@ -12,27 +12,35 @@ test('keeps print controls separated when special requests expand', async ({ ope
   for (const width of [390, 1365]) {
     await operator.setViewportSize({ width, height: 844 });
     const form = operator.getByRole('region', { name: 'Request this print' });
-    await operator.getByLabel('Special request').check();
-    const option = await form.getByLabel('Print option', { exact: true }).boundingBox();
-    const submit = await form.getByRole('button', { name: 'Submit print request' }).boundingBox();
-    const editor = await form.locator('details').filter({ hasText: 'Manage print options' }).boundingBox();
-    expect(option!.height).toBeGreaterThanOrEqual(40);
-    expect(editor!.y - submit!.y - submit!.height).toBeGreaterThanOrEqual(12);
-    await expectMaterialField(operator);
+    await form.getByLabel('Special request').check();
+    const option = form.getByLabel('Print option', { exact: true });
+    expect(await option.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(40);
+    const gap = await form.evaluate(card => {
+      const submit = card.querySelector('.request-form > button[type=submit]')!;
+      const editor = card.querySelector('.operation-panel')!;
+      return editor.getBoundingClientRect().top - submit.getBoundingClientRect().bottom;
+    });
+    expect(gap).toBeGreaterThanOrEqual(12);
+    await expectMaterialField(form);
   }
   await operator.getByRole('link', { name: 'Imports', exact: true }).click();
-  await operator.getByLabel('Special request').check();
-  await expectMaterialField(operator);
+  const link = operator.getByRole('region', { name: 'Add a model link' });
+  await link.getByLabel('Special request').check();
+  await expectMaterialField(link);
 });
 
-async function expectMaterialField(page: Page) {
-  const field = page.getByLabel('Describe your material or color');
-  await expect(field).toBeVisible();
-  const choice = await page.getByLabel('Special request').boundingBox();
-  const description = await field.boundingBox();
-  const notes = await page.getByRole('textbox', { name: /^Notes/ }).first().boundingBox();
-  expect(description!.y - choice!.y - choice!.height).toBeGreaterThanOrEqual(24);
-  expect(description!.width).toBeCloseTo(notes!.width, 0);
+async function expectMaterialField(form: Locator) {
+  const field = form.getByRole('textbox', { name: 'Describe your material or color' });
+  await expect(async () => {
+    const { gap, width, available } = await field.evaluate(input => {
+      const choices = input.closest('fieldset')!.querySelector('.choice-list')!.getBoundingClientRect();
+      const box = input.getBoundingClientRect();
+      return { gap: box.top - choices.bottom, width: box.width, available: choices.width };
+    });
+    expect(available).toBeGreaterThan(0);
+    expect(gap).toBeGreaterThanOrEqual(24);
+    expect(width).toBeCloseTo(available, 0);
+  }).toPass({ timeout: 5_000 });
 }
 
 async function submit(page: Page, fileName: string, note: string) {
