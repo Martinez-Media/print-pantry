@@ -1,6 +1,6 @@
 export function displayNameSql(language = process.env.DISPLAY_LANGUAGE ?? 'en') {
   if (language === 'original') return 'p.name';
-  if (language === 'en') return 'coalesce(p.english_title, p.name)';
+  if (language === 'en') return 'coalesce(p.english_title, p.review_title, p.name)';
   throw new Error('DISPLAY_LANGUAGE must be en or original');
 }
 

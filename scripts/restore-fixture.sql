@@ -39,3 +39,5 @@ SELECT setval('project_id_seq', 1);
 INSERT INTO legacy_import_sessions (id, created_by, snapshot)
 VALUES ('00000000-0000-4000-8000-000000000014', '00000000-0000-4000-8000-000000000006', '{"fixture":"restore"}');
 INSERT INTO site_ai_settings (id, configuration) VALUES ('site', '{"fixture":"restore"}');
+INSERT INTO library_reviews (id, created_by, snapshot)
+VALUES ('00000000-0000-4000-8000-000000000063', '00000000-0000-4000-8000-000000000006', '{"fixture":"restore"}');

@@ -169,6 +169,37 @@ already published projects; the session lists them and lets you restore them.
 This guided workflow is separate from advanced adoption. No source files,
 recovery copies, or managed copies are automatically purged.
 
+### Review published projects
+
+Operators can open **Manage library → AI library review** or start with a
+project's **Review with AI** link. Select up to 20 managed projects (250 files)
+across searches. **Compare locally** saves a private review, not a catalog edit.
+It compares recorded hashes, normalizes obvious spacing and encoded separators,
+and verifies up to 128 MiB of binary STL files (32 MiB each) before comparing
+triangle records without their headers and coordinate spans. Skipped STL files
+are counted. Equal spans do not establish scale or units. Matching parts do
+not establish duplicate projects, especially when slicer packages differ.
+
+**Get AI suggestions** requires separate confirmation and a configured default.
+Only selected titles, categories, file labels, kinds, proposed labels, local
+comparison summaries and review-local keys are shared. No archive names,
+storage paths, hashes, images, file contents or operator notes are sent.
+The model returns incremental findings with evidence, not a replacement plan.
+Each review permits a single inference. Refresh after an interrupted request;
+starting a new review can incur another charge. Local decisions are available
+after an interrupted request times out. Only the creating operator can reopen
+the review; the most recent 20 are listed. Retain the review URL for older ones.
+
+Review each before/after pair separately. **Apply label** sets a catalog
+override, never a disk rename. English translations need explicit confirmation;
+manual English titles take precedence over review titles in English mode.
+File labels follow the current version. Existing downloads retain their
+original filename, path and bytes. Linked resources and backups cannot receive
+file suggestions. New requests use current display labels; historical selections
+remain snapshots. **Undo** removes the approved override without undoing other
+edits. A changed inventory blocks new approvals: start a fresh review.
+**Check manually** findings cannot change files or merge projects.
+
 ### Optional AI organization
 
 Before **Prepare files**, **Generate proposal** appears alongside the AI review

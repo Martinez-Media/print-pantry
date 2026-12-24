@@ -82,7 +82,7 @@ const projectColumns = () => `p.id, ${displayNameSql()} AS name, p.name AS origi
        AND ${previewable} ORDER BY CASE WHEN a.kind = 'image' THEN 0 WHEN lower(a.extension) = '.stl' THEN 1 ELSE 2 END,
         a.sort_order, a.id LIMIT 1)
   ) AS preview_asset_id`;
-const metadataVersionSql = `encode(sha256(convert_to(jsonb_build_array(p.id, p.english_title, p.description,
+const metadataVersionSql = `encode(sha256(convert_to(jsonb_build_array(p.id, p.english_title, p.review_title, p.description,
   p.tags, p.designer, p.source_url, p.license, p.notes)::text, 'UTF8')), 'hex')`;
 const searchableProject = `coalesce(p.name,'') || ' ' || coalesce(p.description,'') ||
   ' ' || coalesce(print_pantry_tags_text(p.tags),'') || ' ' || coalesce(p.designer,'') ||
@@ -277,9 +277,10 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         to_tsvector('simple', ${searchableProject}${user.role === 'operator' ? " || ' ' || coalesce(p.notes,'')" : ''})
           @@ plainto_tsquery('simple', $1)
         OR ${searchableCategory} @@ plainto_tsquery('simple', $1)
-        OR to_tsvector('simple', coalesce(p.english_title,'')) @@ plainto_tsquery('simple', $1)
-        OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id = p.id AND
-          to_tsvector('simple', coalesce(a.name,'')${user.canAccessSourceFiles ? " || ' ' || coalesce(a.project_relative_path,'')" : ''})
+        OR to_tsvector('simple', coalesce(p.english_title,'') || ' ' || coalesce(p.review_title,'')) @@ plainto_tsquery('simple', $1)
+        OR EXISTS (SELECT 1 FROM assets a LEFT JOIN asset_versions av ON av.id=a.current_version_id AND av.asset_id=a.id
+          WHERE a.project_id = p.id AND
+          to_tsvector('simple', coalesce(a.name,'') || ' ' || coalesce(av.display_name,'')${user.canAccessSourceFiles ? " || ' ' || coalesce(a.project_relative_path,'')" : ''})
           @@ plainto_tsquery('simple', $1)))
         AND ($2::text IS NULL OR split_part(c.relative_path, '/', 1) = $2)
         AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id = p.id
@@ -317,10 +318,10 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     const row = await projectById(pool, request.params.id);
     if (!row) return reply.code(404).send({ error: 'Project not found' });
     const assets = await pool.query<AssetRow>(
-      `SELECT a.id, a.project_id, p.storage_kind, a.relative_path, a.project_relative_path, a.name, a.kind,
+      `SELECT a.id, a.project_id, p.storage_kind, a.relative_path, a.project_relative_path, coalesce(v.display_name,a.name) AS name, a.kind,
          a.extension, a.sort_order, a.size_bytes, a.mtime_ms, a.current_version_id,
          a.missing_at, v.validation_error FROM assets a JOIN projects p ON p.id = a.project_id
-         LEFT JOIN asset_versions v ON v.id = a.current_version_id WHERE a.project_id = $1 AND a.storage_kind = 'managed'`,
+         LEFT JOIN asset_versions v ON v.id = a.current_version_id AND v.asset_id=a.id WHERE a.project_id = $1 AND a.storage_kind = 'managed'`,
       [row.id],
     );
     return { project: {

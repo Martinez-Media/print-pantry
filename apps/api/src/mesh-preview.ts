@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
 import { setImmediate } from 'node:timers/promises';
 
@@ -34,6 +35,36 @@ function validPoint([x, y, z]: Point) {
 
 function binaryPoint(buffer: Buffer, offset: number): Point {
   return [buffer.readFloatLE(offset), buffer.readFloatLE(offset + 4), buffer.readFloatLE(offset + 8)];
+}
+
+// Compare complete triangle records, never a sampled preview. STL coordinates
+// have no unit metadata. Equal bounds alone do not establish equal geometry.
+export async function binaryStlEvidence(file: FileHandle, size: number) {
+  if (size < headerBytes || size > maxMeshBytes) return;
+  const header = Buffer.alloc(headerBytes);
+  await readExactly(file, header, headerBytes, 0);
+  const count = binaryStlCount(header, size);
+  if (!count) return;
+  const hash = createHash('sha256');
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  const buffer = Buffer.alloc(Math.min(count, batchSize) * recordBytes);
+  for (let start = 0; start < count; start += batchSize) {
+    const length = Math.min(count - start, batchSize) * recordBytes;
+    await readExactly(file, buffer, length, headerBytes + start * recordBytes);
+    hash.update(buffer.subarray(0, length));
+    for (let offset = 0; offset < length; offset += recordBytes) {
+      for (const at of [12, 24, 36]) {
+        const point = binaryPoint(buffer, offset + at);
+        if (!validPoint(point)) return;
+        for (let axis = 0; axis < 3; axis++) {
+          min[axis] = Math.min(min[axis], point[axis]);
+          max[axis] = Math.max(max[axis], point[axis]);
+        }
+      }
+    }
+    await setImmediate();
+  }
+  return { count, digest: hash.digest('hex'), spans: max.map((v, i) => v - min[i]) };
 }
 
 async function readBinary(file: FileHandle, count: number): Promise<Triangle[]> {

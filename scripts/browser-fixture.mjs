@@ -50,8 +50,16 @@ const provider = createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk;
   const { input } = JSON.parse(body);
-  const { projects } = JSON.parse(input[0].content[0].text);
-  const text = JSON.stringify({ projects: projects.map(({ key, name, category, files }) => ({
+  const { projects, comparisons } = JSON.parse(input[0].content[0].text);
+  const text = comparisons ? JSON.stringify({ findings: projects.flatMap(({ key, files }) => {
+    const file = files.find(f => f.name === 'Cable Giude.stl');
+    if (!file) return [];
+    const evidence = files.map(f => f.key);
+    return [
+      { project: key, file: null, action: 'title', suggestion: 'Desk Cable Guide', reason: 'Both models identify the desk guide.', evidence },
+      { project: key, file: file.key, action: 'file', suggestion: 'Cable Guide.stl', reason: 'Correct spelling matches the STEP file and title.', evidence },
+    ];
+  }) }) : JSON.stringify({ projects: projects.map(({ key, name, category, files }) => ({
     key, name: name.replace('(+Video', '(+ Video'), category, englishTitle: 'Cable Holder M3 (+ Video)',
     paths: files.map(({ id, path, locked }) => ({ id, path: locked ? path : path.replace(' final-FINAL', '') })),
   })) });
@@ -111,6 +119,7 @@ try {
   } finally { await db.end(); }
   const projects = [
     ['Desk Tray', ['part 01.stl', 'part 02.stl']], ['Cable Clip', ['clip.stl']],
+    ['Cable Guide', ['Cable Giude.stl', 'Desk Cable Guide.step', 'Desk Cable Guide.stl']],
     ...Array.from({ length: 13 }, (_, index) => [`Boundary ${String(index + 1).padStart(2, '0')}`, ['sample.stl']]),
   ];
   for (const [name, files] of projects) {

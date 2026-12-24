@@ -9,6 +9,14 @@ export const siteAiSettings = pgTable('site_ai_settings', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [check('site_ai_settings_singleton_check', sql`${table.id} = 'site'`)]);
 
+export const libraryReviews = pgTable('library_reviews', {
+  id: uuid('id').primaryKey(),
+  createdBy: uuid('created_by').notNull().references(() => users.id),
+  revision: integer('revision').notNull().default(0),
+  snapshot: jsonb('snapshot').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, table => [index('library_reviews_created_idx').on(table.createdAt)]);
+
 const projectIdType = customType<{ data: string; driverData: string }>({
   dataType: () => 'bigint',
   fromDriver: (value) => String(value),
@@ -240,6 +248,7 @@ export const projects = pgTable('projects', {
   relativePath: text('relative_path').notNull(),
   name: text('name').notNull(),
   englishTitle: varchar('english_title', { length: 256 }),
+  reviewTitle: varchar('review_title', { length: 256 }),
   description: text('description'),
   tags: text('tags').array().notNull().default([]),
   designer: text('designer'),
@@ -294,6 +303,7 @@ export const assets = pgTable('assets', {
 export const assetVersions = pgTable('asset_versions', {
   id: uuid('id').primaryKey().defaultRandom(),
   assetId: uuid('asset_id').notNull().references(() => assets.id),
+  displayName: varchar('display_name', { length: 256 }),
   contentHash: text('content_hash').notNull(),
   sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
   mtimeMs: bigint('mtime_ms', { mode: 'number' }).notNull(),

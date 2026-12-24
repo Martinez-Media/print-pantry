@@ -7,6 +7,7 @@ import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
 import { LibraryManagement } from './LibraryManagement.js';
 import { LibraryImport } from './LibraryImport.js';
+import { LibraryReviewPage } from './LibraryReview.js';
 import { AiSettings } from './AiSettings.js';
 import type {
   CatalogProjectDetail, CatalogProjectSummary, PrintOption, PrintRequestDetail,
@@ -470,6 +471,7 @@ function ProjectDetail({
         </div>
         {isOperator && (
           <div className="operator-actions">
+            <Link className="button button-outline" to={`/library-review?project=${project.id}`}>Review with AI</Link>
             <button className="button button-quiet" disabled={actionBusy} onClick={() => setEditing((value) => !value)} type="button">
               {editing ? 'Close editor' : 'Edit metadata'}
             </button>
@@ -615,7 +617,7 @@ function RoutedApp() {
 }
 
 const views = {
-  '/': 'library', '/settings/ai': 'ai-settings', '/import-library': 'library-import',
+  '/': 'library', '/settings/ai': 'ai-settings', '/import-library': 'library-import', '/library-review': 'library-review',
   '/manage-library': 'management', '/imports': 'imports', '/requests': 'requests', '/queue': 'requests',
 } as const;
 type View = typeof views[keyof typeof views];
@@ -627,11 +629,13 @@ function WorkspacePage({ view, user }: { view: Exclude<View, 'library'>; user: U
     const reason = {
       'ai-settings': 'AI settings require operator access.',
       'library-import': 'Library import requires operator access.',
+      'library-review': 'Library review requires operator access.',
       management: 'Library management requires operator access.',
     }[view];
     return <main className="content-wrap"><p className="notice notice-error" role="alert">{reason}</p><Link to="/">Back to library</Link></main>;
   }
   if (view === 'management') return <LibraryManagement request={apiRequest} />;
+  if (view === 'library-review') return <LibraryReviewPage />;
   return <main className="content-wrap">
     {view === 'library-import' ? <LibraryImport request={apiRequest} /> : <AiSettings request={apiRequest} />}
   </main>;
@@ -662,7 +666,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
           <Link className={activeView === 'library' ? 'nav-link active' : 'nav-link'} to="/">Library</Link>
           <Link className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} to={user.role === 'operator' ? '/queue' : '/requests'}>{user.role === 'operator' ? 'Queue' : 'Requests'}</Link>
           <Link className={activeView === 'imports' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'imports' ? 'page' : undefined} to="/imports">Imports</Link>
-          {user.role === 'operator' && <Link className={activeView === 'management' ? 'nav-link active' : 'nav-link'}
+          {user.role === 'operator' && <Link className={activeView === 'management' || activeView === 'library-review' ? 'nav-link active' : 'nav-link'}
             aria-current={activeView === 'management' ? 'page' : undefined} to="/manage-library">Manage library</Link>}
           {user.role === 'operator' && <Link className={activeView === 'ai-settings' ? 'nav-link active' : 'nav-link'} to="/settings/ai">AI settings</Link>}
         </nav>
