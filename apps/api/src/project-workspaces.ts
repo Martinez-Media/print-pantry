@@ -19,6 +19,7 @@ import { checkFolder, checkName, copyVerified, createFolder, entries, fingerprin
 
 type Observation = {
   name: string; stamp: string; since: number; pending: boolean; error: string | null;
+  limitedAt?: number;
 };
 type Workspace = {
   project_id: string; id: string; enabled_by: string; storage: FolderStorage;
@@ -99,6 +100,12 @@ async function scan(pool: Pool, client: PoolClient, options: WorkspaceOptions, r
     const names = await entries(directory);
     let remaining = importLimits.uploadBytes, slots = 4;
     for (const name of names.values()) {
+      try { checkName(name); }
+      catch (error) {
+        if (!(error instanceof IntakeError)) throw error;
+        files.push({ name, stamp: '', since: Date.now(), pending: false, error: error.message });
+        continue;
+      }
       const full = join(directory, name);
       const stat = await lstat(full, { bigint: true });
       const stamp = fingerprint(stat);
@@ -106,6 +113,7 @@ async function scan(pool: Pool, client: PoolClient, options: WorkspaceOptions, r
       const file: Observation = last ?? { name, stamp, since: Date.now(), pending: true, error: null };
       files.push(file);
       const size = Number(stat.size);
+      if (file.limitedAt !== undefined && file.limitedAt !== revision) file.pending = true;
       if (!file.pending || Date.now() - file.since < 10_000) continue;
       if (!size || size > importLimits.uploadBytes) {
         file.error = 'Save a nonempty model up to 256 MiB.';
@@ -133,8 +141,10 @@ async function scan(pool: Pool, client: PoolClient, options: WorkspaceOptions, r
         });
         file.pending = false;
         file.error = null;
+        delete file.limitedAt;
       } catch (error) {
-        if (!(error instanceof InvalidMeshError || error instanceof Invalid3mfError)) throw error;
+        if (error instanceof IntakeError && error.status === 413) file.limitedAt = revision;
+        else if (!(error instanceof InvalidMeshError || error instanceof Invalid3mfError)) throw error;
         file.pending = false;
         file.error = issue(error);
       }

@@ -124,7 +124,6 @@ export async function entries(directory: string) {
       throw new IntakeError('Remove links, subfolders and special files. Save models directly in the working folder.', 422);
     }
     if (!candidate(entry.name)) continue;
-    checkName(entry.name);
     const key = pathKey(entry.name);
     if (names.has(key)) throw new IntakeError('Rename files that differ only in case or Unicode spelling.', 409);
     names.set(key, entry.name);

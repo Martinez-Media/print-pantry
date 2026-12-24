@@ -432,6 +432,33 @@ describe('read-only library management and saved migration dry runs', () => {
       } finally { await fixture.close(); }
     });
 
+    it('reports individual file errors without starving other saves, even when a model exceeds remaining intake space', async () => {
+      const fixture = await workingFolder();
+      const { owner, tick, status } = fixture;
+      const clock = vi.spyOn(Date, 'now');
+      const originalLimit = importStorage.importLimits.totalBytes;
+      try {
+        const { directory } = await fixture.enable();
+        importStorage.importLimits.totalBytes = stl.length;
+        await writeFile(join(directory, 'aux.stl'), stl);
+        await writeFile(join(directory, 'invalid.stl'), 'incomplete');
+        await writeFile(join(directory, 'too-large.3mf'), model('too much data'));
+        await writeFile(join(directory, 'small.stl'), stl);
+        await tick();
+        clock.mockReturnValue(Date.now() + 11_000);
+        await tick();
+        await tick();
+        expect((await list(owner.id)).edits.map(edit => edit.name)).toEqual(['small.stl']);
+        const folder = (await status()).folder!;
+        expect(folder.error).toBeNull();
+        expect(folder.files.filter(file => file.error).map(file => file.name).sort()).toEqual(['aux.stl', 'invalid.stl', 'too-large.3mf']);
+      } finally {
+        importStorage.importLimits.totalBytes = originalLimit;
+        clock.mockRestore();
+        await fixture.close();
+      }
+    });
+
     it('rejects a save replaced during intake and retries its settled replacement only once', async () => {
       const fixture = await workingFolder();
       const { owner, post, tick } = fixture;

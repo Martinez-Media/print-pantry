@@ -1,0 +1,50 @@
+import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { expect } from '@playwright/test';
+import type { ProjectEdits } from '@print-pantry/contracts';
+import { openProject, read, signIn, syntheticStorage, test } from './household';
+
+test('an operator can edit a separate working copy and see the automatic private draft without a legacy scan', async ({ operator, page }, testInfo) => {
+  test.setTimeout(100_000);
+  const { fixture } = await syntheticStorage();
+  await openProject(operator, 'Boundary 09');
+  const id = new URL(operator.url()).pathname.split('/').at(-1)!;
+  await operator.getByRole('button', { name: 'Add or manage files' }).click();
+  const panel = operator.getByRole('region', { name: 'Bambu Studio working folder' });
+  const click = (name: string) => panel.getByRole('button', { name, exact: true }).click();
+  await click('Enable working folder');
+  await click('Copy to folder');
+  const path = panel.getByLabel('sample.stl path', { exact: true });
+  await expect(path).toHaveValue(new RegExp(`^/Volumes/Synthetic Work/project-${id}-[a-f0-9-]+/sample\\.stl$`));
+  const folder = basename(await panel.getByLabel('working folder path', { exact: true }).inputValue());
+  const working = join(fixture, 'working', folder, 'sample.stl');
+  expect(await realpath(working)).toBe(working);
+  const download = await panel.getByRole('link', { name: 'Download original' }).getAttribute('href');
+  expect(download).toMatch(/^\/api\/catalog\/assets\/[a-f0-9-]+\/download\?versionId=/);
+  const original = await (await operator.request.get(download!)).body();
+  expect(await readFile(working)).toEqual(original);
+  for (const width of [1365, 390]) {
+    await operator.setViewportSize({ width, height: 844 });
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    await panel.screenshot({ path: testInfo.outputPath(`working-folder-${width}.png`) });
+  }
+  const edited = Buffer.from(original.toString().replace('vertex 10', 'vertex 12'));
+  expect(edited.equals(original)).toBe(false);
+  await writeFile(working, edited);
+  await signIn(page, 'syntheticrequester');
+  await openProject(page, 'Boundary 09');
+  await expect(page.getByRole('region', { name: 'Bambu Studio working folder' })).toHaveCount(0);
+  expect((await page.request.get(`/api/catalog/projects/${id}/workspace`)).status()).toBe(403);
+  await expect(operator.getByText('Proposed name: sample (edit 1).stl')).toBeVisible({ timeout: 65_000 });
+  const { edits } = await read<ProjectEdits>(operator, `catalog/projects/${id}/edits`);
+  expect(edits).toHaveLength(1);
+  expect(edits[0].publishedAt).toBeNull();
+  expect(await (await operator.request.get(edits[0].downloadUrl)).body()).toEqual(edited);
+  expect((await page.request.get(edits[0].downloadUrl)).status()).toBe(403);
+  expect(await (await operator.request.get(download!)).body()).toEqual(original);
+  await click('Check folder now');
+  await expect(panel.getByText('Folder checked.')).toBeVisible();
+  await click('Disconnect and keep files');
+  await expect(panel.getByRole('button', { name: 'Enable working folder' })).toBeVisible();
+  expect(await readFile(working)).toEqual(edited);
+});
