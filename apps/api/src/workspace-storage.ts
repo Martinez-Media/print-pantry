@@ -14,8 +14,8 @@ export type WorkspaceOptions = EditOptions & {
 };
 
 // Bind mounts can hide a nested source behind unrelated container paths.
-async function checkMounts(paths: string[]) {
-  const mounts = (await readFile('/proc/self/mountinfo', 'utf8')).trim().split('\n').map(line => {
+export function checkMounts(paths: string[], mountInfo: string) {
+  const mounts = mountInfo.trim().split('\n').map(line => {
     const [, , device, source, target] = line.split(' ');
     const decode = (path: string) => path.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
     return { device, source: decode(source), target: decode(target) };
@@ -24,6 +24,11 @@ async function checkMounts(paths: string[]) {
     const mount = mounts.find(m => m.target === '/' || path === m.target || path.startsWith(`${m.target}/`))!;
     return { device: mount.device, path: join(mount.source, path.slice(mount.target.length)) };
   });
+  for (const mount of mounts) {
+    if (paths.slice(1).some(root => mount.target.startsWith(`${root}/`))) {
+      others.push({ device: mount.device, path: mount.source });
+    }
+  }
   if (others.some(other => workspace.device === other.device && overlappingPaths(workspace.path, other.path)) ||
       mounts.some(m => m.target.startsWith(`${paths[0]}/`))) {
     throw new IntakeError('The working folder must use a separate, non-nested mount without submounts.', 503);
@@ -52,7 +57,7 @@ async function workspaceRoot(options: WorkspaceOptions, projectPath: string) {
       (workspace.dev === other.dev && workspace.ino === other.ino))) {
     throw new IntakeError('Keep the working folder separate from managed files, originals and intake.', 503);
   }
-  await checkMounts([workspace.path, ...protectedRoots.map(other => other.path)]);
+  checkMounts([workspace.path, ...protectedRoots.map(other => other.path)], await readFile('/proc/self/mountinfo', 'utf8'));
   return { workspace, edits };
 }
 
@@ -115,9 +120,9 @@ export function checkName(name: string) {
   portablePath(name);
 }
 
-export async function entries(directory: string) {
+export async function entries(directory: string, reserveCopy = false) {
   const names = new Map<string, string>();
-  let count = 0;
+  let count = reserveCopy ? 1 : 0;
   for await (const entry of await opendir(directory)) {
     if (++count > 150) throw new IntakeError('Keep at most 150 entries in the working folder.', 413);
     if (entry.isSymbolicLink() || (!entry.isFile() && !isOsMetadata(entry.name))) {
@@ -142,7 +147,8 @@ export async function readStableFile(path: string, expected: string, size: numbe
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const unchanged = async () => {
-      if (fingerprint(await file.stat({ bigint: true })) !== expected ||
+      const current = await file.stat({ bigint: true });
+      if (current.size !== BigInt(size) || fingerprint(current) !== expected ||
           fingerprint(await lstat(path, { bigint: true })) !== expected) {
         throw new IntakeError('Save in progress. Wait for the next check.', 409);
       }
@@ -162,7 +168,7 @@ async function digest(file: FileHandle, size: number) {
 
 export async function copyVerified(directory: string, handle: FileHandle, name: string, source: FileHandle,
   size: number, expectedHash: string, recheck: () => Promise<void>) {
-  const names = await entries(directory);
+  const names = await entries(directory, true);
   if (names.has(pathKey(name))) throw new IntakeError('A working file with this name already exists. Nothing was replaced.', 409);
   if (names.size >= importLimits.uploads) throw new IntakeError('Keep at most 50 models in the working folder.', 413);
   const temporary = join(directory, `.pantry-${randomUUID()}`);

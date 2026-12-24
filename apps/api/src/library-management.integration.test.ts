@@ -441,6 +441,17 @@ describe('read-only library management and saved migration dry runs', () => {
       } finally { await fixture.close(); }
     });
 
+    it('refuses a copy that would take the folder past the scan entry limit', async () => {
+      const fixture = await workingFolder();
+      try {
+        const { directory, command, copy } = await fixture.enable();
+        for (let i = 0; i < 150; i++) await writeFile(join(directory, `.placeholder-${i}`), '');
+        expect((await fixture.post('copy', copy)).statusCode).toBe(413);
+        expect((await fixture.post('refresh', command)).statusCode).toBe(200);
+        expect(await readdir(directory)).toHaveLength(150);
+      } finally { await fixture.close(); }
+    });
+
     it('reports individual file errors without starving other saves, even when a model exceeds remaining intake space', async () => {
       const fixture = await workingFolder();
       const { owner, tick, status } = fixture;

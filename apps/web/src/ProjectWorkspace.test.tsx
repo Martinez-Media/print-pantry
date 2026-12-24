@@ -34,7 +34,7 @@ it('defers a new draft until the editor is idle, preserves the selected file and
   vi.stubGlobal('fetch', fetch);
   const project = { id: '123', files: [source, { ...source, id: 'extra', name: 'extra.stl', relativePath: 'extra.stl' }] };
   const onEditsChanged = vi.fn();
-  const editor = (busy: boolean) => <ProjectWorkspace project={project} operatorId="op" revision={5} editorBusy={busy}
+  const editor = (busy: boolean, revision = 5) => <ProjectWorkspace project={project} operatorId="op" revision={revision} editorBusy={busy}
     onEditsChanged={onEditsChanged} />;
   const view = render(editor(true));
   await act(() => vi.advanceTimersByTimeAsync(0));
@@ -42,13 +42,19 @@ it('defers a new draft until the editor is idle, preserves the selected file and
   fireEvent.change(screen.getByLabelText('Starting file'), { target: { value: 'extra' } });
   view.rerender(editor(false));
   expect(onEditsChanged).toHaveBeenCalledTimes(1);
+  view.rerender(editor(true));
+  view.rerender(editor(false));
+  expect(onEditsChanged).toHaveBeenCalledTimes(1);
   await act(() => vi.advanceTimersByTimeAsync(15_000));
   expect(fetch).toHaveBeenCalledTimes(2);
-  expect(onEditsChanged).toHaveBeenCalledTimes(1);
+  expect(onEditsChanged).toHaveBeenCalledTimes(2);
+  view.rerender(editor(false, 6));
+  await act(() => vi.advanceTimersByTimeAsync(15_000));
+  expect(onEditsChanged).toHaveBeenCalledTimes(2);
   expect(screen.getByDisplayValue('extra.stl')).toBeTruthy();
   view.unmount();
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 it('opts in explicitly, pins the source version and keeps a selectable Mac path when clipboard access fails', async () => {

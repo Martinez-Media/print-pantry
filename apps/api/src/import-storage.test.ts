@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -9,6 +9,7 @@ import {
   safeDirectory, storageKey, validatePlanPaths, validateStorage,
 } from './import-storage.js';
 import { fixtureZip } from './import-fixture.js';
+import { checkMounts, fingerprint, readStableFile } from './workspace-storage.js';
 
 const roots: string[] = [];
 async function root() {
@@ -19,6 +20,23 @@ async function root() {
 afterEach(async () => { for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true }); });
 
 describe('bounded original intake and deterministic organization', () => {
+  it('rejects a working tree also mounted beneath a protected root, even via a different device from that root', () => {
+    const paths = ['/working', '/managed', '/intake', '/legacy'];
+    const mounts = '1 0 0:1 / / rw - overlay overlay rw\n2 1 8:2 /work /working rw - ext4 disk rw';
+    expect(() => checkMounts(paths, mounts)).not.toThrow();
+    for (const root of paths.slice(1)) {
+      expect(() => checkMounts(paths, `${mounts}\n3 1 8:2 /work/models ${root}/extra rw - ext4 disk rw`))
+        .toThrow('non-nested mount');
+    }
+  });
+
+  it('rejects appended bytes even if the original prefix and the latest fingerprint match', async () => {
+    const path = join(await root(), 'working.stl');
+    await writeFile(path, 'model plus appended bytes');
+    const stamp = fingerprint(await lstat(path, { bigint: true }));
+    await expect(readStableFile(path, stamp, 5, async () => {})).rejects.toMatchObject({ status: 409 });
+  });
+
   it('supports managed imports without a legacy root while still rejecting overlapping writable roots', async () => {
     const directory = await root();
     const storage = { intakeRoot: join(directory, 'intake'), managedRoot: join(directory, 'managed') };

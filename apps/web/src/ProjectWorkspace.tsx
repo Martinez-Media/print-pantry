@@ -45,7 +45,7 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
   const [selected, setSelected] = useState('');
   const [retry, setRetry] = useState(0);
   const active = useRef<AbortController | null>(null);
-  const observed = useRef(revision);
+  const observed = useRef<ProjectWorkspaceStatus | undefined>(undefined);
   const [accessLost, setAccessLost] = useState(false);
   useEffect(() => {
     if (accessLost && !editorBusy) onAccessLost?.();
@@ -59,8 +59,9 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
     } else notify(errorMessage(reason));
   }
   useEffect(() => {
-    if (!status?.folder || editorBusy || status.revision <= Math.max(revision, observed.current)) return;
-    observed.current = status.revision;
+    // Retry on the next poll, not every render, if the edit history request failed.
+    if (!status?.folder || editorBusy || status.revision <= revision || status === observed.current) return;
+    observed.current = status;
     onEditsChanged();
   }, [editorBusy, onEditsChanged, revision, status]);
 
