@@ -67,7 +67,7 @@ function Observation({ printer, status, requestedAt }: { printer: Printer; statu
   </section>;
 }
 
-function Reports({ printers }: { printers: Printer[] }) {
+export function usePrinterReports() {
   const [snapshot, setSnapshot] = useState<{ printers: PrinterStatus[]; requestedAt: number }>();
   const [error, setError] = useState('');
   useEffect(() => {
@@ -120,11 +120,15 @@ function Reports({ printers }: { printers: Printer[] }) {
     void refresh();
     return unsubscribe;
   }, []);
+  return { snapshot: error ? undefined : snapshot, error };
+}
+
+function Reports({ printers }: { printers: Printer[] }) {
+  const { snapshot, error } = usePrinterReports();
   if (error) return <p role="alert">Could not load printer reports: {error} Retrying automatically.</p>;
   if (!snapshot) return <p role="status">Loading printer reports…</p>;
-  if (!snapshot.printers.length) return <p>Printer monitoring is off. Manage printers and colors in Printers and palette.</p>;
+  if (!snapshot.printers.length) return <p>Printer monitoring is off.</p>;
   return <>
-    <p>Read only. Reports don’t change the queue, printer availability or palette.</p>
     {snapshot.printers.map(status => {
       const printer = printers.find(p => p.id === status.printerId);
       return printer && <Observation key={printer.id} printer={printer} status={status} requestedAt={snapshot.requestedAt} />;

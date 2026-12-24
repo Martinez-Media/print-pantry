@@ -7,8 +7,53 @@ import { read, signIn, syntheticStorage, test } from './household';
 
 test.setTimeout(90_000);
 
+test('an operator reviews a link and files together, retries a lost upload and publishes only once', async ({ operator }) => {
+  const unique = `caddy${randomUUID().replaceAll('-', '')}`;
+  const url = `https://example.invalid/model/123-${unique}`;
+  const file = { name: 'Caddy.stl', mimeType: 'application/octet-stream',
+    buffer: Buffer.from(`solid ${unique}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 7 0\nendloop\nendfacet\nendsolid ${unique}\n`) };
+  const uploads: string[] = [];
+  await operator.route('**/api/imports/*/files?*', async route => {
+    uploads.push(new URL(route.request().url()).searchParams.get('uploadKey')!);
+    if (uploads.length !== 1) return route.continue();
+    const saved = await route.fetch();
+    expect(saved.ok()).toBe(true);
+    await route.abort('failed');
+  });
+  await operator.setViewportSize({ width: 360, height: 780 });
+  const add = async () => {
+    await operator.getByRole('link', { name: 'Add to library' }).click();
+    await operator.getByLabel('Source URL').fill(url);
+    await operator.getByLabel('Files or ZIP archives').setInputFiles(file);
+    expect(await operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await operator.getByRole('button', { name: 'Review files', exact: true }).click();
+  };
+  const [created] = await Promise.all([operator.waitForResponse('**/api/imports', { timeout: 10_000 }), add()]);
+  const { request } = await created.json() as { request: ImportRequest };
+  expect(request.status).toBe('awaiting_files');
+  await operator.getByRole('button', { name: 'Retry preparation' }).click({ timeout: 10_000 });
+  const publish = operator.getByRole('button', { name: 'Publish to managed library' });
+  await expect(publish).toBeEnabled();
+  expect(uploads).toEqual([expect.any(String), uploads[0]]);
+  const intake = () => read<ImportIntakeResult>(operator, `imports/${request.id}/intake`);
+  const preview = await intake();
+  expect(preview.intake.uploads).toHaveLength(1);
+  expect(preview.intake.plan?.metadata.name).toBe(unique);
+  expect(preview.projectId).toBeUndefined();
+  await operator.getByText(/Review file layout/).click();
+  await expect(operator.getByLabel('Proposed path for Caddy.stl')).toHaveValue('models/Caddy.stl');
+  expect(await operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await publish.click();
+  await operator.getByRole('link', { name: 'View library project' }).first().click();
+  expect((await intake()).projectId).toBeTruthy();
+  await operator.goto('/');
+  await add();
+  await expect(operator.getByText(/No files were uploaded/)).toBeVisible();
+  expect(uploads).toHaveLength(2);
+});
+
 async function submitLink(page: Page, title: string, url: string, intent: 'save' | 'print') {
-  await page.getByRole('link', { name: 'Imports', exact: true }).click();
+  await page.getByRole('link', { name: 'Model links', exact: true }).click();
   await page.getByLabel('Source URL').fill(url);
   await page.getByLabel('Title (optional)').fill(title);
   if (intent === 'save') await page.getByLabel('Save to library only').check();
@@ -19,7 +64,7 @@ async function submitLink(page: Page, title: string, url: string, intent: 'save'
   }
   await page.getByRole('button', { name: 'Check source' }).click();
   const submitted = page.waitForResponse('**/api/imports');
-  await page.getByRole('button', { name: 'Submit import' }).click();
+  await page.getByRole('button', { name: 'Submit link' }).click();
   const result = await submitted;
   expect(result.status()).toBe(201);
   const { request }: { request: ImportRequest } = await result.json();
@@ -39,7 +84,7 @@ test('the 101st submission blocks cancellation and a late join invalidates the r
   };
   // Bury the original requester beyond the operator's first page.
   for (let i = 0; i < 100; i++) await follow(`Operator note ${i}`);
-  await operator.getByRole('link', { name: 'Imports', exact: true }).click();
+  await operator.getByRole('link', { name: 'Model links', exact: true }).click();
   const card = operator.getByRole('article', { name: title });
   const cancel = card.getByRole('button', { name: 'Cancel import for everyone' });
   const confirm = card.getByRole('button', { name: 'Confirm cancel' });
@@ -78,7 +123,7 @@ test('a reviewed multi-file upload survives mount replacement and publishes the 
   const unique = `spindle${randomUUID().replaceAll('-', '')}`;
   const title = `Fixture ${unique}`;
   const id = await submitLink(page, title, `https://example.invalid/spindle/${randomUUID()}`, 'print');
-  await operator.getByRole('link', { name: 'Imports', exact: true }).click();
+  await operator.getByRole('link', { name: 'Model links', exact: true }).click();
   const card = operator.getByRole('article', { name: title });
   const button = (name: string) => card.getByRole('button', { name, exact: true });
   await button('Accept — Awaiting files').click();

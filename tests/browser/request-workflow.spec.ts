@@ -23,8 +23,9 @@ test('keeps print controls separated when special requests expand', async ({ ope
     expect(gap).toBeGreaterThanOrEqual(12);
     await expectMaterialField(form);
   }
-  await operator.getByRole('link', { name: 'Imports', exact: true }).click();
+  await operator.getByRole('link', { name: 'Model links', exact: true }).click();
   const link = operator.getByRole('region', { name: 'Add a model link' });
+  await link.getByLabel('Request a print').check();
   await link.getByLabel('Special request').check();
   await expectMaterialField(link);
 });

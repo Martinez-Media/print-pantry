@@ -8,7 +8,8 @@ import { MqttClient } from 'mqtt';
 import type { FastifyInstance } from 'fastify';
 import type { PrinterStatus } from '@print-pantry/contracts';
 import type { createAuth } from './auth.js';
-import { type Pool, uuid } from './print-core.js';
+import { type Pool, RequestError, uuid } from './print-core.js';
+import { registerPrinterActions } from './print-settings.js';
 import { BambuReports, record } from './bambu-reports.js';
 
 interface Device {
@@ -139,6 +140,10 @@ export function registerPrinterStatus(server: FastifyInstance, pool: Pool, auth:
     }
   });
   server.addHook('onClose', async () => { await Promise.all(listeners.map(listener => listener.close())); });
+  registerPrinterActions(server, pool, auth, id => {
+    if (unavailable) throw new RequestError(503, 'Check printer monitoring settings before making this change.');
+    return listeners.find(listener => listener.printerId === id)?.snapshot(Date.now()).status;
+  });
   server.get('/printer-status', { preHandler: auth.operatorOnly }, async (_request, reply) => {
     if (unavailable) return reply.code(503).send({ error: 'Printer monitoring unavailable. Check server configuration.' });
     if (!listeners.length) return { printers: [] };

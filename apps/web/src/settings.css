@@ -1,0 +1,72 @@
+.settings-page { padding-block: 2rem 4rem; overflow-wrap: anywhere; }
+.settings-page h1 { margin: 0 0 1.5rem; font: 600 clamp(2rem, 4vw, 3rem)/1.1 var(--serif); }
+.settings-layout { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: clamp(1rem, 4vw, 4rem); }
+.settings-layout nav { display: grid; align-content: start; gap: .3rem; }
+.settings-layout nav a {
+  display: flex; align-items: center; gap: .65rem; padding: .8rem; font-size: .95rem;
+  font-weight: 600; border-radius: .5rem; color: var(--green-dark); text-decoration: none;
+}
+.settings-layout nav a:hover { background: var(--cream); }
+.settings-layout nav a[aria-current] { background: var(--sage); }
+.settings-layout nav svg { flex: none; }
+.settings-content { min-width: 0; }
+.settings-row, .settings-actions, .queue-printers {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem;
+}
+.settings-row { justify-content: space-between; }
+.settings-content :is(.legacy-heading,.requests-heading) { margin: 0; padding-block: 0 1rem; }
+.settings-row h2, .settings-content .legacy-heading h2, .settings-content .requests-heading h2 {
+  margin: 0; font: 600 1.6rem/1.3 var(--serif);
+}
+.settings-row h3 { margin: 0; }
+.settings-row > span, .settings-content small { color: var(--muted); font-size: .86rem; }
+.settings-content small { display: block; }
+.settings-printer, .ams-import, .new-swatch { margin: 1rem 0; padding: 1.2rem 0; border-block-start: 1px solid var(--line); }
+.settings-printer p, .ams-import p { max-width: 68ch; line-height: 1.5; margin: .6rem 0 1rem; }
+.settings-actions { margin-block: .75rem; }
+.settings-content .delete-printer { color: #8b3021; border: 1px solid currentColor; background: transparent; }
+.settings-content .delete-printer:hover { background: #fae6df; }
+.settings-content .farm-entry legend { margin: 0; }
+.settings-content .farm-entry input[type=color] { min-width: 4rem; padding: .2rem; }
+.settings-content .swatch-dot { width: 1.65rem; height: 1.65rem; }
+.ams-unit { display: grid; grid-template-columns: 4rem repeat(4, minmax(0, 1fr)); align-items: center; gap: .85rem; padding: .95rem 0; border-top: 1px solid var(--line); font-size: .9rem; }
+.ams-unit > div, .ams-import label, .saved-swatch summary { display: flex; align-items: center; gap: .6rem; }
+.ams-unit small { margin-top: .25rem; font-size: .78rem; }
+.saved-swatch { border-top: 1px solid var(--line); padding-block: .4rem; }
+.saved-swatch summary { flex-wrap: wrap; }
+.saved-swatch small { margin-left: auto; }
+.saved-swatch summary::after { content: 'Edit'; text-decoration: underline; }
+.saved-swatch[open] summary::after { content: 'Close'; }
+.ams-import { padding: 1.2rem; background: var(--cream); border: 0; border-radius: .65rem; }
+.ams-import input[type=checkbox] { width: 1.15rem; height: 1.15rem; accent-color: var(--green); flex: none; margin: 0; }
+.ams-import label { font-size: .9rem; min-height: 2.6rem; cursor: pointer; }
+.ams-import select, .ams-import input[type=text] {
+  min-width: 0; max-width: 100%; min-height: 2.6rem; padding: .5rem .65rem;
+  border: 1px solid var(--control-line); background: white; border-radius: .4rem; color: var(--ink);
+}
+.ams-import input[type=text] { width: 100%; }
+.ams-import input:disabled { background: transparent; color: var(--muted); }
+.ams-choice { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(7rem, 1fr) auto; gap: .55rem 1rem; padding-block: .7rem; border-top: 1px solid var(--control-line); }
+.ams-choice small { margin-top: .2rem; }
+.ams-import button[type=submit] { margin-top: .75rem; }
+.queue-printers { margin: 1rem 0; }
+.queue-printers .operation-panel { padding: 0; border: 0; }
+.queue-printers .operation-panel[open] { width: 100%; }
+.queue-printers a { color: var(--green-dark); font-weight: 600; }
+@media (max-width: 1050px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+  .settings-layout nav { display: flex; flex-wrap: wrap; }
+}
+@media (max-width: 760px) {
+  .settings-page { padding-top: 1rem; }
+  .settings-layout nav { display: grid; grid-template-columns: 1fr 1.45fr; }
+  .settings-layout nav a { padding: .75rem .45rem; font-size: .86rem; gap: .4rem; }
+  .ams-unit { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem .5rem; }
+  .ams-unit strong { grid-column: 1 / -1; }
+  .ams-import { padding: .85rem; }
+  .ams-choice { grid-template-columns: minmax(0, 1fr); }
+  .ams-choice label:has(input:disabled) { display: none; }
+  .settings-content .legacy-management-entry { flex-wrap: wrap; gap: .75rem; }
+  .saved-swatch small { order: 3; margin-left: 2.25rem; width: 100%; }
+  .saved-swatch summary::after { margin-left: auto; }
+}

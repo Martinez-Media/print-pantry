@@ -7,7 +7,8 @@ import type {
 } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl, useResource } from './api.js';
 import { preferenceName } from './PrintChoices.js';
-import { FulfillmentReview, FarmSettings, OwnedImports } from './PrintOperations.js';
+import { FulfillmentReview, OwnedImports } from './PrintOperations.js';
+import { PrinterStatusPanel } from './PrinterStatus.js';
 
 type RequestResponse = { request: PrintRequestDetail };
 
@@ -440,6 +441,11 @@ export function RequestsPage({ user }: { user: SessionUser }) {
           onAction={performAction} onSelectNext={chooseNext} />
       </section>}
       {isOperator && <nav className="operation-tabs" aria-label="Queue views"><button aria-pressed={!historyPage} disabled={queueDirty || queueBusy} onClick={() => setHistoryPage(0)}>Active work</button><button aria-pressed={!!historyPage} disabled={queueDirty || queueBusy} onClick={() => setHistoryPage(1)}>History</button></nav>}
+      {isOperator && settings && !historyPage && !queueDirty && <div className="queue-printers">
+        {settings.printers.length > 0 && <PrinterStatusPanel printers={settings.printers} refresh={refresh} />}
+        <Link to="/settings/printers">Manage printers</Link>
+        <Link to="/settings/materials">Materials &amp; colors</Link>
+      </div>}
       {isOperator && !historyPage && <section className="queue-panel" aria-labelledby="queue-heading">
         <div className="section-heading"><h2 id="queue-heading">Queue order</h2>{queueDirty && <><button className="button button-primary" disabled={queueBusy} onClick={() => void saveQueueOrder()} type="button">Save queue order</button><button className="button button-quiet" disabled={queueBusy} onClick={changed}>Discard order</button></>}</div>
         {queue.length === 0 ? <p className="empty-note">No approved prints are waiting in the queue.</p> : <ol className="queue-list">
@@ -462,7 +468,6 @@ export function RequestsPage({ user }: { user: SessionUser }) {
           onAction={performAction} onSelectNext={chooseNext} request={request} selectedNextId={selectedNextId} />)}</div>
       </section>)}
       {!!historyPage && (historyPage > 1 || historyTotal > 20) && <nav aria-label="Request history pages"><button disabled={historyPage === 1} onClick={() => setHistoryPage(historyPage - 1)}>Previous history</button> Page {historyPage} <button disabled={historyPage * 20 >= historyTotal} onClick={() => setHistoryPage(historyPage + 1)}>Next history</button></nav>}
-      {settings && !historyPage && !queueDirty && <FarmSettings settings={settings} onChanged={changed} refresh={refresh} />}
       {!isOperator && <OwnedImports refresh={refresh} />}
     </main>
   );

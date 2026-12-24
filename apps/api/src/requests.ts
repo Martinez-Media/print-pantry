@@ -460,6 +460,10 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
         const position = action === 'assign' ? row.queue_position
           : transition.to === 'queued' ? (await queued(client)).length + 1 : null;
         let printer = row.printer;
+        if (action === 'retry' && printer) {
+          const existing = await client.query('SELECT 1 FROM printers WHERE id=$1', [printer.id]);
+          if (!existing.rowCount) printer = null;
+        }
         if (action === 'start' || action === 'assign') {
           printer = await availablePrinter(client, printerId === undefined ? row.printer?.id ?? null : printerId);
         }

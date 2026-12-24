@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ImportIntakeResult, ImportPlan, ImportRequest } from '@print-pantry/contracts';
-import { ImportIntake } from './ImportIntake.js';
+import { ImportIntake, uploadForReview } from './ImportIntake.js';
 
 const metadata = { name: 'Desk tray', category: null, description: null, designer: null, license: null, notes: null, tags: [] };
 const plan: ImportPlan = {
@@ -119,7 +119,7 @@ it('prepares, uploads ZIP and regular files sequentially, then explicitly proces
   fireEvent.change(screen.getByLabelText('Category (optional)'), { target: { value: 'Workshop/Tools' } });
   fireEvent.change(screen.getByLabelText('Tags (comma-separated)'), { target: { value: 'useful, workshop' } });
   fireEvent.click(screen.getByRole('button', { name: 'Process files' }));
-  await screen.findByRole('button', { name: 'Save plan' });
+  await screen.findByRole('button', { name: 'Publish to managed library' });
   expect(calls.find((call) => call.path.endsWith('/plan'))?.body).toMatchObject({
     expectedRevision: 4, metadata: { name: 'My assembly', category: 'Workshop/Tools', tags: ['useful', 'workshop'] },
   });
@@ -140,6 +140,21 @@ it('retains upload keys and remaining selections for a failed upload retry', asy
   const uploads = calls.filter((call) => call.path.includes('/files?'));
   expect(uploads).toHaveLength(2);
   expect(uploads[0].path).toBe(uploads[1].path);
+});
+
+it('continues after a confirmed replay at the refreshed revision but stops on unrelated changes', async () => {
+  const first = new File(['mesh'], 'tray.stl');
+  const second = new File(['part'], 'lid.stl');
+  const keys = new Map([[first, 'first-key']]);
+  const saved = vi.fn();
+  const fetch = vi.fn().mockResolvedValueOnce(response({ revision: 2, intake: { uploads: [{ id: 'first-key' }] } }))
+    .mockResolvedValueOnce(response({ revision: 3 })).mockResolvedValueOnce(response({ revision: 5 }));
+  vi.stubGlobal('fetch', fetch);
+  const upload = () => uploadForReview('/api/imports/1', 'operator', 2, [first, second], keys, new AbortController().signal, saved);
+  expect(await upload()).toBe(3);
+  expect(fetch.mock.calls[1][0]).toContain('expectedRevision=2');
+  await expect(upload()).rejects.toThrow('The files changed');
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 it.each(['unmount', 'change item', 'late conflict'] as const)('stops a multi-file upload when the workspace goes away: %s', async (scenario) => {

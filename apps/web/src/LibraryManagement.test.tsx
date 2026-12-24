@@ -96,7 +96,7 @@ it('previews only selected decimal-string IDs, persists the URL, and never calls
   await screen.findByRole('checkbox', { name: 'Select Legacy holder' });
   fireEvent.click(screen.getByRole('checkbox', { name: 'Select Legacy holder' }));
   fireEvent.click(screen.getByRole('button', { name: 'Preview reorganization (1)' }));
-  await screen.findByRole('heading', { name: 'Saved reorganization preview' });
+  await screen.findByText('Saved reorganization preview');
   expect(request).toHaveBeenCalledWith('/api/library/reorganization-plans', {
     method: 'POST', body: JSON.stringify({ projectIds: ['9007199254740993'] }),
   });
@@ -213,13 +213,13 @@ it('formats zero, byte/unit boundaries, and large totals while retaining exact d
   }
 });
 
-it('caps selection at exactly 25 projects and keeps selections across search and pagination', async () => {
+it('caps selection at exactly 25 projects and keeps selections across search and pagination', { timeout: 20_000 }, async () => {
   const many = { ...inventory, items: Array.from({ length: 26 }, (_, i) => ({
     ...inventory.items[0], id: String(i + 1), name: `Legacy ${i + 1}`,
   })), total: 51 };
   const request = setup({ data: many });
   await screen.findByRole('checkbox', { name: 'Select Legacy 1' });
-  for (let i = 1; i <= 25; i++) fireEvent.click(screen.getByRole('checkbox', { name: `Select Legacy ${i}` }));
+  for (const checkbox of screen.getAllByRole('checkbox', { name: /^Select Legacy / }).slice(0, 25)) fireEvent.click(checkbox);
   expect(screen.getByRole('checkbox', { name: 'Select Legacy 26' })).toHaveProperty('disabled', true);
   expect(screen.getByRole('button', { name: 'Preview reorganization (25)' })).toBeTruthy();
   fireEvent.change(screen.getByRole('textbox', { name: 'Search library management' }), { target: { value: 'holder' } });

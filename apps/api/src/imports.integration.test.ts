@@ -82,6 +82,23 @@ const check = (url: string) => server.inject({
 });
 
 describe('household import intake and operator queue', () => {
+  it('starts a private file review only for a fresh link and the same signed-in operator', async () => {
+    const url = `https://example.invalid/${prefix}/new`;
+    const start = (submissionKey: string, user = 0, expected = users[user].id) => server.inject({
+      url: '/imports', method: 'POST', headers: { ...headers(user), 'x-expected-operator': expected },
+      payload: { url, intent: 'save', startReview: true, submissionKey },
+    });
+    const key = randomUUID();
+    expect((await start(key, 1)).statusCode).toBe(403);
+    expect((await start(key, 0, users[1].id)).statusCode).toBe(403);
+    const created = await start(key);
+    expect(created.statusCode).toBe(201);
+    expect(created.json().request).toMatchObject({ status: 'awaiting_files', revision: 1, projectId: null });
+    expect((await start(key)).json().request.id).toBe(created.json().request.id);
+    expect((await start(randomUUID())).statusCode).toBe(409);
+    expect((await start(key)).json().request.submissions).toHaveLength(1);
+  });
+
   it('authenticates all surfaces and validates URLs without fetching them', async () => {
     for (const url of ['/imports', '/imports/check']) {
       const response = await server.inject({ method: url.endsWith('check') ? 'POST' : 'GET', url,

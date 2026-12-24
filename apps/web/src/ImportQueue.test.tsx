@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, expectTypeOf, it, vi } from 'vitest';
 import type { ImportDecision, ImportMatch, ImportRequest } from '@print-pantry/contracts';
@@ -120,7 +120,7 @@ it('checks explicitly, then submits a source and optional details without upload
   await checkSource();
   expect(calls.filter((call) => call.path === '/api/imports').length).toBe(0);
   expect(screen.getByText(/Model ID: 123/).textContent).toContain('Profile ID: 456');
-  fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
   await screen.findByText('Import submitted for operator review.');
   expect(screen.getByRole('link', { name: 'Track your print' })).toBeTruthy();
   const submit = calls.find((call) => call.path === '/api/imports')!;
@@ -131,8 +131,9 @@ it('checks explicitly, then submits a source and optional details without upload
 
 it('keeps operators on Imports until the print is available in Queue', async () => {
   setup({ operator: true });
+  fireEvent.click(screen.getByLabelText('Request a print'));
   await checkSource();
-  fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
   await screen.findByText(/The print will appear in Queue after publication/);
   expect(screen.queryByRole('link', { name: 'Track your print' })).toBeNull();
 });
@@ -142,7 +143,7 @@ it('submits a save-only link without converting prior material choices into a pr
   fireEvent.click(screen.getByLabelText('Save to library only'));
   expect(screen.getByText(/No print will be requested/)).toBeTruthy();
   await checkSource();
-  fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
   await screen.findByText('Import submitted for operator review.');
   expect(screen.queryByRole('link', { name: 'Track your print' })).toBeNull();
   const payload = calls.find(c => c.path === '/api/imports')?.body;
@@ -169,17 +170,22 @@ it.each(['legacy', 'managed'] as const)('requires explicit duplicate override fo
 });
 
 it('preserves the submission key for a network retry and changes it for changed payloads', async () => {
-  const { calls } = setup({ failSubmit: true, items: [] });
+  const { calls, fetchMock } = setup({ failSubmit: true, items: [] });
   await checkSource();
-  fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
+  let resolve!: (value: Response) => void;
+  fetchMock.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  fireEvent.blur(screen.getByLabelText('Source URL'));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
   await screen.findByText('Network unavailable');
+  await act(async () => resolve(response({ title: 'Late model title' })));
+  expect(screen.getByLabelText('Title (optional)')).toHaveProperty('value', '');
   const first = calls.find((call) => call.path === '/api/imports')!.body!.submissionKey;
-  fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
   await screen.findByText('Import submitted for operator review.');
   expect(calls.filter((call) => call.path === '/api/imports').map((call) => call.body!.submissionKey)).toEqual([first, first]);
   await checkSource();
   fireEvent.change(screen.getByLabelText('Notes (optional)'), { target: { value: 'A different request' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Submit import' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
   await waitFor(() => expect(calls.filter((call) => call.path === '/api/imports')).toHaveLength(3));
   expect(calls.filter((call) => call.path === '/api/imports')[2].body!.submissionKey).not.toBe(first);
 });
@@ -188,7 +194,7 @@ it('invalidates a source check when its URL changes', async () => {
   const { calls } = setup({ items: [] });
   await checkSource();
   fireEvent.change(screen.getByLabelText('Source URL'), { target: { value: 'https://example.test/other' } });
-  expect(screen.queryByRole('button', { name: 'Submit import' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Submit link' })).toBeNull();
   expect(calls.filter((call) => call.path === '/api/imports/check')).toHaveLength(1);
 });
 
@@ -196,7 +202,7 @@ it('refreshes the palette after a conflict and requires reselecting a changed sw
   const { calls } = setup({ swatchConflict: true, items: [] });
   fireEvent.click(await screen.findByLabelText('PLA · Blue'));
   await checkSource();
-  const submit = screen.getByRole('button', { name: 'Submit import' });
+  const submit = screen.getByRole('button', { name: 'Submit link' });
   fireEvent.click(submit);
   const green = await screen.findByLabelText('PLA · Green');
   expect(green).toHaveProperty('checked', false);
@@ -229,7 +235,8 @@ it('accepts into Awaiting files without implying any files were acquired', async
   const { calls } = setup({ operator: true });
   fireEvent.click(await screen.findByRole('button', { name: 'Accept — Awaiting files' }));
   await screen.findByText('Awaiting files');
-  expect(screen.getByText(/Accepted for manual file intake/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Open import workspace' })).toBeTruthy();
+  expect(calls.some(call => call.path.endsWith('/prepare'))).toBe(false);
   expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ action: 'accept', expectedRevision: 1 });
   expect(screen.getAllByRole('link', { name: /Open website/ }).length).toBeGreaterThan(0);
 });

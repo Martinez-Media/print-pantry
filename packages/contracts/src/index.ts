@@ -1,6 +1,6 @@
 export { comparePaths, decodeWordSeparators, isArchiveOrBackup, isExplicitBackup, isOsMetadata, linkedLayout, matchParts, orderedFiles } from './file-paths.js';
 export { reviewLimits, type LibraryReview, type ReviewFinding, type RecentReviews } from './library-review.js';
-export type { PrinterStatus, SpoolDetails, AmsSlot } from './printer-status.js';
+export type { PrinterStatus, SpoolDetails, AmsSlot, AmsSwatch } from './printer-status.js';
 export type { ProjectEdit, ProjectEdits, ProjectWorkspaceStatus } from './project-edits.js';
 
 // Nine little-endian float64 coordinates per triangle; X-Mesh-Sampled is 0 or 1.
@@ -629,6 +629,7 @@ export interface ImportPage {
 
 export interface SubmitImport {
   url: string;
+  startReview?: boolean;
   intent?: 'save' | 'print';
   print?: PrintIntent;
   projectId?: string;

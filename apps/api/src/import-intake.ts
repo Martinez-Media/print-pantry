@@ -214,6 +214,12 @@ export function registerImportIntake(
   server: FastifyInstance, pool: Pool, auth: ReturnType<typeof createAuth>,
   legacyRoot: string | undefined, storage?: ImportStorage, previews?: { enqueue(id: string): void },
 ) {
+  const operator = [auth.operatorOnly, async (request: Parameters<typeof auth.currentUser>[0], reply: FastifyReply) => {
+    const expected = request.headers['x-expected-operator'];
+    if (expected !== undefined && auth.currentUser(request).id !== expected) {
+      return reply.code(403).send({ error: 'The signed-in operator changed. Reload before continuing.' });
+    }
+  }];
   async function operation<T>(id: string, reply: FastifyReply, work: (client: PoolClient) => Promise<T>) {
     try {
       return await withLockedClient(pool, { id, namespace: 98419 }, async (client) => {
@@ -276,7 +282,7 @@ export function registerImportIntake(
   }));
 
   server.post<{ Params: { id: string }; Body: { expectedRevision: number } }>('/imports/:id/prepare', {
-    preHandler: auth.operatorOnly, schema: { params: idParams, body: revisionBody },
+    preHandler: operator, schema: { params: idParams, body: revisionBody },
   }, async (request, reply) => storedOperation(request.params.id, reply, async (client, roots) => {
     const row = await requestRow(client, request.params.id);
     checkEditable(row, request.body.expectedRevision);
@@ -290,13 +296,7 @@ export function registerImportIntake(
 
   server.post<{ Params: { id: string }; Querystring: { name: string; uploadKey: string; expectedRevision: number }; Body: Readable }>(
     '/imports/:id/files', {
-      preHandler: [auth.operatorOnly, async (request, reply) => {
-        // Another tab may have changed the household cookie between files.
-        const owner = request.headers['x-expected-operator'];
-        if (owner !== undefined && owner !== auth.currentUser(request).id) {
-          return reply.code(403).send({ error: 'The signed-in operator changed. Reload before selecting files again.' });
-        }
-      }], bodyLimit: importLimits.uploadBytes,
+      preHandler: operator, bodyLimit: importLimits.uploadBytes,
       schema: { params: idParams, querystring: {
         type: 'object', additionalProperties: false, required: ['name', 'uploadKey', 'expectedRevision'],
         properties: {
@@ -368,7 +368,7 @@ export function registerImportIntake(
   );
 
   server.delete<{ Params: { id: string; uploadId: string }; Body: { expectedRevision: number } }>('/imports/:id/files/:uploadId', {
-    preHandler: auth.operatorOnly,
+    preHandler: operator,
     schema: { params: { ...idParams, required: ['id', 'uploadId'], properties: {
       ...idParams.properties, uploadId: { type: 'string', pattern: uuid },
     } }, body: revisionBody },
@@ -391,7 +391,7 @@ export function registerImportIntake(
   server.post<{ Params: { id: string }; Body: {
     expectedRevision: number; metadata: ImportMetadata; files?: Array<{ id: string; path: string; include: boolean }>;
   } }>('/imports/:id/plan', {
-    preHandler: auth.operatorOnly, bodyLimit: importLimits.planBytes, schema: { params: idParams, body: {
+    preHandler: operator, bodyLimit: importLimits.planBytes, schema: { params: idParams, body: {
       ...revisionBody, required: ['expectedRevision', 'metadata'],
       properties: {
         ...revisionBody.properties, metadata: metadataSchema,
@@ -450,7 +450,7 @@ export function registerImportIntake(
   }));
 
   server.post<{ Params: { id: string }; Body: { expectedRevision: number; confirmDuplicates: boolean } }>('/imports/:id/publish', {
-    preHandler: auth.operatorOnly, schema: { params: idParams, body: {
+    preHandler: operator, schema: { params: idParams, body: {
       ...revisionBody, required: ['expectedRevision', 'confirmDuplicates'],
       properties: { ...revisionBody.properties, confirmDuplicates: { type: 'boolean' } },
     } },

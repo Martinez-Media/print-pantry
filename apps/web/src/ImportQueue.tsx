@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import type { HouseholdUser, ImportDecision, ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, SubmitImport } from '@print-pantry/contracts';
-import { ImportIntake } from './ImportIntake.js';
+import type { HouseholdUser, ImportDecision, ImportIntakeResult, ImportMatch, ImportPage, ImportRequest, ImportSource, ImportStatus, SubmitImport } from '@print-pantry/contracts';
+import { ImportIntake, initialMetadata, uploadForReview } from './ImportIntake.js';
 import { ApiError as ImportApiError, apiRequest as request, errorMessage as message } from './api.js';
 import { defaultIntent, preferenceName, PrintChoices, usePrintSettings } from './PrintChoices.js';
 import { useSubmissionKey } from './useSubmissionKey.js';
+import { useImportOperation } from './useImportOperation.js';
 
 const labels: Record<ImportStatus, string> = {
   submitted: 'Submitted',
@@ -34,18 +35,50 @@ function SourceMetadata({ source }: { source: ImportSource }) {
   </p>;
 }
 
-function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequest; joined: boolean }, intent: 'print' | 'save') => void }) {
+function linkTitle(value: string) {
+  try {
+    const url = new URL(value);
+    const slug = url.pathname.match(/\/models?\/\d+-([^/]+)/i)?.[1] ?? url.pathname.match(/\/3d-model\/([^/]+)-\d+\/?$/i)?.[1];
+    return slug ? decodeURIComponent(slug).replace(/[-_]+/g, ' ').trim().slice(0, 256) : '';
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof URIError) return '';
+    throw error;
+  }
+}
+
+type Submission = { request: ImportRequest; joined: boolean };
+type Prepared = { item: ImportRequest; initial: ImportIntakeResult };
+
+function AddPrint({ user, onSubmitted, onPrepared }: {
+  user: HouseholdUser;
+  onSubmitted: (result: Submission, intent: 'print' | 'save') => void;
+  onPrepared: (review: Prepared) => void;
+}) {
+  const operator = user.role === 'operator';
   const location = useLocation();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (location.hash === '#add') heading.current?.focus();
   }, [location.hash]);
   const [url, setUrl] = useState('');
-  const [intent, setIntent] = useState<'print' | 'save'>('print');
+  const [intent, setIntent] = useState<'print' | 'save'>(operator ? 'save' : 'print');
   const [print, setPrint] = useState(defaultIntent);
   const settings = usePrintSettings();
   const [projectId, setProjectId] = useState('');
   const [title, setTitle] = useState('');
+  const [suggestion, setSuggestion] = useState('');
+  const [titleStatus, setTitleStatus] = useState('');
+  const lookup = useRef<AbortController | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const uploadKeys = useRef(new Map<File, string>());
+  const [started, setStarted] = useState<ImportRequest>();
+  const readyForUploads = useRef(false);
+  const [stage, setStage] = useState('');
+  const { busy: preparing, run } = useImportOperation(undefined, user.id);
+  const quick = operator && intent === 'save' && (files.length > 0 || !!started);
+  const fileTitle = quick ? files[0]?.name.replace(/\.[^.]+$/, '').replace(/_+/g, ' ').trim().slice(0, 256) : '';
+  const name = started?.title || title.trim() || suggestion || fileTitle || '';
+  useEffect(() => () => lookup.current?.abort(), []);
   const [notes, setNotes] = useState('');
   const [match, setMatch] = useState<ImportMatch | null>(null);
   const [allowExisting, setAllowExisting] = useState(false);
@@ -53,8 +86,93 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
   const [error, setError] = useState('');
   const { keyFor, clear } = useSubmissionKey();
   const preview = useRef<HTMLDivElement>(null);
-  const payload = { url: url.trim(), intent, ...(intent === 'print' ? { print, ...(projectId ? { projectId } : {}) } : {}), ...(title.trim() ? { title: title.trim() } : {}), ...(notes.trim() ? { notes: notes.trim() } : {}) };
+  const payload = { url: url.trim(), intent, ...(intent === 'print' ? { print, ...(projectId ? { projectId } : {}) } : {}), ...(name ? { title: name } : {}), ...(notes.trim() ? { notes: notes.trim() } : {}) };
   const form = useRef<HTMLFormElement>(null);
+
+  async function suggestTitle() {
+    if (!url.trim() || title || lookup.current || started || !form.current?.querySelector('input[type=url]')?.matches(':valid')) return;
+    const controller = new AbortController();
+    lookup.current = controller;
+    setTitleStatus('Looking up the title…');
+    try {
+      const result = await request<{ title: string | null }>('/api/imports/title', {
+        method: 'POST', signal: controller.signal, body: JSON.stringify({ url: url.trim() }),
+      });
+      if (!controller.signal.aborted) {
+        if (result.title) setSuggestion(result.title);
+        setTitleStatus(result.title ? 'Title from the model page' : '');
+      }
+    } catch (reason) {
+      if (!controller.signal.aborted) setTitleStatus(`Title lookup failed. ${message(reason)}`);
+    }
+  }
+
+  function reset() {
+    lookup.current?.abort();
+    lookup.current = null;
+    setUrl(''); setTitle(''); setSuggestion(''); setTitleStatus(''); setNotes('');
+    setPrint(defaultIntent); setProjectId(''); setIntent(operator ? 'save' : 'print');
+    setMatch(null); setAllowExisting(false); setFiles([]); setStarted(undefined);
+    uploadKeys.current.clear();
+    readyForUploads.current = false;
+    form.current?.reset();
+    clear();
+  }
+
+  function prepare() {
+    setError('');
+    lookup.current?.abort();
+    setTitleStatus('');
+    void run(async signal => {
+      const headers = { 'X-Expected-Operator': user.id };
+      let item = started;
+      if (!item) {
+        setStage('Checking the library…');
+        const body = { ...payload, startReview: true };
+        try {
+          const response = await request<Submission>('/api/imports', {
+            method: 'POST', headers, signal, body: JSON.stringify({ ...body, submissionKey: keyFor(body) }),
+          });
+          item = response.request;
+        } catch (reason) {
+          if (!(reason instanceof ImportApiError) || reason.status !== 409) throw reason;
+          const result = await request<ImportMatch>('/api/imports/check', { method: 'POST', signal, body: JSON.stringify({ url: payload.url }) });
+          signal.throwIfAborted();
+          if (!result.projects.length && !result.pending) throw reason;
+          setMatch(result);
+          setAllowExisting(false);
+          return;
+        }
+        signal.throwIfAborted();
+        if (item.status !== 'awaiting_files' || item.revision !== 1) throw new Error('This link has changed. Open it below to continue.');
+        setStarted(item);
+      }
+      const base = `/api/imports/${encodeURIComponent(item.id)}`;
+      if (!readyForUploads.current) {
+        setStage('Preparing files…');
+        await request<ImportIntakeResult>(`${base}/prepare`, {
+          method: 'POST', headers, signal, body: JSON.stringify({ expectedRevision: item.revision }),
+        });
+        signal.throwIfAborted();
+        readyForUploads.current = true;
+      }
+      setStage('Uploading files…');
+      const revision = await uploadForReview(base, user.id, item.revision, files, uploadKeys.current, signal, (file, next) => {
+        setFiles(remaining => remaining.filter(f => f !== file));
+        setStarted({ ...item, revision: next.revision });
+      });
+      signal.throwIfAborted();
+      setStage('Organizing files…');
+      const initial = await request<ImportIntakeResult>(`${base}/plan`, {
+        method: 'POST', headers, signal, body: JSON.stringify({ expectedRevision: revision, metadata: initialMetadata(item.title || name) }),
+      });
+      return { item: { ...item, revision: initial.revision, status: 'ready_for_review' as const }, initial };
+    }, review => {
+      if (!review) return;
+      reset();
+      onPrepared(review);
+    }, reason => setError(message(reason)));
+  }
 
   async function check() {
     setBusy(true);
@@ -76,18 +194,14 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
 
   async function submit() {
     if (!form.current?.reportValidity() || !match || (match.projects.length > 0 && !allowExisting && !(intent === 'print' && projectId))) return;
+    lookup.current?.abort();
+    setTitleStatus('');
     setBusy(true);
     setError('');
     const body: SubmitImport = { ...payload, submissionKey: keyFor(payload) };
     try {
       const result = await request<{ request: ImportRequest; joined: boolean }>('/api/imports', { method: 'POST', body: JSON.stringify(body) });
-      setUrl('');
-      setTitle('');
-      setNotes('');
-      setPrint(defaultIntent); setProjectId(''); setIntent('print');
-      setMatch(null);
-      setAllowExisting(false);
-      clear();
+      reset();
       onSubmitted(result, intent);
     } catch (reason) {
       if (reason instanceof ImportApiError && reason.status === 409) settings.reload();
@@ -99,18 +213,30 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
 
   return <section id="add" className="import-add info-card" aria-labelledby="add-print-heading">
     <h2 id="add-print-heading" ref={heading} tabIndex={-1}>Add a model link</h2>
-    <p className="quiet small-note">{intent === 'print'
+    <p className="quiet small-note">{quick ? 'Review the suggested layout before publishing.' : intent === 'print'
       ? 'An operator will confirm the files. You won’t need to request the print again.'
-      : 'An operator will review the link for the library. No print will be requested.'}</p>
-    <form ref={form} className="import-form" onSubmit={(event) => { event.preventDefault(); void check(); }}>
-      <label>Source URL<input required type="url" value={url} disabled={busy} onChange={(event) => { setUrl(event.target.value); setMatch(null); setAllowExisting(false); }} /></label>
-      <label>Title (optional)<input value={title} disabled={busy} maxLength={256} onChange={(event) => setTitle(event.target.value)} /></label>
-      <fieldset disabled={busy}><legend>What would you like?</legend><div className="choice-list">
-        <label><input type="radio" name="link-intent" checked={intent === 'print'} onChange={() => setIntent('print')} />Request a print</label>
+      : operator ? 'Choose downloaded files to organize now, or save just the link for later.' : 'An operator will review the link for the library. No print will be requested.'}</p>
+    <form ref={form} className="import-form" onSubmit={(event) => { event.preventDefault(); if (quick) prepare(); else void check(); }}>
+      <label>Source URL<input required type="url" value={url} disabled={busy || preparing || !!started} onBlur={() => void suggestTitle()} onChange={(event) => {
+        lookup.current?.abort(); lookup.current = null; setTitleStatus(''); setUrl(event.target.value); setSuggestion(linkTitle(event.target.value));
+        setProjectId(''); setMatch(null); setAllowExisting(false);
+      }} /></label>
+      <label>{quick ? 'Project title' : 'Title (optional)'}<input value={started?.title || title || suggestion} placeholder={fileTitle} disabled={busy || preparing || !!started} maxLength={256} onChange={(event) => {
+        lookup.current?.abort(); setTitleStatus(''); setSuggestion(''); setTitle(event.target.value);
+      }} /></label>
+      <fieldset disabled={busy || preparing || !!started}><legend>What would you like?</legend><div className="choice-list">
+        <label><input type="radio" name="link-intent" checked={intent === 'print'} onChange={() => { setIntent('print'); setFiles([]); setMatch(null); }} />Request a print</label>
         <label><input type="radio" name="link-intent" checked={intent === 'save'} onChange={() => setIntent('save')} />Save to library only</label>
       </div>{intent === 'print' && <PrintChoices settings={settings} value={print} onChange={setPrint} />}</fieldset>
-      <label>Notes (optional)<textarea value={notes} disabled={busy} maxLength={2000} rows={3} onChange={(event) => setNotes(event.target.value)} /></label>
-      <button className={`button ${match ? 'button-outline' : 'button-primary'}`} disabled={busy} type="submit">{busy ? 'Please wait…' : 'Check source'}</button>
+      {operator && intent === 'save' && <label>Files or ZIP archives<input type="file" multiple disabled={busy || preparing || !!started}
+        onChange={e => { uploadKeys.current.clear(); setFiles(Array.from(e.target.files ?? [])); setMatch(null); }} /></label>}
+      <details><summary>Notes (optional)</summary><label>Notes (optional)<textarea value={notes} disabled={busy || preparing || !!started} maxLength={2000} rows={2} onChange={(event) => setNotes(event.target.value)} /></label></details>
+      <button className={`button ${match ? 'button-outline' : 'button-primary'}`} disabled={busy || preparing || (quick && (!name || !!match))}
+        type="submit">{preparing ? stage : busy ? 'Please wait…' : started ? 'Retry preparation' : quick ? 'Review files' : 'Check source'}</button>
+      {started && !preparing && <button type="button" className="button button-outline" onClick={() => {
+        reset(); setError(''); onSubmitted({ request: started, joined: false }, 'save');
+      }}>Return to saved link</button>}
+      {titleStatus && <small className="quiet" role="status">{titleStatus}</small>}
     </form>
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     <div ref={preview} tabIndex={-1}>
@@ -123,11 +249,17 @@ function AddPrint({ onSubmitted }: { onSubmitted: (result: { request: ImportRequ
           <ul>{match.projects.map((project) => <li key={project.id}>{project.storageKind === 'legacy' ?
             <>{project.name} — legacy, migration required</> : <><Link to={`/projects/${encodeURIComponent(project.id)}`}>View {project.name}</Link>{!project.available && ' — unavailable'}</>}</li>)}</ul>
           {intent === 'print' && match.projects.some(p => p.available && p.storageKind !== 'legacy') ? <label>Library project<select value={projectId} onChange={e => setProjectId(e.target.value)}><option value="">Choose matching project</option>{match.projects.filter(p => p.available && p.storageKind !== 'legacy').map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-            : <label className="import-existing"><input type="checkbox" checked={allowExisting} disabled={busy} onChange={(event) => setAllowExisting(event.target.checked)} />Submit anyway: I need different or missing files.</label>}
+            : !quick && <label className="import-existing"><input type="checkbox" checked={allowExisting} disabled={busy} onChange={(event) => setAllowExisting(event.target.checked)} />Submit anyway: I need different or missing files.</label>}
         </>}
-        {match.pending && !(intent === 'print' && projectId) && <p className="notice notice-success">An active import is already {labels[match.pending.status].toLowerCase()}. Submitting will join that shared import, preserving your source link and notes. An operator’s decision affects everyone following it.</p>}
+        {!quick && match.pending && !(intent === 'print' && projectId) && <p className="notice notice-success">An active import is already {labels[match.pending.status].toLowerCase()}. Submitting will join that shared import, preserving your source link and notes. An operator’s decision affects everyone following it.</p>}
         {!match.pending && match.projects.length === 0 && <p>No matching library project or active import found.</p>}
-        <button className="button button-primary" type="button" disabled={busy || (match.projects.length > 0 && !allowExisting && !(intent === 'print' && projectId))} onClick={() => void submit()}>{intent === 'print' && projectId ? 'Request matched project' : match.pending ? 'Join existing import' : 'Submit import'}</button>
+        {quick ? <><p>This link already exists. No files were uploaded.</p>
+          <button className="button button-outline" type="button" onClick={() => {
+            setFiles([]);
+            const picker = form.current?.querySelector<HTMLInputElement>('input[type=file]');
+            if (picker) picker.value = '';
+          }}>Continue with link only</button></> :
+          <button className="button button-primary" type="button" disabled={busy || (match.projects.length > 0 && !allowExisting && !(intent === 'print' && projectId))} onClick={() => void submit()}>{intent === 'print' && projectId ? 'Request matched project' : match.pending ? 'Join existing import' : 'Submit link'}</button>}
       </section>}
     </div>
   </section>;
@@ -221,7 +353,7 @@ function ImportCard({ item, user, onChanged }: { item: ImportRequest; user: Hous
     <SourceMetadata source={detail.source} />
     {detail.projectId && <p><Link to={`/projects/${encodeURIComponent(detail.projectId)}`}>View library project</Link></p>}
     <p className="quiet small-note">Submitted <time dateTime={detail.createdAt}>{new Date(detail.createdAt).toLocaleString()}</time></p>
-    {detail.status === 'awaiting_files' && <p className="small-note">Accepted for manual file intake. An operator can upload files, then explicitly process and review them.</p>}
+    {detail.status === 'awaiting_files' && !operator && <p className="small-note">An operator will add the files.</p>}
     {operator && ['awaiting_files', 'ready_for_review', 'publishing', 'catalog_pending', 'imported'].includes(detail.status) && <ImportIntake operatorId={user.id} item={detail} onChanged={onChanged} />}
     <details className="request-history">
       <summary>{operator ? 'Household submissions and history' : 'Your submissions and import history'}</summary>
@@ -265,6 +397,10 @@ export function ImportQueue({ user }: { user: HouseholdUser }) {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState<{ message: string; trackPrint: boolean }>();
   const [refresh, setRefresh] = useState(0);
+  const [prepared, setPrepared] = useState<Prepared>();
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (prepared) reviewHeading.current?.focus(); }, [prepared]);
+  const updated = data?.items.find(item => item.id === prepared?.item.id);
   const operator = user.role === 'operator';
 
   useEffect(() => {
@@ -280,10 +416,17 @@ export function ImportQueue({ user }: { user: HouseholdUser }) {
 
   return <main className="content-wrap requests-page import-page">
     <div className="requests-heading">
-      <h1>Imports</h1>
+      <h1>Model links</h1>
       <button className="button button-outline" disabled={loading} type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh imports</button>
     </div>
-    <AddPrint onSubmitted={(result, intent) => {
+    {prepared ? <section className="quick-review">
+      <div className="settings-row"><h2 ref={reviewHeading} tabIndex={-1}>Review files</h2>
+        <button className="button button-outline" onClick={() => { setPrepared(undefined); setPage(1); setRefresh(n => n + 1); }}>Back to links</button>
+      </div>
+      {updated && ['canceled', 'declined'].includes(updated.status) ? <p role="alert">This link is no longer active.</p> :
+        <ImportIntake item={updated && updated.revision >= prepared.item.revision ? updated : prepared.item} operatorId={user.id} initial={prepared.initial}
+          onChanged={() => setRefresh(n => n + 1)} />}
+    </section> : <AddPrint user={user} onPrepared={review => { setPrepared(review); setSuccess(undefined); setPage(1); setRefresh(n => n + 1); }} onSubmitted={(result, intent) => {
       const print = intent === 'print';
       const message = print && result.request.status === 'imported' ? 'Matched to the library. Your print is awaiting file selection.'
         : result.joined ? 'You are following the existing import. Your source link and notes were saved.' : 'Import submitted for operator review.';
@@ -294,15 +437,15 @@ export function ImportQueue({ user }: { user: HouseholdUser }) {
       });
       setPage(1);
       setRefresh((value) => value + 1);
-    }} />
+    }} />}
     {success && <div className="notice notice-success" role="status"><p>{success.message}</p>
       {success.trackPrint && <Link to={operator ? '/queue' : '/requests'}>Track your print</Link>}</div>}
     <section className="request-list-section" aria-labelledby="imports-list-heading" aria-busy={loading}>
-      <div className="section-heading"><h2 id="imports-list-heading">{operator ? 'Household imports' : 'Your imports'}</h2>{data && <span className="quiet">{data.total} total</span>}</div>
+      <div className="section-heading"><h2 id="imports-list-heading">{operator ? 'Household links' : 'Your links'}</h2>{data && <span className="quiet">{data.total} total</span>}</div>
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {loading && <p role="status">Loading imports…</p>}
       {!loading && !error && data?.items.length === 0 && <p className="empty-note">No imports yet. Add a model link above to get started.</p>}
-      {!error && data?.page === page && <div className="request-list">{data.items.map((item) => <ImportCard key={item.id} item={item} user={user} onChanged={() => setRefresh((value) => value + 1)} />)}</div>}
+      {!error && data?.page === page && <div className="request-list">{data.items.filter(item => item.id !== prepared?.item.id).map((item) => <ImportCard key={item.id} item={item} user={user} onChanged={() => setRefresh((value) => value + 1)} />)}</div>}
       <nav className="import-pagination" aria-label="Import pages">
         <button className="button button-outline" disabled={loading || page === 1} type="button" onClick={() => setPage((value) => value - 1)}>Previous imports</button>
         <span>Page {page}</span>

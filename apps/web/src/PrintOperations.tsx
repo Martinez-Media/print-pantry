@@ -1,10 +1,9 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import type { CatalogProjectDetail, ConfirmFulfillment, ImportPage, PendingFulfillment, Printer, PrintOption, PrintRequestSelection, PrintSettings, PrintSwatch } from '@print-pantry/contracts';
+import type { CatalogProjectDetail, ConfirmFulfillment, ImportPage, PendingFulfillment, Printer, PrintOption, PrintRequestSelection, PrintSwatch } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, useResource } from './api.js';
 import { preferenceName } from './PrintChoices.js';
-import { PrinterStatusPanel } from './PrinterStatus.js';
 
 function FileCounts({ project, selected, onChange }: {
   project: Pick<CatalogProjectDetail, 'files'>; selected: PrintRequestSelection[]; onChange: (s: PrintRequestSelection[]) => void;
@@ -145,7 +144,7 @@ export function FulfillmentReview({ item, revision, disabled, onSaved, onConflic
   </article>;
 }
 
-function FarmEntry({ printer, swatch, kind, revision, onChanged }: { printer?: Printer; swatch?: PrintSwatch; kind: 'printer' | 'swatch'; revision: number; onChanged: () => void }) {
+export function FarmEntry({ printer, swatch, kind, revision, onChanged }: { printer?: Printer; swatch?: PrintSwatch; kind: 'printer' | 'swatch'; revision: number; onChanged: () => void }) {
   const id = printer?.id ?? swatch?.id;
   const draft = useRevisionDraft({
     name: printer?.name ?? '', material: swatch?.material ?? '', color: swatch?.color ?? '',
@@ -163,21 +162,9 @@ function FarmEntry({ printer, swatch, kind, revision, onChanged }: { printer?: P
       <label>Color name<input name="color" value={color} onChange={e => draft.edit({ color: e.target.value })} required maxLength={100} /></label>
       <label>Swatch color<input type="color" name="hex" value={hex} onChange={e => draft.edit({ hex: e.target.value })} /></label>
     </>}
-    <label><input name="available" type="checkbox" checked={available} onChange={e => draft.edit({ available: e.target.checked })} />Available</label>
+    <label><input name="available" type="checkbox" checked={available} onChange={e => draft.edit({ available: e.target.checked })} />{kind === 'printer' ? 'Available for jobs' : 'Available for requests'}</label>
     <button disabled={!draft.canSave} className="button button-outline">{id ? 'Save' : 'Add'} {kind}</button>
   </fieldset>{draft.feedback}</form>;
-}
-
-export function FarmSettings({ settings, onChanged, refresh = 0 }: { settings: PrintSettings; onChanged: () => void; refresh?: number }) {
-  return <>
-  {settings.printers.length > 0 && <PrinterStatusPanel printers={settings.printers} refresh={refresh} />}
-  <details className="operation-panel"><summary>Printers and palette</summary>
-    <h3>Printers</h3>{settings.printers.map(p => <FarmEntry key={p.id} printer={p} kind="printer" revision={settings.revision} onChanged={onChanged} />)}
-    <FarmEntry kind="printer" revision={settings.revision} onChanged={onChanged} />
-    <h3>Material palette</h3>{settings.swatches.map(s => <FarmEntry key={s.id} swatch={s} kind="swatch" revision={settings.revision} onChanged={onChanged} />)}
-    <FarmEntry kind="swatch" revision={settings.revision} onChanged={onChanged} />
-  </details>
-  </>;
 }
 
 export function OwnedImports({ refresh }: { refresh: number }) {

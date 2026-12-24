@@ -252,8 +252,12 @@ it('signs in and shows the authenticated image-first catalog', async () => {
 
 it('offers library management to operators and routes there without loading the catalog', async () => {
   window.history.replaceState({}, '', '/manage-library');
-  const { calls } = await signIn('operator', {}, 'Manage library');
-  expect(screen.getByRole('link', { name: 'Manage library' }).getAttribute('aria-current')).toBe('page');
+  const { calls } = await signIn('operator', {}, 'Settings');
+  const nav = screen.getByRole('navigation', { name: 'Settings sections' });
+  expect(within(nav).getByRole('link', { name: 'Library' }).getAttribute('aria-current')).toBe('page');
+  expect(screen.getByText('Advanced').closest('details')?.open).toBe(false);
+  fireEvent.click(screen.getByText('Advanced'));
+  expect(screen.getByRole('link', { name: 'Bulk import' }).getAttribute('href')).toBe('/import-library');
   await screen.findByText('0 legacy projects · 0 managed projects · 0 catalog projects marked missing');
   expect(calls.some(({ path }) => path.startsWith('/api/library/management?'))).toBe(true);
   expect(calls.some(({ path }) => path.startsWith('/api/catalog/projects?'))).toBe(false);
@@ -263,7 +267,7 @@ it('blocks direct library-management navigation for requesters without sending o
   window.history.replaceState({}, '', '/manage-library');
   const { calls } = await signIn('requester', {}, null);
   expect((await screen.findByRole('alert')).textContent).toContain('requires operator access');
-  expect(screen.queryByRole('link', { name: 'Manage library' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Settings' })).toBeNull();
   expect(calls.some(({ path }) => path.startsWith('/api/library/'))).toBe(false);
 });
 
@@ -283,17 +287,18 @@ it('blocks guided library import for requesters without calling operator endpoin
   expect(calls.some(({ path }) => path.startsWith('/api/library/'))).toBe(false);
 });
 
-it('lets household members open Add New Print and navigate to Imports', async () => {
+it('lets household members request a model by link without file controls', async () => {
   await signIn();
-  fireEvent.click(screen.getByRole('link', { name: 'Add New Print' }));
-  await screen.findByRole('heading', { name: 'Imports' });
+  fireEvent.click(screen.getByRole('link', { name: 'Request from a link' }));
+  await screen.findByRole('heading', { name: 'Model links' });
   expect(window.location.pathname).toBe('/imports');
-  expect(screen.getByRole('link', { name: 'Imports' }).getAttribute('aria-current')).toBe('page');
+  expect(screen.getByRole('link', { name: 'Model links' }).getAttribute('aria-current')).toBe('page');
+  expect(screen.queryByLabelText('Files or ZIP archives')).toBeNull();
   expect(screen.getByLabelText('Source URL')).toBeTruthy();
   fireEvent.click(screen.getByRole('link', { name: 'Library' }));
   await screen.findByRole('heading', { name: 'Browse projects' });
-  fireEvent.click(screen.getByRole('link', { name: 'Imports' }));
-  await screen.findByRole('heading', { name: 'Imports' });
+  fireEvent.click(screen.getByRole('link', { name: 'Model links' }));
+  await screen.findByRole('heading', { name: 'Model links' });
 });
 
 it('searches, filters, and appends more projects without replacing the grid', async () => {

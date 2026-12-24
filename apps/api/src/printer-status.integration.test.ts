@@ -64,6 +64,7 @@ afterAll(async () => {
     await pool.query('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE username = ANY($1))', [users]);
     await pool.query('DELETE FROM users WHERE username = ANY($1)', [users]);
     await pool.query('DELETE FROM printers WHERE id=$1', [printerId]);
+    await pool.query('DELETE FROM print_swatches WHERE color = ANY($1)', [[name, `${name}-hidden`]]);
   } finally {
     await pool.end();
     await rm(root, { recursive: true, force: true });
@@ -198,6 +199,33 @@ it('verifies TLS identity, subscribes only to reports and starts fresh after a d
       activeAttempt: { reference: retry, matchRemainingMs: null },
     });
     expect(await settings()).toEqual(before);
+    const endpoint = `/printers/${printerId}`;
+    expect((await app.inject({ method: 'DELETE', url: endpoint, headers: { cookie: operator },
+      payload: { expectedRevision: before.revision } })).json().error).toMatch(/monitoring/);
+    const green = { unit: 1, slot: 1, material: 'PLA', hex: '#00AA00', color: name, available: true };
+    const blue = { ...green, slot: 2, hex: '#0000BB', color: `${name}-hidden`, available: false };
+    const save = (swatches: typeof green[], expectedRevision = before.revision, cookie = operator) =>
+      app.inject({ method: 'POST', url: `${endpoint}/swatches`, headers: { cookie }, payload: { swatches, expectedRevision } });
+    expect((await save([green])).statusCode).toBe(409);
+    report({ ams: { ams_exist_bits: '1', tray_exist_bits: '7', ams: [{ id: '0', tray: [
+      { id: '0', tray_type: 'PLA', tray_color: '00AA00FF' }, { id: '1', tray_type: 'PLA', tray_color: '0000BBFF' },
+      { id: '2' }, { id: '3' },
+    ] }] } });
+    await expect.poll(async () => (await status()).slots[1]?.color).toBe(blue.hex);
+    expect((await save([green], before.revision, requester)).statusCode).toBe(403);
+    expect((await save([green, { ...blue, slot: 3 }])).statusCode).toBe(409);
+    expect((await save([green, { ...blue, color: name }])).statusCode).toBe(409);
+    expect((await save([green, { ...blue, hex: '#123456' }])).statusCode).toBe(409);
+    expect(await settings()).toEqual(before);
+    const saved = await save([green, blue]);
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().revision).toBe(before.revision + 1);
+    expect((await save([green])).json().currentRevision).toBe(saved.json().revision);
+    expect((await save([{ ...green, color: 'Another name' }], saved.json().revision)).statusCode).toBe(409);
+    const visible = (await app.inject({ url: '/print-settings', headers: { cookie: requester } })).json();
+    expect(visible.swatches).toContainEqual(expect.objectContaining({ color: name, available: true }));
+    expect(visible.swatches).not.toContainEqual(expect.objectContaining({ color: blue.color }));
+    expect((await settings()).swatches).toContainEqual(expect.objectContaining({ color: blue.color, available: false }));
     expect(packets.map(p => p.cmd)).toEqual(['connect', 'subscribe', 'connect', 'connect', 'subscribe']);
     for (const packet of packets) {
       if (packet.cmd === 'connect') {

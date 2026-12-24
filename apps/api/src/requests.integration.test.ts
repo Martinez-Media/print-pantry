@@ -429,11 +429,16 @@ describe('request submission and ownership', () => {
     expect((await post('/printers', config, requesterCookie)).statusCode).toBe(403);
     const settings = (await post('/printers', config)).json<PrintSettings>();
     const printerId = settings.printers.find((item) => item.name === prefix)!.id;
+    const remove = (expectedRevision: number, cookie = operatorCookie) => server.inject({
+      method: 'DELETE', url: `/printers/${printerId}`, headers: { cookie }, payload: { expectedRevision },
+    });
+    expect((await remove(settings.revision, requesterCookie)).statusCode).toBe(403);
     const [first, second] = [(await submit()).json().request.id, (await submit()).json().request.id];
     await action(first, 'approve');
     await action(second, 'approve');
     const assigned = await action(first, 'assign', operatorCookie, { printerId, expectedRevision: await selectNext(first) });
     expect(assigned.json().request).toMatchObject({ queuePosition: 1, printer: { id: printerId } });
+    expect((await remove(assigned.json().revision)).statusCode).toBe(409);
     const race = await Promise.all([1, 2].map(() =>
       action(first, 'start', operatorCookie, { expectedRevision: assigned.json().revision })));
     expect(race.map((r) => r.statusCode).sort()).toEqual([200, 409]);
@@ -482,6 +487,16 @@ describe('request submission and ownership', () => {
     expect((await mine(requesterCookie, 2)).json()).toMatchObject({ active: [{ id: second }], history: { items: [] } });
     expect((await mine(otherCookie)).json()).toMatchObject({ active: [], history: { total: 0, items: [] }, pending: [] });
     expect((await mine(operatorCookie)).statusCode).toBe(403);
+    expect((await remove(done.json().revision)).statusCode).toBe(409);
+    const stopped = await action(second, 'fail', operatorCookie, {
+      expectedRevision: done.json().revision, attemptId: next.json().request.activeAttemptId, note: 'No filament',
+    });
+    expect((await remove(done.json().revision)).statusCode).toBe(409);
+    const removed = await remove(stopped.json().revision);
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json<PrintSettings>().printers.map(p => p.id)).not.toContain(printerId);
+    const requeued = await action(second, 'retry', operatorCookie, { expectedRevision: removed.json().revision });
+    expect(requeued.json().request).toMatchObject({ printer: null, attempts: [{ printer: { name: prefix } }] });
   });
 
   it('snapshots curated options and fulfills a catalog choice exactly once, even without a URL', async () => {
