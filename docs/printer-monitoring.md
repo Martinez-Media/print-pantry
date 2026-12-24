@@ -4,13 +4,36 @@ In **Queue → Active work**, operators with at least one named printer can
 expand **Printer status and filament**. Reports are independent of **Printers
 and palette**. They never change printer availability, material choices,
 request status, print attempts or queue order. There is no discovery, cloud
-login, command topic, snapshot request, job matching or printer control.
+login, command topic, snapshot request or printer control.
 
 Monitoring is **off by default**. Only the API process reads configuration.
 `GET /api/printer-status` is operator-only and not cacheable. It returns
 `{ "printers": [] }` when disabled. When enabled, observations are keyed by
 `printerId`; the UI uses the existing name even after a rename. The API does
 not return addresses, serial numbers, codes, filenames or raw reports.
+
+## Match a Studio job to an attempt
+
+1. Assign a monitored printer, choose the request as next and **Mark printing**
+   in Print Pantry. This starts manual tracking, not the physical printer.
+2. In **Printer status and filament**, check the printer and linked request.
+   **Copy job name** and paste it unchanged as the Bambu Studio job name
+   before sending the job yourself. If clipboard access is blocked, select
+   the displayed name instead. A retry always needs a new name.
+3. **Matched this attempt** means the assigned printer reported that exact
+   name, a recognized state (`RUNNING`, `PAUSE`, `FINISH` or `FAILED`) and
+   an integer percentage from 0 to 100 together in one fresh push. Otherwise
+   job details describe the printer only. Verify the result yourself and
+   record completion or failure manually, even at 100%.
+
+The reference is `PP-` followed by the attempt UUID without hyphens, in
+lowercase hexadecimal. It identifies the attempt, not a file or a credential.
+Only `subtask_name` is compared. Truncation, added extensions, project names,
+partial job updates and duplicate references across printers cannot establish
+a match. Filament updates do not renew one. The API checks the active request
+and assignment on each poll; `activeAttempt` is null without an assignment,
+and `matchRemainingMs` is null without a match. No observed names are stored
+in the database. If firmware omits or rewrites the name, continue manually.
 
 ## Configure only after verifying hardware compatibility
 
@@ -83,7 +106,7 @@ External `vt_tray` material and color can be manual hints, not evidence of a
 mounted spool or remaining amount.
 
 **Hardware unverified:** certificate naming and trust chain, LAN access
-policy, report cadence, identifiers, masks, RFID scans, estimates and
+policy, Studio job-name mapping, report cadence, identifiers, masks, RFID scans, estimates and
 external spool behavior vary by firmware. No physical device is required
 for tests. With the isolated `TEST_DATABASE_URL` described in the README,
 Node 24, OpenSSL 3 and loopback port 8883 free, run from `apps/api` after

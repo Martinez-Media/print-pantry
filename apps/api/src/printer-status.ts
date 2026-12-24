@@ -6,6 +6,7 @@ import { isAbsolute } from 'node:path';
 import { connect } from 'node:tls';
 import { MqttClient } from 'mqtt';
 import type { FastifyInstance } from 'fastify';
+import type { PrinterStatus } from '@print-pantry/contracts';
 import type { createAuth } from './auth.js';
 import { type Pool, uuid } from './print-core.js';
 import { BambuReports, record } from './bambu-reports.js';
@@ -96,9 +97,28 @@ function monitor(device: Device, server: FastifyInstance) {
   });
   client.connect();
   return {
-    snapshot: () => reports.snapshot(device.printerId, session === reports),
+    printerId: device.printerId,
+    snapshot: (now: number) => ({
+      status: reports.snapshot(device.printerId, session === reports, now),
+      evidence: session === reports ? reports.jobEvidence(now) : null,
+    }),
     close: () => client.endAsync(true),
   };
+}
+
+type ActiveAttempt = { id: string; requestId: string; printerId: string };
+type ObservedPrinter = { status: PrinterStatus; evidence: ReturnType<BambuReports['jobEvidence']> };
+
+export function matchAttempts(reports: ObservedPrinter[], attempts: ActiveAttempt[]): PrinterStatus[] {
+  return reports.map(({ status, evidence }) => {
+    const assigned = attempts.filter(attempt => attempt.printerId === status.printerId);
+    if (assigned.length !== 1) return status;
+    const { id, requestId } = assigned[0];
+    const key = id.replaceAll('-', '');
+    const matched = status.connection === 'receiving' && evidence?.key === key &&
+      reports.filter(report => report.evidence?.key === key).length === 1;
+    return { ...status, activeAttempt: { requestId, reference: `PP-${key}`, matchRemainingMs: matched ? evidence.remainingMs : null } };
+  });
 }
 
 export function registerPrinterStatus(server: FastifyInstance, pool: Pool, auth: ReturnType<typeof createAuth>, path?: string) {
@@ -121,6 +141,15 @@ export function registerPrinterStatus(server: FastifyInstance, pool: Pool, auth:
   server.addHook('onClose', async () => { await Promise.all(listeners.map(listener => listener.close())); });
   server.get('/printer-status', { preHandler: auth.operatorOnly }, async (_request, reply) => {
     if (unavailable) return reply.code(503).send({ error: 'Printer monitoring unavailable. Check server configuration.' });
-    return { printers: listeners.map(listener => listener.snapshot()) };
+    if (!listeners.length) return { printers: [] };
+    const { rows } = await pool.query<ActiveAttempt>(
+      `SELECT a.id, a.request_id AS "requestId", a.printer_id AS "printerId"
+       FROM print_attempts a JOIN print_requests r ON r.id = a.request_id
+       WHERE a.status = 'printing' AND r.status = 'printing' AND a.printer_id = ANY($1::uuid[])
+         AND r.printer->>'id' = a.printer_id::text`,
+      [listeners.map(listener => listener.printerId)],
+    );
+    const now = Date.now();
+    return { printers: matchAttempts(listeners.map(listener => listener.snapshot(now)), rows) };
   });
 }

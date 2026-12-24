@@ -16,6 +16,7 @@ const url = process.env.TEST_DATABASE_URL;
 if (!url || new URL(url).pathname !== '/print_pantry_test') throw new Error('Expected isolated print_pantry_test');
 const pool = createPool(url);
 const printerId = randomUUID();
+const requestId = randomUUID();
 const name = `x1c-${printerId.slice(0, 8)}`;
 const password = 'synthetic test passphrase';
 const serial = '00MTEST12345678';
@@ -58,6 +59,8 @@ beforeAll(async () => {
 afterAll(async () => {
   try {
     const users = [name, `${name}-guest`];
+    await pool.query('DELETE FROM print_requests WHERE id=$1', [requestId]);
+    await pool.query('DELETE FROM projects WHERE relative_path=$1', [name]);
     await pool.query('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE username = ANY($1))', [users]);
     await pool.query('DELETE FROM users WHERE username = ANY($1)', [users]);
     await pool.query('DELETE FROM printers WHERE id=$1', [printerId]);
@@ -154,14 +157,45 @@ it('verifies TLS identity, subscribes only to reports and starts fresh after a d
     report({ mc_percent: 22, private: 'private-file', ams: { ams_exist_bits: '3', tray_exist_bits: '10' } });
     await expect.poll(async () => (await status()).job).toEqual({ state: null, progressPercent: 22 });
     expect((await status()).slots[4]).toMatchObject({ unit: 2, slot: 1, state: 'loaded' });
+    expect((await status()).activeAttempt).toBeNull();
+    const printer = { id: printerId, name, available: true };
+    await pool.query(`WITH p AS (INSERT INTO projects (name, relative_path) VALUES ($1,$1) RETURNING id)
+      INSERT INTO print_requests (id, project_id, project_name, requester_id, status, quantity, printer)
+      SELECT $2, p.id, $1, users.id, 'printing', 1, $3 FROM p, users WHERE username=$1`, [name, requestId, printer]);
+    const start = async () => (await pool.query<{ id: string }>(
+      `INSERT INTO print_attempts (request_id, printer_id, printer, status) VALUES ($1,$2,$3,'printing') RETURNING id`,
+      [requestId, printerId, printer],
+    )).rows[0].id;
+    const first = await start();
+    const reference = `PP-${first.replaceAll('-', '')}`;
+    expect((await status()).activeAttempt).toEqual({ requestId, reference, matchRemainingMs: null });
+    const job = { subtask_name: reference, gcode_state: 'RUNNING', mc_percent: 35, gcode_file: 'private-file.3mf' };
+    report(job, true);
+    report(job, false, 'device/other/report');
+    report({ ...job, subtask_name: 'private-file', mc_percent: 36 });
+    await expect.poll(async () => (await status()).job.progressPercent).toBe(36);
+    expect((await status()).activeAttempt?.matchRemainingMs).toBeNull();
+    report(job);
+    await expect.poll(async () => (await status()).activeAttempt?.matchRemainingMs).toBeGreaterThan(0);
+    await pool.query("UPDATE print_attempts SET status='failed', reason='fixture', ended_at=now() WHERE id=$1", [first]);
+    expect((await status()).activeAttempt).toBeNull();
+    const next = await start();
+    const retry = `PP-${next.replaceAll('-', '')}`;
+    expect((await status()).activeAttempt).toEqual({ requestId, reference: retry, matchRemainingMs: null });
+    report({ ...job, subtask_name: retry, gcode_state: 'FINISH', mc_percent: 100 });
+    await expect.poll(async () => (await status()).activeAttempt?.matchRemainingMs).toBeGreaterThan(0);
+    expect((await pool.query(`SELECT a.status, r.status AS request_status FROM print_attempts a
+      JOIN print_requests r ON r.id=a.request_id WHERE a.id=$1`, [next])).rows).toEqual([{ status: 'printing', request_status: 'printing' }]);
     connections[0].destroy();
     await expect.poll(async () => (await status()).connection).toBe('disconnected');
     expect((await status()).job.progressPercent).toBeNull();
+    expect((await status()).activeAttempt?.matchRemainingMs).toBeNull();
     vi.advanceTimersByTime(15_000);
     await expect.poll(() => connections[1]?.destroyed, { timeout: 5000 }).toBe(true);
     vi.advanceTimersByTime(15_000);
     await expect.poll(status, { timeout: 5000 }).toMatchObject({
       printerId, connection: 'receiving', slots: [], job: { state: 'RUNNING', progressPercent: null },
+      activeAttempt: { reference: retry, matchRemainingMs: null },
     });
     expect(await settings()).toEqual(before);
     expect(packets.map(p => p.cmd)).toEqual(['connect', 'subscribe', 'connect', 'connect', 'subscribe']);

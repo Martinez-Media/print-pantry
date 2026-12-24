@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { BambuReports } from './bambu-reports.js';
+import { matchAttempts } from './printer-status.js';
 
 const push = (data: object) => Buffer.from(JSON.stringify({ print: { command: 'push_status', ...data } }));
 const full = push({
@@ -14,6 +15,62 @@ const full = push({
     ],
   },
   vt_tray: { id: '254', tray_type: 'TPU', tray_color: 'ABCDEF00', remain: 90 },
+});
+
+const attempt = { id: '88e05c8d-b860-4e55-b008-429e428e8933', printerId: 'workshop', requestId: 'request' };
+const reference = 'PP-88e05c8db8604e55b008429e428e8933';
+const job = { subtask_name: reference, mc_percent: 0, gcode_state: 'RUNNING' };
+function observation(reports: BambuReports, printerId = 'workshop', now = 100, connected = true) {
+  return { status: reports.snapshot(printerId, connected, now), evidence: reports.jobEvidence(now) };
+}
+
+it('requires one exact Studio name and fresh state and progress in the same job report', () => {
+  const reports = new BambuReports();
+  const current = () => matchAttempts([observation(reports)], [attempt])[0].activeAttempt;
+  for (const delta of [
+    { subtask_name: 'Desk Tray', gcode_file: reference }, { subtask_name: reference.toLowerCase() },
+    { subtask_name: ` ${reference}` }, { subtask_name: `${reference}.3mf` }, { subtask_name: `${reference} ${reference}` },
+    { subtask_name: null }, { subtask_name: 'PP-00000000000000000000000000000000' },
+    { gcode_state: 'IDLE' }, { gcode_state: 'OFFLINE' }, { gcode_state: 'UNKNOWN' }, { mc_percent: -1 },
+  ]) {
+    reports.accept(push({ ...job, ...delta }), 0);
+    expect(current()).toEqual({ requestId: 'request', reference, matchRemainingMs: null });
+  }
+  for (const partial of [{ subtask_name: reference }, { gcode_state: 'RUNNING' }, { mc_percent: 55 },
+    { subtask_id: 'replacement' }, { task_id: 'replacement' }, { gcode_file: 'private-file' },
+    { project_id: 'replacement' }, { gcode_start_time: 42 }, { layer_num: 1 }, { mc_remaining_time: 12 },
+    { gcode_state: 'RUNNING', mc_percent: 40 }, { subtask_name: reference, mc_percent: 40 }]) {
+    reports.accept(push(job), 0);
+    expect(current()?.matchRemainingMs).toBe(119_900);
+    reports.accept(push(partial), 50);
+    expect(current()?.matchRemainingMs).toBeNull();
+  }
+  reports.accept(push({ ...job, gcode_state: 'PAUSE', mc_percent: 64 }), 0);
+  reports.accept(push({ ams: { ams_exist_bits: '1' } }), 119_999);
+  const [fresh, stale] = [119_999, 120_000].map(now => matchAttempts([observation(reports, 'workshop', now)], [attempt])[0]);
+  expect(fresh.activeAttempt?.matchRemainingMs).toBe(1);
+  expect(stale.connection).toBe('receiving');
+  expect(stale.activeAttempt?.matchRemainingMs).toBeNull();
+});
+
+it('does not associate ambiguous, wrong-printer, disconnected or superseded observations', () => {
+  const reports = new BambuReports();
+  reports.accept(push(job), 0);
+  const here = observation(reports);
+  const elsewhere = observation(reports, 'other');
+  const replacement = { ...attempt, id: '11111111-2222-4333-8444-555555555555' };
+  expect(matchAttempts([here], [attempt, replacement])[0].activeAttempt).toBeNull();
+  expect(matchAttempts([here], [replacement])[0].activeAttempt?.matchRemainingMs).toBeNull();
+  expect(matchAttempts([elsewhere], [attempt])[0].activeAttempt).toBeNull();
+  expect(matchAttempts([here, elsewhere], [attempt])[0].activeAttempt?.matchRemainingMs).toBeNull();
+  reports.accept(push({ mc_percent: 37 }), 50);
+  expect(matchAttempts([here, observation(reports, 'other')], [attempt])[0].activeAttempt?.matchRemainingMs).toBeNull();
+  reports.accept(push({ subtask_name: 'another print' }), 60);
+  expect(matchAttempts([here, observation(reports, 'other')], [attempt])[0].activeAttempt?.matchRemainingMs).toBeGreaterThan(0);
+  expect(matchAttempts([observation(reports, 'workshop', 100, false)], [attempt])[0].activeAttempt?.matchRemainingMs).toBeNull();
+  expect(matchAttempts([here], [attempt])[0]).toMatchObject({
+    job: { state: 'RUNNING', progressPercent: 0 }, activeAttempt: { reference, matchRemainingMs: 119_900 },
+  });
 });
 
 it('maps global hexadecimal sensor bits to unit-local slots without treating missing data as empty', () => {
