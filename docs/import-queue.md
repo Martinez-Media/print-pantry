@@ -491,7 +491,8 @@ For `/api/catalog/projects/:id/edits`:
 2. `POST ?name=plate.3mf&uploadKey=<uuid>&expectedRevision=<revision>` with
    `Content-Type: application/octet-stream` and the raw file body creates a
    private draft. URL-encode the basename. Send `X-Expected-Operator` with
-   the operator UUID to detect a changed sign-in. Retry a lost response with
+   the operator UUID on upload, publish and discard to detect a changed
+   sign-in before any decision, including retries. Retry a lost response with
    the same key, actor, name and bytes. Use a fresh key for each new save.
 3. Review `name`, `publishedName`, `sizeBytes`, SHA-256 `contentHash`, and
    follow `downloadUrl` to inspect the actual bytes. Until publication,
@@ -508,7 +509,9 @@ Publication adds a separately selectable file, e.g. `plate (edit 2).3mf`,
 with fresh asset and version IDs. Its version-specific download follows the
 existing source access rules. Each earlier variant and print selection keeps
 its own name, IDs and bytes. Registration updates the catalog immediately and
-queues preview work; it does not retarget print options. Guided verification
+queues preview work only on first publication; it does not retarget print
+options. Binary STLs over 250,000 triangles remain downloadable and selectable
+but do not replace a working project cover. Guided verification
 checks the original tree and registered additions separately. Restore to
 legacy storage is blocked for projects with drafts or published additions:
 discard outstanding drafts first; published additions cannot be rolled back

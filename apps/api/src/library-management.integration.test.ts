@@ -12,6 +12,7 @@ import { buildServer } from './server.js';
 import { createPreviewWorker } from './preview-worker.js';
 import { projectSlug } from './import-storage.js';
 import * as importStorage from './import-storage.js';
+import * as publicationStorage from './publication-storage.js';
 import * as libraryFiles from './files.js';
 import { fixtureZip } from './import-fixture.js';
 import { ingestProjectEdit } from './project-edits.js';
@@ -285,6 +286,29 @@ describe('read-only library management and saved migration dry runs', () => {
     const download = (path: string, operator = true) => server.inject({ url: path.replace(/^\/api/, ''), headers: headers(operator) });
     const list = async (id: string) => (await download(url(id))).json<ProjectEdits>();
 
+    it('checks the expected operator before decisions and schedules only the first successful publication', async () => {
+      const owner = await project(`projects/${randomUUID()}`, 'managed');
+      const [draft] = (await upload(owner.id, 'part.stl', stl)).json<ProjectEdits>().edits;
+      const previews = createPreviewWorker(pool);
+      const enqueue = vi.spyOn(previews, 'enqueue');
+      vi.spyOn(previews, 'start').mockImplementation(() => {});
+      const app = buildServer(pool, { pool, root, managedRoot, indexer, secureCookie: false, previews, importStorage: { intakeRoot, managedRoot } });
+      const action = (verb: string, actor: string) => app.inject({
+        method: 'POST', url: `${url(owner.id)}/${draft.id}/${verb}`,
+        headers: { ...headers(), 'x-expected-operator': actor }, payload: { expectedRevision: 1 },
+      });
+      try {
+        for (const verb of ['publish', 'discard']) expect((await action(verb, users[1].id)).statusCode).toBe(403);
+        expect((await list(owner.id)).revision).toBe(1);
+        expect(enqueue).not.toHaveBeenCalled();
+        const published = await action('publish', users[0].id);
+        expect(published.statusCode, published.body).toBe(200);
+        expect((await action('publish', users[0].id)).json()).toEqual(published.json());
+        expect((await action('publish', users[1].id)).statusCode).toBe(403);
+        expect(enqueue).toHaveBeenCalledExactlyOnceWith(owner.id);
+      } finally { await app.close(); }
+    });
+
     it('keeps repeated 3MF saves private until publication, preserving exact requests, names and earlier bytes', async () => {
       const owner = await project(`projects/${randomUUID()}`, 'managed');
       const original = await asset(owner, 'models/plate.3mf', managedRoot, model('original'));
@@ -407,9 +431,10 @@ describe('read-only library management and saved migration dry runs', () => {
       expect(await readdir(outside)).toEqual([]);
       await rm(dirname(destination));
       await mkdir(dirname(destination), { recursive: true });
-      await writeFile(destination, 'foreign data');
+      const foreign = Buffer.alloc(stl.length, 1);
+      await writeFile(destination, foreign);
       expect((await decide(owner.id, edit.id, 1)).statusCode).toBe(409);
-      expect(await readFile(destination, 'utf8')).toBe('foreign data');
+      expect(await readFile(destination)).toEqual(foreign);
       await rm(destination);
       const trigger = `interrupt_${randomUUID().replaceAll('-', '')}`;
       await pool.query(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -421,11 +446,19 @@ describe('read-only library management and saved migration dry runs', () => {
       const inode = (await lstat(destination)).ino;
       expect((await catalogSnapshot(owner.id)).assets).toHaveLength(1);
       expect(await list(owner.id)).toEqual(draft.json());
-      const published = await decide(owner.id, edit.id, 1);
-      expect(published.statusCode, published.body).toBe(200);
+      const full = vi.spyOn(importStorage, 'storeStream').mockRejectedValue(Object.assign(new Error('No space for a second copy'), { code: 'ENOSPC' }));
+      const sync = vi.spyOn(publicationStorage, 'syncDirectoryChain').mockRejectedValueOnce(new Error('Interrupted sync'));
+      try {
+        expect((await decide(owner.id, edit.id, 1)).statusCode).toBe(503);
+        expect(await list(owner.id)).toEqual(draft.json());
+        const published = await decide(owner.id, edit.id, 1);
+        expect(published.statusCode, published.body).toBe(200);
+        expect(full).not.toHaveBeenCalled();
+        expect(sync).toHaveBeenCalledTimes(2);
+        expect((await download(published.json().edits[0].downloadUrl, false)).rawPayload).toEqual(stl);
+      } finally { full.mockRestore(); sync.mockRestore(); }
       expect((await lstat(destination)).ino).toBe(inode);
       expect((await catalogSnapshot(owner.id)).assets).toHaveLength(2);
-      expect((await download(published.json().edits[0].downloadUrl, false)).rawPayload).toEqual(stl);
       const restored = await migrationAction(job, owner.id, 'restore');
       expect(restored.statusCode).toBe(409);
       expect(restored.json().error).toContain('published edits');
