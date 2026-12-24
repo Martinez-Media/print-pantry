@@ -7,6 +7,34 @@ import { baseURL, chooseFiles as openProject, signIn, syntheticStorage, test } f
 test.describe.configure({ mode: 'serial' });
 test.setTimeout(90_000);
 
+test('keeps print controls separated when special requests expand', async ({ operator }) => {
+  await openProject(operator);
+  for (const width of [390, 1365]) {
+    await operator.setViewportSize({ width, height: 844 });
+    const form = operator.getByRole('region', { name: 'Request this print' });
+    await operator.getByLabel('Special request').check();
+    const option = await form.getByLabel('Print option', { exact: true }).boundingBox();
+    const submit = await form.getByRole('button', { name: 'Submit print request' }).boundingBox();
+    const editor = await form.locator('details').filter({ hasText: 'Manage print options' }).boundingBox();
+    expect(option!.height).toBeGreaterThanOrEqual(40);
+    expect(editor!.y - submit!.y - submit!.height).toBeGreaterThanOrEqual(12);
+    await expectMaterialField(operator);
+  }
+  await operator.getByRole('link', { name: 'Imports', exact: true }).click();
+  await operator.getByLabel('Special request').check();
+  await expectMaterialField(operator);
+});
+
+async function expectMaterialField(page: Page) {
+  const field = page.getByLabel('Describe your material or color');
+  await expect(field).toBeVisible();
+  const choice = await page.getByLabel('Special request').boundingBox();
+  const description = await field.boundingBox();
+  const notes = await page.getByRole('textbox', { name: /^Notes/ }).first().boundingBox();
+  expect(description!.y - choice!.y - choice!.height).toBeGreaterThanOrEqual(24);
+  expect(description!.width).toBeCloseTo(notes!.width, 0);
+}
+
 async function submit(page: Page, fileName: string, note: string) {
   await page.getByRole('checkbox', { name: new RegExp(fileName, 'i') }).check();
   await page.getByLabel('Quantity').fill('2');

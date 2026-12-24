@@ -327,7 +327,7 @@ it('shows a naturally ordered project detail with file paths and download action
   expect(fileTexts).toEqual(['Parts/part-2.stl', 'Parts/part-10.stl']);
   expect(within(requestSection).getAllByRole('link', { name: 'Download' })[0].getAttribute('href')).toBe('/api/catalog/assets/asset-2/download');
   const otherFilesSection = screen.getByRole('region', { name: 'Other Files' });
-  expect(within(otherFilesSection).getAllByText('README.md')).toHaveLength(2);
+  expect(within(otherFilesSection).getByText('README.md')).toBeTruthy();
   expect(screen.queryByRole('checkbox', { name: /README\.md/ })).toBeNull();
   expect(within(requestSection).getByText(/Source unavailable/)).toBeTruthy();
   expect(screen.getByText('Pantry Studio')).toBeTruthy();
