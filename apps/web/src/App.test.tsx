@@ -634,16 +634,30 @@ it('shows requester history and permits cancellation before printing', async () 
   });
 
   it('sends an owned catalog fulfillment when no option has been configured', async () => {
-    const { calls } = await signIn('requester', { restricted: true });
+    const { calls, fetchMock } = await signIn('requester', { restricted: true });
+    const fallback = fetchMock.getMockImplementation()!;
+    let releaseOptions!: () => void;
+    const pendingOptions = new Promise<void>(resolve => { releaseOptions = resolve; });
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url === `/api/projects/${project.id}/print-options`) await pendingOptions;
+      return fallback(url, init);
+    });
     fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
     fireEvent.click(await screen.findByLabelText('Special request'));
-    fireEvent.change(screen.getByLabelText('Describe your material or color'), {target: {value: 'Flexible blue'}});
-    fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+    fireEvent.change(screen.getByLabelText('Describe your material or color'), { target: { value: 'Flexible blue' } });
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Submit print request' });
+    expect(submit.disabled).toBe(true);
+    releaseOptions();
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
     await screen.findByText(/Submitted for file selection/);
-    const body = JSON.parse(String(calls.find(c => c.path === '/api/fulfillments' && c.init?.method === 'POST')?.init?.body));
-    expect(body).toMatchObject({projectId: project.id, quantity: 1, preference: {kind: 'special', description: 'Flexible blue'}, submissionKey: expect.any(String)});
+    const fulfillments = calls.filter(c => c.path === '/api/fulfillments' && c.init?.method === 'POST');
+    expect(fulfillments).toHaveLength(1);
+    expect(JSON.parse(String(fulfillments[0].init?.body))).toEqual({
+      projectId: project.id, quantity: 1, preference: { kind: 'special', description: 'Flexible blue' }, submissionKey: expect.any(String),
+    });
     expect(calls.some(c => c.path === '/api/requests' && c.init?.method === 'POST')).toBe(false);
-});
+  });
 
 it('explains unavailable selected sources without exposing internal reason codes', async () => {
   await signIn('requester', { sourceUnavailable: true });
