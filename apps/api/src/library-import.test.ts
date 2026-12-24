@@ -196,7 +196,8 @@ it('standardizes ZIPs and explicit backups into the same bucket without changing
 });
 
 it.each(['model.obj', 'guide.html'])('keeps archives and backups with genuine linked resources: %s', async (linked) => {
-  const root = await fixture({ [`Project/${linked}`]: 'linked', 'Project/files/part_backup.stl': 'backup', 'Project/docs/package.zip': 'archive' });
+  const root = await fixture({ [`Project/${linked}`]: 'linked', 'Project/files/part_backup.stl': 'backup',
+    'Project/docs/package.zip': 'archive', 'Project/project.json': '{}' });
   const [plan] = planLegacySelection(await discoverLegacyLibrary(root), ['Project'], 'standardize');
   expect(plan).toMatchObject({ linked: true, blockers: [] });
   const folder = linked.endsWith('.html') ? 'docs' : 'models';
@@ -235,6 +236,19 @@ it('leaves case-insensitive destination collisions for explicit review', async (
   const [plan] = planLegacySelection(await discoverLegacyLibrary(root), ['Print'], 'standardize');
   expect(plan.files).toHaveLength(2);
   expect(plan.blockers.join(' ')).toContain('same destination');
+});
+
+it.each(['standardize', 'preserve'] as const)('reserves the root manifest and detects sidecar conflicts in %s layout', async (layout) => {
+  const root = await fixture({
+    'Kit/PROJECT.json': '{}', 'Kit/part.stl': 'mesh', 'Kit/nested/project.json': '{}',
+    'Conflict/project.json': '{}', 'Conflict/docs/source-project.json': '{}', 'Conflict/part.stl': 'mesh',
+  });
+  const [kit, conflict] = planLegacySelection(await discoverLegacyLibrary(root), ['Kit', 'Conflict'], layout);
+  expect(kit.blockers).toEqual([]);
+  expect(kit.files.find(file => file.originalPath === 'PROJECT.json')?.path).toBe('docs/source-project.json');
+  expect(kit.files.find(file => file.originalPath === 'nested/project.json')?.path)
+    .toBe(layout === 'standardize' ? 'docs/nested/project.json' : 'nested/project.json');
+  expect(conflict.blockers.join(' ')).toContain('same destination');
 });
 
 it('reviews empty-directory portability and file conflicts before preserving layout', async () => {
@@ -415,8 +429,11 @@ describe('saved operator library imports', () => {
 
   it('persists root choices and edits while rejecting overlapping roots and stale revisions', async () => {
     const session = await create();
-    const invalid = await server.inject({ method: 'POST', url: `/library/imports/${session.id}/selection`, headers: { cookie }, payload: { expectedRevision: 0, roots: ['Home', 'Home/Holder'], layout: 'standardize' } });
-    expect(invalid.statusCode).toBe(400);
+    for (const roots of [['Home', 'Home/Holder'], ['']]) {
+      const invalid = await server.inject({ method: 'POST', url: `/library/imports/${session.id}/selection`, headers: { cookie },
+        payload: { expectedRevision: session.revision, roots, layout: 'standardize' } });
+      expect(invalid.statusCode).toBe(400);
+    }
     const planned = await plan();
     const project = planned.projects[0];
     const edited = await command(planned, 'edit', { key: project.key, name: 'Desk holder', category: 'Home/Desk', paths: [] });

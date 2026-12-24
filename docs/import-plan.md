@@ -16,8 +16,8 @@ The operator Manage library checkpoint now provides paginated storage inventory
 and saved, read-only reorganization dry runs with proposed ID-based paths,
 preserved internal layout, indexed hashes, space estimates, and filesystem
 blockers. It does not authorize or execute migration. Bulk source discovery,
-optional AI organization, collections, and managed reconciliation remain
-subsequent phases. Separately approved migration jobs now support request-driven,
+collections, and managed reconciliation remain subsequent phases.
+Separately approved migration jobs now support request-driven,
 per-project copy, fresh hash verification, explicit activation, retry/cancellation,
 and verified restoration. Durable journals preserve existing identities, request
 references, and both copies; legacy scans exclude activated originals. No
@@ -31,14 +31,10 @@ restoration. Initialization and CLI controls now use this backend rather than
 independent file-moving scripts. Both require an existing catalog scan and
 configured permanent storage; neither automatically adopts a real library.
 
-The guided legacy-import checkpoint is implemented through deterministic
-organization: a searchable checkbox tree with suggested project roots, saved
-selections, editable categories and file paths, verified recovery copies, and
-organized intake staging. The UI and authenticated agent clients use the same
-revision-checked APIs; no prior catalog scan is required. The current steps are
-Choose projects, Organize, and Review. AI integration and live publication remain
-future work. Older adoption controls remain under Advanced migration tools.
-See [the checkpoint guide](import-queue.md#guided-legacy-library-import).
+[Guided legacy import](import-queue.md#guided-legacy-library-import) requires
+no prior catalog scan. The UI and authenticated clients share revision-checked
+APIs for deterministic planning, optional AI proposals, staging and explicit
+publication. Older adoption controls remain under Advanced migration tools.
 
 ## Recommendation
 
@@ -52,8 +48,8 @@ queue. Operators acquire files manually, prepare an intake folder, upload
 files/ZIP, then process and review the import. Accept any website from day one;
 known-site identity extraction enhances intake without gating it.
 
-The manual-import checkpoint provides deterministic organization first;
-optional OpenAI-assisted suggestions remain a follow-up. Automatic site downloads are a
+Manual uploads use deterministic organization; optional AI suggestions for
+those uploads remain a follow-up. Automatic site downloads are a
 separate capability: neither blocked downloads nor missing AI credentials
 should prevent importing files the operator already has.
 
@@ -122,9 +118,6 @@ collection management, source/duplicate review, storage health, and migration
 jobs. Metadata-only bulk edits must not trigger physical reorganization.
 
 ### Import library: guided decisions
-
-The full target flow follows. The implemented checkpoint ends at organized
-staging, before AI integration and live-library publication.
 
 Use one straightforward operator flow rather than exposing the existing scan,
 preview, migration, and journal internals as competing tools:
@@ -714,7 +707,7 @@ Design managed storage and logical classification before implementing new
 publication paths so the importer does not perpetuate category-driven storage.
 Do not require existing-library migration to use the first manual import release.
 
-Treat automatic site downloads and Copilot-backed suggestions as follow-on
-work. Preserve originals; additive changes to an existing managed project may
+Treat automatic site downloads as follow-on work. Preserve originals;
+additive changes to an existing managed project may
 follow if they need a separate recovery implementation. Permanent deletion and
 automatic cleanup are not part of the initial migration scope.
