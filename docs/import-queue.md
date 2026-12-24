@@ -473,6 +473,55 @@ do not manually rename, edit, or delete its files. Back up the database,
 managed library, originals, and legacy library together as described in
 [production operations](production-operations.md).
 
+## Managed project edits
+
+To customize a plate, download the exact file, edit a separate copy in your
+slicer, and submit the saved 3MF or an extra STL to the same managed project.
+Never edit the managed or intake folders directly. This API does not monitor
+a folder, trigger a legacy scan, change the original manifest, or rewrite
+links. A future workspace can call `ingestProjectEdit` with a stable input
+stream and an operator identity; it must not write the catalog or publish.
+
+All edit routes require an operator session, even for a requester who may
+download published files. Use the same origin and host as the application.
+For `/api/catalog/projects/:id/edits`:
+
+1. `GET` returns `ProjectEdits` with a numeric `revision` and newest-first
+   `edits`. The original imported files remain in the ordinary project detail.
+2. `POST ?name=plate.3mf&uploadKey=<uuid>&expectedRevision=<revision>` with
+   `Content-Type: application/octet-stream` and the raw file body creates a
+   private draft. URL-encode the basename. Send `X-Expected-Operator` with
+   the operator UUID to detect a changed sign-in. Retry a lost response with
+   the same key, actor, name and bytes. Use a fresh key for each new save.
+3. Review `name`, `publishedName`, `sizeBytes`, SHA-256 `contentHash`, and
+   follow `downloadUrl` to inspect the actual bytes. Until publication,
+   `publishedAt`, `assetId` and `versionId` are null; drafts are absent from
+   catalog search, previews, print choices and other household accounts.
+4. `POST /:editId/publish` or `POST /:editId/discard` with JSON
+   `{"expectedRevision":1}` using the reviewed revision. All mutations return
+   the updated `ProjectEdits`. On `409`, refresh and review again rather
+   than automatically retrying with a new revision. Repeating an already
+   completed decision has no further effect. Discard hides a draft, retains
+   its private bytes for recovery, and cannot remove a published file.
+
+Publication adds a separately selectable file, e.g. `plate (edit 2).3mf`,
+with fresh asset and version IDs. Its version-specific download follows the
+existing source access rules. Each earlier variant and print selection keeps
+its own name, IDs and bytes. Registration updates the catalog immediately and
+queues preview work; it does not retarget print options. Guided verification
+checks the original tree and registered additions separately. Restore to
+legacy storage is blocked for projects with drafts or published additions:
+discard outstanding drafts first; published additions cannot be rolled back
+by restoring an earlier import.
+
+Use one portable, non-hidden basename of at most 170 UTF-8 bytes. Limits:
+256 MiB per file, 50 open drafts, 1,000 total saves and 1 GiB retained intake
+per project, including discarded and published inputs. Binary STL checks the
+triangle count against length; ASCII STL uses the bounded mesh reader (8 MiB,
+250,000 triangles). 3MF inspection checks package structure and model XML
+markers, not printer safety or preview compatibility. Inspect settings and
+toolpaths in the slicer before printing.
+
 ## Project IDs
 
 Projects now use database-generated bigint IDs. API and TypeScript project IDs

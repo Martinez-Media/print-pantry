@@ -23,6 +23,7 @@ import { readStlGeometry } from './mesh-preview.js';
 import { meshResponse } from './mesh-response.js';
 import { createPreviewLimiter, PreviewBusyError } from './preview-limit.js';
 import { inspectLegacyEvidence } from './library-import-evidence.js';
+import { assertRestorable } from './project-edit-storage.js';
 import { checkRetainedSource, prepareManaged, putVerifiedFile, reconcilePublication, refreshReservation, reservation, switchCatalog, syncDirectoryChain, verifyOriginals, verifyPublicationTarget, verifyRollback, type PublicationItem } from './library-publication.js';
 
 export type LegacyImportFile = {
@@ -589,6 +590,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
           !['published', 'publication_failed', 'rollback_failed'].includes(publication.state)) {
           throw new IntakeError('There are no published projects to restore.', 409);
         }
+        await assertRestorable(client, publication.projects.filter(project => project.status === 'published').map(project => project.projectId));
         publication.state = 'rolling_back';
         publication.error = null;
         return save(client, snapshot);

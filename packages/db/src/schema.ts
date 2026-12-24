@@ -313,6 +313,35 @@ export const assetVersions = pgTable('asset_versions', {
   missingAt: timestamp('missing_at', { withTimezone: true }),
 }, (table) => [index('asset_versions_asset_idx').on(table.assetId)]);
 
+export const projectEdits = pgTable('project_edits', {
+  id: uuid('id').primaryKey(),
+  projectId: projectIdType('project_id').notNull().references(() => projects.id),
+  uploadKey: uuid('upload_key').notNull(),
+  ordinal: integer('ordinal').notNull(),
+  name: text('name').notNull(),
+  publishedName: text('published_name').notNull(),
+  contentHash: text('content_hash').notNull(),
+  sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+  mtimeMs: bigint('mtime_ms', { mode: 'number' }).notNull(),
+  storage: jsonb('storage').notNull(),
+  createdBy: uuid('created_by').notNull().references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  publishedBy: uuid('published_by').references(() => users.id),
+  publishedAt: timestamp('published_at', { withTimezone: true }),
+  assetId: uuid('asset_id').references(() => assets.id),
+  versionId: uuid('version_id').references(() => assetVersions.id),
+  discardedBy: uuid('discarded_by').references(() => users.id),
+  discardedAt: timestamp('discarded_at', { withTimezone: true }),
+}, table => [
+  uniqueIndex('project_edits_upload_idx').on(table.projectId, table.uploadKey),
+  uniqueIndex('project_edits_ordinal_idx').on(table.projectId, table.ordinal),
+  uniqueIndex('project_edits_asset_idx').on(table.assetId),
+  check('project_edits_state_check', sql`
+    num_nonnulls(${table.publishedBy}, ${table.publishedAt}, ${table.assetId}, ${table.versionId}) IN (0,4)
+    AND (${table.discardedAt} IS NULL) = (${table.discardedBy} IS NULL)
+    AND (${table.discardedAt} IS NULL OR ${table.publishedAt} IS NULL)`),
+]);
+
 export const scanRuns = pgTable('scan_runs', {
   id: uuid('id').primaryKey().defaultRandom(),
   status: text('status', { enum: ['running', 'succeeded', 'partial', 'failed', 'offline'] }).notNull(),

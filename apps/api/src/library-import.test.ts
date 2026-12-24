@@ -758,6 +758,54 @@ describe('saved operator library imports', () => {
     expect((await resumed.get(failed.id)).state).toBe('organized');
   });
 
+  it('verifies authorized variants separately from the original linked tree and blocks unsafe rollback', async () => {
+    await writeFile(join(source, 'Home/Holder/model.obj'), 'mtllib material.mtl');
+    await writeFile(join(source, 'Home/Holder/material.mtl'), 'newmtl fixture');
+    let session = await command(await plan(), 'organize');
+    await service.tick();
+    session = await command(await service.get(session.id), 'publish');
+    await service.tick();
+    session = await service.get(session.id);
+    const { managedPath, projectId } = session.publication!.projects[0];
+    const directory = join(managed, managedPath);
+    const verify = async () => (await restart().reconciliation(session.id)).projects[0].verified;
+    try {
+      const manifest = await readFile(join(directory, 'project.json'));
+      const base = `/catalog/projects/${projectId}/edits`;
+      const bytes = Buffer.alloc(134);
+      bytes.writeUInt32LE(1, 80);
+      const uploaded = await server.inject({ method: 'POST', url: `${base}?name=part.stl&uploadKey=${randomUUID()}&expectedRevision=0`,
+        headers: { cookie, 'content-type': 'application/octet-stream' }, payload: bytes });
+      expect(uploaded.statusCode, uploaded.body).toBe(200);
+      const edit = uploaded.json().edits[0];
+      expect(await verify()).toBe(true);
+      await expect(service.rollback(session.id, session.revision)).rejects.toThrow('private drafts');
+      const published = await server.inject({ method: 'POST', url: `${base}/${edit.id}/publish`, headers: { cookie }, payload: { expectedRevision: 1 } });
+      expect(published.statusCode, published.body).toBe(200);
+      expect(await verify()).toBe(true);
+      expect(await readFile(join(directory, 'project.json'))).toEqual(manifest);
+      expect(await readFile(join(directory, 'models/model.obj'), 'utf8')).toBe('mtllib material.mtl');
+      expect(await readFile(join(directory, 'models/material.mtl'), 'utf8')).toBe('newmtl fixture');
+      await expect(service.rollback(session.id, session.revision)).rejects.toThrow('published edits');
+      await writeFile(join(directory, 'unexpected.stl'), bytes);
+      expect(await verify()).toBe(false);
+      await rm(join(directory, 'unexpected.stl'));
+      expect(await verify()).toBe(true);
+      const unapproved = join(managed, 'project-edits', projectId, edit.id, 'unapproved.stl');
+      await writeFile(unapproved, bytes);
+      expect(await verify()).toBe(false);
+      await rm(unapproved);
+      await writeFile(join(managed, 'project-edits', projectId, edit.id, edit.publishedName), Buffer.alloc(bytes.length));
+      expect(await verify()).toBe(false);
+    } finally {
+      await pool.query('DELETE FROM project_edits WHERE project_id=$1', [projectId]);
+      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=$1)', [projectId]);
+      await pool.query('DELETE FROM assets WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM projects WHERE id=$1', [projectId]);
+    }
+  });
+
   it('publishes indexed and unindexed folders with true paths, verifies after a rescan, and rolls both back', async () => {
     const suffix = randomUUID().slice(0, 8);
     await rm(join(source, 'Home/Holder'), { recursive: true });

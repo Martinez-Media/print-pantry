@@ -2,16 +2,19 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, lstat, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
+import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDatabase, createPool, libraryMutationLock, runMigrations } from '@print-pantry/db';
 import { createLibraryIndexer, ScanInProgressError } from '@print-pantry/indexer';
-import type { LibraryManagementResponse, LibraryMigrationJob, LibraryReorganizationPlan, LibraryReview } from '@print-pantry/contracts';
+import type { LibraryManagementResponse, LibraryMigrationJob, LibraryReorganizationPlan, LibraryReview, ProjectEdits } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
 import { buildServer } from './server.js';
 import { createPreviewWorker } from './preview-worker.js';
 import { projectSlug } from './import-storage.js';
 import * as importStorage from './import-storage.js';
 import * as libraryFiles from './files.js';
+import { fixtureZip } from './import-fixture.js';
+import { ingestProjectEdit } from './project-edits.js';
 
 const database = process.env.TEST_DATABASE_URL;
 if (!database || new URL(database).pathname !== '/print_pantry_test') throw new Error('An isolated test database is required');
@@ -24,6 +27,7 @@ const extraRoots: string[] = [];
 const scanIds: string[] = [];
 let root: string;
 let managedRoot: string;
+let intakeRoot: string;
 let server: ReturnType<typeof buildServer>;
 let cookies: string[];
 let scanning = false;
@@ -50,12 +54,14 @@ beforeAll(async () => {
   await runMigrations(database);
   root = await mkdtemp(join(tmpdir(), 'pantry-library-preview-'));
   managedRoot = await mkdtemp(join(tmpdir(), 'pantry-library-destination-'));
+  intakeRoot = await mkdtemp(join(tmpdir(), 'pantry-edit-intake-'));
+  extraRoots.push(intakeRoot);
   const hash = await hashPassword('synthetic library passphrase');
   for (const user of users) await pool.query(
     'INSERT INTO users (id,username,password_hash,role,can_access_source_files) VALUES ($1,$2,$3,$4,true)',
     [user.id, user.name, hash, user.role],
   );
-  server = buildServer(pool, { pool, root, managedRoot, indexer, secureCookie: false });
+  server = buildServer(pool, { pool, root, managedRoot, indexer, secureCookie: false, importStorage: { intakeRoot, managedRoot } });
   cookies = [];
   for (const user of users) {
     const result = await server.inject({ method: 'POST', url: '/auth/login', payload: { username: user.name, password: 'synthetic library passphrase' } });
@@ -73,6 +79,7 @@ afterAll(async () => {
     await pool.query('DELETE FROM print_request_history WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=ANY($1::bigint[]))', [projectIds]);
     await pool.query('DELETE FROM print_request_files WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=ANY($1::bigint[]))', [projectIds]);
     await pool.query('DELETE FROM print_requests WHERE project_id=ANY($1::bigint[])', [projectIds]);
+    await pool.query('DELETE FROM project_edits WHERE project_id=ANY($1::bigint[])', [projectIds]);
     await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=ANY($1::bigint[])', [projectIds]);
     await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=ANY($1::bigint[]))', [projectIds]);
     await pool.query('DELETE FROM assets WHERE project_id=ANY($1::bigint[])', [projectIds]);
@@ -261,6 +268,171 @@ describe('read-only library management and saved migration dry runs', () => {
     expect(response.statusCode).toBe(200);
     return response.json<LibraryMigrationJob>();
   }
+
+  describe('operator project edits', () => {
+    const model = (profile: string) => fixtureZip([
+      { name: '[Content_Types].xml', bytes: Buffer.from('<Types/>') },
+      { name: '3D/3dmodel.model', bytes: Buffer.from('<model/>') },
+      { name: 'Metadata/project_settings.config', bytes: Buffer.from(profile) },
+    ]);
+    const stl = Buffer.from('solid part\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid part');
+    const url = (id: string) => `/catalog/projects/${id}/edits`;
+    const upload = (id: string, name: string, payload: Buffer, expectedRevision = 0, key: string = randomUUID(), operator = true) =>
+      server.inject({ method: 'POST', url: `${url(id)}?name=${encodeURIComponent(name)}&uploadKey=${key}&expectedRevision=${expectedRevision}`,
+        headers: { ...headers(operator), 'content-type': 'application/octet-stream' }, payload });
+    const decide = (id: string, edit: string, expectedRevision: number, action = 'publish', operator = true) =>
+      server.inject({ method: 'POST', url: `${url(id)}/${edit}/${action}`, headers: headers(operator), payload: { expectedRevision } });
+    const download = (path: string, operator = true) => server.inject({ url: path.replace(/^\/api/, ''), headers: headers(operator) });
+    const list = async (id: string) => (await download(url(id))).json<ProjectEdits>();
+
+    it('keeps repeated 3MF saves private until publication, preserving exact requests, names and earlier bytes', async () => {
+      const owner = await project(`projects/${randomUUID()}`, 'managed');
+      const original = await asset(owner, 'models/plate.3mf', managedRoot, model('original'));
+      await asset(owner, 'models/Plate (EDIT 1).3mf', managedRoot, model('existing label'));
+      const requested = await server.inject({ method: 'POST', url: '/requests', headers: headers(false), payload: {
+        projectId: owner.id, selected: [{ assetId: original.id, versionId: original.versionId }], quantity: 1,
+      } });
+      expect(requested.statusCode, requested.body).toBe(201);
+      const before = await catalogSnapshot(owner.id);
+      const key = randomUUID();
+      const first = model('printer 1'), second = model('printer 2');
+      const draft = await upload(owner.id, 'plate.3mf', first, 0, key);
+      expect(draft.statusCode, draft.body).toBe(200);
+      const [one] = draft.json<ProjectEdits>().edits;
+      expect(one).toMatchObject({ name: 'plate.3mf', publishedName: 'plate (edit 2).3mf', assetId: null, versionId: null,
+        publishedAt: null, contentHash: createHash('sha256').update(first).digest('hex'), sizeBytes: first.length });
+      expect((await download(one.downloadUrl)).rawPayload).toEqual(first);
+      expect((await upload(owner.id, one.name, first, 0, key)).json()).toEqual(draft.json());
+      expect((await upload(owner.id, one.name, second, 1, key)).statusCode).toBe(409);
+      expect((await server.inject(url(owner.id))).statusCode).toBe(401);
+      for (const response of [await download(url(owner.id), false), await download(one.downloadUrl, false),
+        await upload(owner.id, one.name, first, 1, randomUUID(), false),
+        await decide(owner.id, one.id, 1, 'publish', false), await decide(owner.id, one.id, 1, 'discard', false)]) {
+        expect(response.statusCode).toBe(403);
+      }
+      expect(await catalogSnapshot(owner.id)).toEqual(before);
+      expect((await download(`/catalog/projects/${owner.id}`, false)).json().project.files).toHaveLength(2);
+      expect((await upload(owner.id, one.name, second, 0)).statusCode).toBe(409);
+      const next = await upload(owner.id, one.name, second, 1);
+      expect(next.statusCode, next.body).toBe(200);
+      const [two] = next.json<ProjectEdits>().edits;
+      expect(two.publishedName).not.toBe(one.publishedName);
+      expect((await decide(owner.id, one.id, 1)).statusCode).toBe(409);
+      const races = await Promise.all([one, two].map(edit => decide(owner.id, edit.id, 2)));
+      expect(races.map(response => response.statusCode).sort(), races.map(response => response.body).join(' ')).toEqual([200, 409]);
+      const pending = (await list(owner.id)).edits.find(edit => !edit.publishedAt)!;
+      const last = await decide(owner.id, pending.id, 3);
+      expect(last.statusCode, last.body).toBe(200);
+      expect((await decide(owner.id, pending.id, 3)).json()).toEqual(last.json());
+      expect((await decide(owner.id, pending.id, 4, 'discard')).statusCode).toBe(409);
+      const published = await list(owner.id);
+      expect(published.revision).toBe(4);
+      expect(published.edits.map(edit => edit.id)).toEqual([two.id, one.id]);
+      const [later, earlier] = published.edits;
+      expect(later.assetId).not.toBe(earlier.assetId);
+      expect(later.versionId).not.toBe(earlier.versionId);
+      expect((await download(later.downloadUrl, false)).rawPayload).toEqual(second);
+      expect((await download(earlier.downloadUrl, false)).rawPayload).toEqual(first);
+      expect((await download(`/catalog/assets/${earlier.assetId}/download?versionId=${later.versionId}`, false)).statusCode).toBe(410);
+      const request = (await download(`/requests/${requested.json().request.id}`, false)).json().request;
+      expect(request.selected[0]).toMatchObject({ assetId: original.id, versionId: original.versionId, available: true });
+      expect((await download(request.selected[0].downloadUrl, false)).rawPayload).toEqual(original.bytes);
+      expect((await download(`/catalog/projects/${owner.id}`, false)).json().project.files).toHaveLength(4);
+      const after = await catalogSnapshot(owner.id);
+      expect(after.project).toEqual(before.project);
+      expect(after.selections).toEqual(before.selections);
+      expect(after.assets).toEqual(expect.arrayContaining(before.assets));
+      expect(after.versions).toEqual(expect.arrayContaining(before.versions));
+    });
+
+    it('rejects invalid inputs, interrupted streams, wrong actors and swapped storage; discard cannot be replayed as publish', async () => {
+      const owner = await project(`projects/${randomUUID()}`, 'managed');
+      expect((await upload((await project()).id, 'extra.stl', stl)).statusCode).toBe(409);
+      for (const name of ['../a.stl', 'a/b.stl', 'a\\b.stl', 'bad.step', 'aux.stl', 'x'.repeat(171) + '.stl']) {
+        expect((await upload(owner.id, name, stl)).statusCode).toBe(400);
+      }
+      expect((await upload(owner.id, 'bad.3mf', stl)).statusCode).toBe(422);
+      expect((await upload(owner.id, 'bad.stl', model('wrong type'))).statusCode).toBe(422);
+      const endpoint = `${url(owner.id)}?name=extra.stl&uploadKey=${randomUUID()}&expectedRevision=0`;
+      for (const [header, value, status] of [
+        ['content-type', 'application/json', 415],
+        ['content-length', String(importStorage.importLimits.uploadBytes + 1), 413],
+        ['x-expected-operator', users[1].id, 403],
+      ] as const) {
+        const result = await server.inject({ method: 'POST', url: endpoint, payload: stl,
+          headers: { ...headers(), 'content-type': 'application/octet-stream', [header]: value } });
+        expect(result.statusCode, result.body).toBe(status);
+      }
+      const options = { root, managedRoot, importStorage: { intakeRoot, managedRoot } };
+      const input = { projectId: owner.id, actorId: users[0].id, uploadKey: randomUUID(), name: 'extra.stl', expectedRevision: 0 };
+      const broken = Readable.from((async function* () { yield stl; throw new Error('Interrupted transfer'); })());
+      await expect(ingestProjectEdit(pool, options, { ...input, stream: broken })).rejects.toThrow('Interrupted transfer');
+      await expect(ingestProjectEdit(pool, options, { ...input, actorId: users[1].id, stream: Readable.from(stl) })).rejects.toMatchObject({ status: 403 });
+      expect(await readdir(join(intakeRoot, 'project-edits', owner.id))).toEqual([]);
+      expect(await list(owner.id)).toEqual({ projectId: owner.id, revision: 0, edits: [] });
+      const [edit] = (await ingestProjectEdit(pool, options, { ...input, stream: Readable.from(stl) })).edits;
+      const directory = join(managedRoot, owner.relativePath);
+      await rename(directory, directory + '-saved');
+      await mkdir(directory);
+      expect((await decide(owner.id, edit.id, 1)).statusCode).toBe(409);
+      await rename(directory + '-saved', directory);
+      const path = join(intakeRoot, 'project-edits', owner.id, edit.id, 'original');
+      const mtime = (await lstat(path)).mtime;
+      await writeFile(path, Buffer.alloc(stl.length));
+      await utimes(path, mtime, mtime);
+      expect((await download(edit.downloadUrl)).statusCode).toBe(409);
+      expect((await decide(owner.id, edit.id, 1)).statusCode).toBe(409);
+      const discarded = await decide(owner.id, edit.id, 1, 'discard');
+      expect(discarded.json()).toEqual({ projectId: owner.id, revision: 2, edits: [] });
+      expect((await download(edit.downloadUrl)).statusCode).toBe(404);
+      expect((await decide(owner.id, edit.id, 2)).statusCode).toBe(409);
+      expect((await upload(owner.id, input.name, stl, 2, input.uploadKey)).statusCode).toBe(409);
+    });
+
+    it('recovers an interrupted STL publication without replacing foreign bytes or allowing migration restore', async () => {
+      const owner = await project();
+      const original = await asset(owner);
+      let job = await approveMigration(await preview([owner.id]));
+      job = await successfulAction(job, owner.id, 'copy');
+      job = await successfulAction(job, owner.id, 'activate');
+      const draft = await upload(owner.id, 'extra.stl', stl);
+      expect(draft.statusCode, draft.body).toBe(200);
+      const [edit] = draft.json<ProjectEdits>().edits;
+      const destination = join(managedRoot, 'project-edits', owner.id, edit.id, edit.publishedName);
+      const outside = await mkdtemp(join(tmpdir(), 'pantry-edit-outside-'));
+      extraRoots.push(outside);
+      await mkdir(dirname(dirname(destination)), { recursive: true });
+      await symlink(outside, dirname(destination));
+      expect((await decide(owner.id, edit.id, 1)).statusCode).toBe(422);
+      expect(await readdir(outside)).toEqual([]);
+      await rm(dirname(destination));
+      await mkdir(dirname(destination), { recursive: true });
+      await writeFile(destination, 'foreign data');
+      expect((await decide(owner.id, edit.id, 1)).statusCode).toBe(409);
+      expect(await readFile(destination, 'utf8')).toBe('foreign data');
+      await rm(destination);
+      const trigger = `interrupt_${randomUUID().replaceAll('-', '')}`;
+      await pool.query(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'simulated catalog interruption'; END; $$;
+        CREATE TRIGGER ${trigger} BEFORE UPDATE ON project_edits FOR EACH ROW WHEN (OLD.id='${edit.id}') EXECUTE FUNCTION ${trigger}()`);
+      try { expect((await decide(owner.id, edit.id, 1)).statusCode).toBe(503); }
+      finally { await pool.query(`DROP TRIGGER ${trigger} ON project_edits; DROP FUNCTION ${trigger}()`); }
+      expect(await readFile(destination)).toEqual(stl);
+      const inode = (await lstat(destination)).ino;
+      expect((await catalogSnapshot(owner.id)).assets).toHaveLength(1);
+      expect(await list(owner.id)).toEqual(draft.json());
+      const published = await decide(owner.id, edit.id, 1);
+      expect(published.statusCode, published.body).toBe(200);
+      expect((await lstat(destination)).ino).toBe(inode);
+      expect((await catalogSnapshot(owner.id)).assets).toHaveLength(2);
+      expect((await download(published.json().edits[0].downloadUrl, false)).rawPayload).toEqual(stl);
+      const restored = await migrationAction(job, owner.id, 'restore');
+      expect(restored.statusCode).toBe(409);
+      expect(restored.json().error).toContain('published edits');
+      expect(await readFile(original.absolute)).toEqual(original.bytes);
+      expect((await catalogSnapshot(owner.id)).project.storage_kind).toBe('managed');
+    });
+  });
 
   describe('recoverable copy, verify, activate and restore', () => {
     it('protects every migration route and requires explicit approval acknowledgements', async () => {
@@ -597,7 +769,7 @@ describe('read-only library management and saved migration dry runs', () => {
     try {
       const saved = await restarted.inject({ url: `${base}/${result.id}`, headers: headers() });
       expect(saved.json()).toEqual(result);
-      const listing = await restarted.inject({ url: `/library/management?q=${encodeURIComponent(prefix)}`, headers: headers() });
+      const listing = await restarted.inject({ url: `/library/management?q=${encodeURIComponent(owner.relativePath)}`, headers: headers() });
       const data = listing.json<LibraryManagementResponse>();
       expect(data.items.find((entry) => entry.id === id)?.sizeBytes).toBe(String(file.bytes.length));
       expect(data.plans.some((entry) => entry.id === result.id)).toBe(true);

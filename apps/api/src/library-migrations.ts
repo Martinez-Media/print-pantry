@@ -13,6 +13,7 @@ import {
 import type { createAuth } from './auth.js';
 import type { CatalogOptions } from './catalog.js';
 import { openLibraryFile } from './files.js';
+import { assertRestorable } from './project-edit-storage.js';
 import { hashStoredFile, IntakeError, pathKey, portablePath, safeDirectory, storageKey, storeStream, validatePlanPaths } from './import-storage.js';
 import {
   inspectLibraryProject, libraryFileSelect, libraryInventory, libraryPreviewLimits, type LibraryFileRow,
@@ -365,6 +366,7 @@ export function createLibraryMigrationService(pool: Pool, options: CatalogOption
           await verifyCopy(job, item, item.managed_path);
           await transaction(client, async () => {
             const project = (await client.query<{ storage_kind: string; relative_path: string; missing_at: Date | null }>('SELECT storage_kind,relative_path,missing_at FROM projects WHERE id=$1 FOR UPDATE', [item.project_id])).rows[0];
+            await assertRestorable(client, [item.project_id]);
             const current = (await client.query<LibraryFileRow>(`${libraryFileSelect} FOR UPDATE OF a`, [item.project_id, libraryPreviewLimits.files + 1])).rows;
             if (project?.storage_kind !== 'managed' || project.relative_path !== item.managed_path || project.missing_at !== null || current.length !== item.snapshot.project.files.length ||
               current.some((file, index) => file.id !== item.snapshot.project.files[index].id || file.storage_kind !== 'managed' ||

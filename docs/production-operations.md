@@ -431,6 +431,33 @@ the previous image rollback record. The prior API refuses the new ledger;
 on failure keep writes paused and recover the coordinated pre-upgrade database,
 files and runtime configuration together, never just the old application image.
 
+### Managed project edits upgrade (0020)
+
+Use the explicit schema-upgrade procedure above, not an image-only update.
+Migration 0020 adds `project_edits` without modifying existing files, IDs or
+selections. Verify the 21-entry ledger, readiness, operator-only draft access,
+and an earlier version-specific download on an isolated rehearsal copy. The
+old API rejects this ledger; recover the coordinated pre-upgrade database
+and storage together if needed.
+
+The application exclusively owns both `project-edits/` trees. Back up
+`IMPORT_STORAGE_ROOT/project-edits/<projectId>/<editId>/original` (including
+discarded drafts) and `MANAGED_LIBRARY_ROOT/project-edits/<projectId>/<editId>/`
+alongside the imported project trees. Do not share intake or grant external
+writers access to either root. Stop writers before capturing the database
+and both stores. Keep mount and project directory identities stable; replaced
+mounts block outstanding draft publication. After a restore to different
+storage, preserve the original backup and re-submit a verified private copy
+as a new draft rather than changing the recorded mount identity.
+
+After an interrupted upload, retry with the same upload key and bytes. After
+an interrupted publication, refresh, review, and retry the same draft. A
+synced file may precede the database commit; retry verifies and reuses it
+without replacing conflicting data. Unregistered bytes are not catalog entries.
+Investigate mismatches or abandoned files offline, never force a retry by
+editing manifests or deleting an original. There is no automatic purge.
+See [managed project edits](import-queue.md#managed-project-edits).
+
 ## Backup and restore verification
 
 The database and filesystem stores are separate recovery domains. Back up all:
