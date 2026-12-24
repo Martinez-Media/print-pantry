@@ -84,8 +84,8 @@ or restore the original catalog locations without deleting either copy.
 See the [guided import workflow](docs/import-queue.md#guided-legacy-library-import)
 for recovery paths, limits, and shared agent APIs.
 
-The [managed project edits API](docs/import-queue.md#managed-project-edits)
-lets operators review private STL or 3MF drafts and publish separate file
+On a managed project, operators can choose [**Add or manage files**](docs/import-queue.md#managed-project-edits)
+to review private STL or 3MF drafts and publish separate file
 variants without re-indexing or changing earlier print selections. Keep
 external editors off both application-owned storage roots. Import rollback
 and migration restore are blocked while a project has drafts or published edits.

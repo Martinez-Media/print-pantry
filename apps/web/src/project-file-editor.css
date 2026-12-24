@@ -1,0 +1,55 @@
+.project-file-editor {
+  margin: 1rem 0 1.5rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+  line-height: 1.5;
+}
+.project-file-editor .edit-line,
+.project-file-editor .edit-upload,
+.project-file-editor .edit-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .6rem 1rem;
+  justify-content: space-between;
+}
+.project-file-editor .edit-actions { justify-content: start; gap: .5rem; }
+.project-file-editor .edit-upload {
+  align-items: end;
+  justify-content: start;
+  margin-top: 1.5rem;
+  gap: 1rem;
+}
+.project-file-editor label { display: grid; min-width: 0; gap: .6rem; font-weight: 600; }
+.project-file-editor input { min-width: 0; width: 100%; font-weight: 400; }
+.project-file-editor input::file-selector-button {
+  margin-right: .75rem;
+  min-height: 40px;
+  padding: .55rem .9rem;
+  background: var(--sage);
+  color: var(--green-dark);
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+.project-file-editor input:enabled::file-selector-button:hover { background: var(--cream); }
+.project-file-editor input:disabled { opacity: .55; }
+.project-file-editor p { max-width: 72ch; margin: .75rem 0 0; }
+.project-file-editor h3 { margin: 1.6rem 0 .5rem; font: 500 1.3rem/1.3 var(--serif); }
+.project-file-editor ul { list-style: none; padding: 0; margin: 0; }
+.project-file-editor li { border-top: 1px solid var(--line); padding: 1rem 0; }
+.project-file-editor li:last-child { padding-bottom: 0; }
+.project-file-editor .edit-details { display: grid; gap: .2rem; flex: 1 1 18rem; min-width: 0; }
+.project-file-editor .edit-details > span { color: #526156; font-size: .825rem; }
+.project-file-editor .edit-confirm { display: grid; gap: 1rem; margin-top: 1rem; }
+.project-file-editor .edit-confirm p { margin: 0; }
+@media (max-width: 600px) {
+  .project-file-editor .edit-line { align-items: start; row-gap: 1rem; }
+  .project-file-editor .edit-upload > * { width: 100%; }
+  .project-file-editor .button { min-height: 44px; }
+}
