@@ -172,8 +172,19 @@ docker compose -f compose.dev.yml exec app npm run account:create -w @print-pant
 The first account must be an operator; create requesters with the same command
 and `requester` as the second argument. A password prompt requires an
 interactive terminal and does not echo or accept passwords as command-line
-arguments. There is no public registration or default account outside local
-development. Sessions use
+arguments. There is no default account outside local development.
+
+Anyone who can reach the sign-in page can request an account. They cannot
+sign in until an operator approves the request in **Settings → Users**.
+Operators can also create a one-time setup link and send it privately.
+The recipient chooses their password within 24 hours. No email service is needed.
+
+Choose **Requester** for ordinary requests. Trusted access also allows access
+to original files. Operators manage the library, queue, settings and accounts.
+Ask the person for their request code and compare it with the pending request
+before granting access. If the codes differ, do not approve it.
+
+Sessions use
 HttpOnly SameSite cookies and expire after 14 days. Set `COOKIE_SECURE=true`
 when deploying behind private HTTPS (the development container uses HTTP).
 Do not publish the app directly to the internet.

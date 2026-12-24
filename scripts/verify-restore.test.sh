@@ -113,6 +113,9 @@ BEGIN
     OR (SELECT snapshot->>'fixture' FROM library_reviews) IS DISTINCT FROM 'restore'
     OR (SELECT configuration->>'fixture' FROM site_ai_settings) IS DISTINCT FROM 'restore'
     OR (SELECT count(*) FROM users WHERE role IN ('operator', 'requester')) IS DISTINCT FROM 2
+    OR NOT EXISTS (SELECT FROM pending_accounts WHERE username='awaiting-review' AND password_hash='synthetic-password-hash')
+    OR NOT EXISTS (SELECT FROM pending_accounts WHERE username='invited-user' AND access='trusted'
+                   AND token_hash='synthetic-token-hash' AND expires_at='2099-01-01')
     OR (SELECT count(*) FROM sessions WHERE token_hash = 'not-a-real-session-token-hash') IS DISTINCT FROM 1
     OR (SELECT status FROM print_requests WHERE id = '00000000-0000-4000-8000-000000000009') IS DISTINCT FROM 'queued'
     OR (SELECT quantity FROM print_requests WHERE id = '00000000-0000-4000-8000-000000000009') IS DISTINCT FROM 2

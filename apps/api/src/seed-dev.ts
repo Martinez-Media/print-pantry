@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createPool } from '@print-pantry/db';
-import { hashPassword } from './auth.js';
+import { hashPassword, lockAccountChanges } from './auth.js';
 
 const localHosts = new Set(['db', 'localhost', '127.0.0.1']);
 
@@ -32,7 +32,7 @@ async function seedDevelopmentAccount(): Promise<void> {
     try {
       await client.query('BEGIN');
       try {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('print_pantry_account_provision'))");
+        await lockAccountChanges(client);
         const existing = await client.query('SELECT id FROM users LIMIT 1');
         if (existing.rows.length) {
           await client.query('COMMIT');
@@ -45,6 +45,7 @@ async function seedDevelopmentAccount(): Promise<void> {
           'INSERT INTO users (id, username, password_hash, role) VALUES ($1, $2, $3, $4)',
           [randomUUID(), 'admin', passwordHash, 'operator'],
         );
+        await client.query("DELETE FROM pending_accounts WHERE username = 'admin'");
         await client.query('COMMIT');
         console.info('Seeded local development portal account: admin / print-pantry-dev');
       } catch (error) {

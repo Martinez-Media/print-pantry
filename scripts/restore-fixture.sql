@@ -17,6 +17,9 @@ WHERE id = '00000000-0000-4000-8000-000000000003';
 INSERT INTO users (id, username, password_hash, role) VALUES
   ('00000000-0000-4000-8000-000000000006', 'synthetic-operator', 'not-a-real-password-hash', 'operator'),
   ('00000000-0000-4000-8000-000000000007', 'synthetic-requester', 'not-a-real-password-hash', 'requester');
+INSERT INTO pending_accounts (username, password_hash) VALUES ('awaiting-review', 'synthetic-password-hash');
+INSERT INTO pending_accounts (username, token_hash, access, expires_at)
+VALUES ('invited-user', 'synthetic-token-hash', 'trusted', '2099-01-01');
 INSERT INTO sessions (id, token_hash, user_id, expires_at) VALUES
   ('00000000-0000-4000-8000-000000000008', 'not-a-real-session-token-hash',
   '00000000-0000-4000-8000-000000000007', '2099-01-01');

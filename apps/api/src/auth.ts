@@ -1,25 +1,34 @@
 import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { PoolClient } from 'pg';
 import type { createPool } from '@print-pantry/db';
 import type { SessionUser } from '@print-pantry/contracts';
 
 const scrypt = promisify(scryptCallback);
 const cookieName = 'pantry_session';
 const sessionLifetimeMs = 14 * 24 * 60 * 60 * 1000;
-const loginWindowMs = 5 * 60 * 1000;
+const attemptWindowMs = 5 * 60 * 1000;
 const dummyPasswordHash = 'scrypt$9ca703e5f83d84dbb8f03d85ed2a9967$c420a9cda08680492fe28590083c99620db4dd437dbffae543da4ac6e4eeaddd';
 
 type Pool = ReturnType<typeof createPool>;
 export type User = SessionUser;
 type Account = User & { password_hash: string; session_epoch: number };
 
-function tokenHash(token: string): string {
+export function tokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+export function validUsername(name: unknown): name is string {
+  return typeof name === 'string' && /^[a-z][a-z0-9._-]{2,31}$/i.test(name);
+}
+
+export function validPassword(password: unknown): password is string {
+  return typeof password === 'string' && password.length >= 12 && Buffer.byteLength(password) <= 1024;
+}
+
 export async function hashPassword(password: string): Promise<string> {
-  if (password.length < 12 || Buffer.byteLength(password) > 1024) {
+  if (!validPassword(password)) {
     throw new Error('Password must be at least 12 characters and no more than 1024 bytes');
   }
   const salt = randomBytes(16).toString('hex');
@@ -48,9 +57,50 @@ function sessionCookie(token: string, secure: boolean): string {
   return `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionLifetimeMs / 1000}${secure ? '; Secure' : ''}`;
 }
 
+export function createAttemptLimit(message: string) {
+  const attempts = new Map<string, { count: number; expiresAt: number }>();
+  return {
+    async check(request: FastifyRequest, reply: FastifyReply) {
+      const now = Date.now();
+      for (const [address, attempt] of attempts) {
+        if (attempt.expiresAt <= now) attempts.delete(address);
+      }
+      const attempt = attempts.get(request.ip);
+      if (attempt && attempt.count >= 10) {
+        reply.header('Retry-After', Math.ceil((attempt.expiresAt - now) / 1000));
+        return reply.code(429).send({ error: message });
+      }
+      attempts.set(request.ip, {
+        count: (attempt?.count ?? 0) + 1, expiresAt: attempt?.expiresAt ?? now + attemptWindowMs,
+      });
+    },
+    reset(address: string) { attempts.delete(address); },
+  };
+}
+
+export async function lockAccountChanges(client: PoolClient) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('print_pantry_account_provision'))");
+}
+
+async function sessionUser(db: Pick<Pool, 'query'>, token: string) {
+  const result = await db.query<User>(
+    `SELECT u.id, u.username, u.role,
+       (u.role = 'operator' OR u.can_access_source_files) AS "canAccessSourceFiles" FROM sessions s
+     JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = $1 AND s.expires_at > statement_timestamp() AND u.disabled_at IS NULL`,
+    [tokenHash(token)],
+  );
+  return result.rows[0];
+}
+
 export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: boolean) {
   const loggedIn = new WeakMap<FastifyRequest, User>();
-  const loginAttempts = new Map<string, { count: number; expiresAt: number }>();
+  const loginAttempts = createAttemptLimit('Too many sign-in attempts; try again later');
+
+  async function stillOperator(client: PoolClient, request: FastifyRequest) {
+    const token = readSessionCookie(request);
+    return token && (await sessionUser(client, token))?.role === 'operator';
+  }
 
   async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     const token = readSessionCookie(request);
@@ -58,14 +108,7 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
       await reply.code(401).send({ error: 'Sign in to continue' });
       return;
     }
-    const result = await pool.query<User>(
-      `SELECT u.id, u.username, u.role,
-         (u.role = 'operator' OR u.can_access_source_files) AS "canAccessSourceFiles" FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`,
-      [tokenHash(token)],
-    );
-    const user = result.rows[0];
+    const user = await sessionUser(pool, token);
     if (!user) {
       await reply.code(401).send({ error: 'Session expired; sign in again' });
       return;
@@ -95,6 +138,7 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
   }
 
   server.post<{ Body: { username: string; password: string } }>('/auth/login', {
+    preHandler: loginAttempts.check,
     schema: {
       body: {
         type: 'object', additionalProperties: false, required: ['username', 'password'],
@@ -102,19 +146,6 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
       },
     },
   }, async (request, reply) => {
-    const now = Date.now();
-    for (const [address, attempt] of loginAttempts) {
-      if (attempt.expiresAt <= now) loginAttempts.delete(address);
-    }
-    const address = request.ip;
-    const attempt = loginAttempts.get(address);
-    if (attempt && attempt.count >= 10) {
-      reply.header('Retry-After', Math.ceil((attempt.expiresAt - now) / 1000));
-      return reply.code(429).send({ error: 'Too many sign-in attempts; try again later' });
-    }
-    loginAttempts.set(address, {
-      count: (attempt?.count ?? 0) + 1, expiresAt: attempt?.expiresAt ?? now + loginWindowMs,
-    });
     const username = request.body.username.trim().toLowerCase();
     const result = await pool.query<Account>(
       `SELECT id, username, role, password_hash, session_epoch,
@@ -135,7 +166,7 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
       [randomUUID(), tokenHash(token), new Date(Date.now() + sessionLifetimeMs), account.id, account.session_epoch],
     );
     if (session.rowCount !== 1) return reply.code(401).send({ error: 'Invalid username or password' });
-    loginAttempts.delete(address);
+    loginAttempts.reset(request.ip);
     reply.header('Cache-Control', 'private, no-store').header('Set-Cookie', sessionCookie(token, secureCookie));
     return { user: {
       id: account.id, username: account.username, role: account.role, canAccessSourceFiles: account.canAccessSourceFiles,
@@ -150,5 +181,5 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
     return reply.code(204).send();
   });
 
-  return { authenticate, operatorOnly, sourceFilesOnly, currentUser };
+  return { authenticate, operatorOnly, sourceFilesOnly, currentUser, stillOperator };
 }

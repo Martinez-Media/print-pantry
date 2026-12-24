@@ -3,6 +3,7 @@ import { assertMigrationHead } from '@print-pantry/db';
 import Fastify from 'fastify';
 import type { Pool } from 'pg';
 import { createAuth } from './auth.js';
+import { registerAccounts } from './accounts.js';
 import { registerCatalog, type CatalogOptions } from './catalog.js';
 import { registerRequests } from './requests.js';
 import { registerPrinterStatus } from './printer-status.js';
@@ -59,6 +60,7 @@ export function buildServer(
 
   if (catalog) {
     const auth = createAuth(server, catalog.pool, catalog.secureCookie);
+    registerAccounts(server, catalog.pool, auth);
     if (catalog.importStorage) {
       const checkStorage = createStorageHealth(catalog.importStorage, catalog.root);
       server.get('/storage-health', { preHandler: auth.operatorOnly }, async (_request, reply) => {
