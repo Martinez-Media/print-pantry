@@ -1,5 +1,29 @@
 import { expect } from '@playwright/test';
+import type { LibraryReview, ReviewFinding } from '@print-pantry/contracts';
 import { openProject, signIn, test } from './household';
+
+test('a saved review explains spacing changes and keeps technical comparisons available', async ({ operator }) => {
+  const title: ReviewFinding = { id: 'title', projectId: '1', fileId: null, source: 'local', kind: 'title',
+    before: 'Desk+Cable+Guide', after: 'Desk Cable Guide', state: 'applied',
+    reason: 'Normalize encoded separators or extra spaces.', evidence: ['Desk+Cable+Guide'] };
+  const review: LibraryReview = {
+    id: 'saved', revision: 2, createdAt: new Date().toISOString(), projects: [{ id: '1', name: 'Desk Cable Guide', files: 2 }],
+    compared: 2, skipped: 0, ai: null, findings: [title,
+      { ...title, id: 'file', fileId: '2', kind: 'file', state: 'dismissed', before: 'Guide .stl', after: 'Guide.stl' },
+      { ...title, id: 'check', kind: 'inspect', state: 'open', after: null, evidence: ['Guide .stl', 'Clip.stl'],
+        reason: 'Same STL bounding-box spans, different triangle records. Check the intended scale and variant; STL has no units.' }],
+  };
+  await operator.route('**/api/library/reviews/saved', route => route.fulfill({ json: review }));
+  await operator.setViewportSize({ width: 375, height: 812 });
+  await operator.goto('/library-review?review=saved');
+  await expect(operator.getByRole('region', { name: 'Review summary' })).toContainText('You cleaned up the spacing in 1 name.');
+  const check = operator.getByRole('article').first();
+  await expect(check).toContainText('Check the size and version in your slicer');
+  await expect(check.getByText(/triangle records/)).toBeHidden();
+  await check.getByText('What to compare').click();
+  await expect(check.getByText(/triangle records/)).toBeVisible();
+  await expect(operator.getByText(/Spaces make the words easier/)).toBeVisible();
+});
 
 test('reviewed AI filing survives reload, publication, search and download without applying unselected changes', async ({ operator, page }) => {
   test.setTimeout(90_000);
@@ -67,6 +91,14 @@ test('reviewed AI filing survives reload, publication, search and download witho
   await button('Compare locally').click();
   const review = operator.getByRole('heading', { name: '1 project · 3 files' });
   await expect(review).toBeVisible();
+  const summary = operator.getByRole('region', { name: 'Review summary' });
+  await expect(summary).toContainText('1 item needs a closer look');
+  const check = operator.getByRole('article', { name: /Take a closer look/ });
+  await expect(check).toContainText('These files match exactly');
+  await check.getByText('What to compare').click();
+  await expect(check.getByText(/Identical file hashes/)).toBeVisible();
+  await check.getByRole('button', { name: 'Mark reviewed' }).click();
+  await expect(summary).not.toContainText('needs a closer look');
   const suggestions = button('Get AI suggestions');
   operator.once('dialog', d => d.dismiss());
   await suggestions.click();
@@ -76,11 +108,14 @@ test('reviewed AI filing survives reload, publication, search and download witho
   await expect(operator.getByText('Desk Cable Guide', { exact: true })).toBeVisible();
   const saved = operator.url();
   await operator.reload();
-  const file = operator.getByRole('article', { name: /File label/ });
-  const title = operator.getByRole('article', { name: /Display title/ });
-  await file.getByRole('button', { name: 'Apply label' }).click();
+  const file = operator.getByRole('article', { name: /File name/ });
+  const title = operator.getByRole('article', { name: /Project title/ });
+  await expect(summary).toContainText('Suggested changes: make 1 project title more specific and fix the spelling in 1 file name.');
+  await file.getByRole('button', { name: 'Use this name' }).click();
   await expect(file.getByText('Applied', { exact: true })).toBeVisible();
-  await title.getByRole('button', { name: 'Apply label' }).click();
+  await expect(summary).toContainText('You fixed the spelling in 1 file name.');
+  await expect(summary).toContainText('Suggested changes: make 1 project title more specific.');
+  await title.getByRole('button', { name: 'Use this name' }).click();
   await expect(title.getByText('Applied', { exact: true })).toBeVisible();
   await openProject(page, 'Desk Cable Guide');
   await page.getByText('Source files and downloads', { exact: true }).click();
@@ -93,10 +128,14 @@ test('reviewed AI filing survives reload, publication, search and download witho
   await page.goto(saved);
   await expect(page.getByRole('alert')).toContainText('operator access');
   await operator.reload();
+  await expect(summary).toContainText('You made 1 project title more specific and fixed the spelling in 1 file name.');
+  await expect(title.getByText('Applied in this review')).toBeVisible();
   await title.getByRole('button', { name: 'Undo' }).click();
   await expect(title.getByText('Undone')).toBeVisible();
   await file.getByRole('button', { name: 'Undo' }).click();
   await expect(file.getByText('Undone')).toBeVisible();
+  await expect(summary).toContainText('No names changed in this review.');
+  await expect(summary).not.toContainText('fixed the spelling');
   await openProject(page, 'Cable Guide');
   await page.getByText('Source files and downloads', { exact: true }).click();
   await expect(page.locator('.request-file-option').filter({ hasText: 'Cable Giude.stl' })).not.toContainText('Cable Guide.stl');

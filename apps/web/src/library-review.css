@@ -14,8 +14,12 @@
 .review-picker input { accent-color: var(--green-dark); width: 1.1rem; height: 1.1rem; }
 .review-recent { display: block; color: var(--green-dark); padding: .75rem 0; border-bottom: 1px solid var(--line); }
 .review-summary { padding: 1.25rem; background: var(--cream); border-radius: 12px; margin-bottom: 2rem; }
+.review-summary p { margin: .6rem 0; }
+.review-summary .library-management-actions { margin-bottom: 0; }
+.review-page > h2 { margin-bottom: .75rem; }
+.review-finding details { margin-top: .75rem; }
 .review-finding dl { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: .5rem; }
-.review-finding dd { margin: .3rem 0 0; font-weight: 600; }
+.review-finding dd { margin: .3rem 0 0; font-weight: 600; white-space: pre-wrap; }
 .review-finding dl div:last-child { color: var(--green-dark); }
 .review-finding li { margin-bottom: .35rem; }
 .review-finding header { flex-wrap: wrap; }

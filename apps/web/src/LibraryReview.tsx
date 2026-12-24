@@ -8,7 +8,41 @@ import { useSubmissionKey } from './useSubmissionKey.js';
 import './library-review.css';
 
 const base = '/api/library/reviews';
-const labels = { title: 'Display title', english: 'English title', file: 'File label', inspect: 'Check manually' };
+const labels = { title: 'Project title', english: 'English title', file: 'File name', inspect: 'Take a closer look' };
+const list = new Intl.ListFormat('en');
+
+function count(n: number, noun: string) {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
+function nameChanges(items: ReviewFinding[], applied: boolean) {
+  const local = items.filter(f => f.source === 'local');
+  const spacing = local.filter(f => f.before.normalize('NFC') !== f.after).length;
+  const titles = items.filter(f => f.source === 'ai' && f.kind === 'title').length;
+  const files = items.filter(f => f.source === 'ai' && f.kind === 'file').length;
+  const translations = items.filter(f => f.kind === 'english').length;
+  const changes = [];
+  if (spacing) changes.push(`${applied ? 'cleaned' : 'clean'} up the spacing in ${count(spacing, 'name')}`);
+  if (local.length > spacing) changes.push(`${applied ? 'updated' : 'update'} the formatting of ${count(local.length - spacing, 'name')}`);
+  if (titles) changes.push(`${applied ? 'made' : 'make'} ${count(titles, 'project title')} more specific`);
+  if (files) changes.push(`${applied ? 'fixed' : 'fix'} the spelling in ${count(files, 'file name')}`);
+  if (translations) changes.push(`${applied ? 'added' : 'add'} ${count(translations, 'English title')}`);
+  return `${applied ? 'You' : 'Suggested changes:'} ${list.format(changes)}.`;
+}
+
+function ReviewSummary({ review }: { review: LibraryReview }) {
+  const applied = review.findings.filter(f => f.state === 'applied');
+  const suggestions = review.findings.filter(f => f.state === 'open' && f.kind !== 'inspect');
+  const checks = review.findings.filter(f => f.state === 'open' && f.kind === 'inspect').length;
+  return <div aria-live="polite" aria-atomic="true">
+    {applied.length > 0 && <p>{nameChanges(applied, true)}</p>}
+    {suggestions.length > 0 && <p>{nameChanges(suggestions, false)} Choose which suggestions to accept.</p>}
+    {checks > 0 && <p>{count(checks, 'item')} {checks === 1 ? 'needs' : 'need'} a closer look. Compare the files before you print.</p>}
+    {!review.findings.length && <p>No changes suggested in this review.</p>}
+    {review.findings.length > 0 && !applied.length && !suggestions.length && !checks && <p>No names changed in this review.</p>}
+    {review.skipped > 0 && <p>Print Pantry skipped the shape check for {count(review.skipped, 'STL file')} because of size or format limits.</p>}
+  </div>;
+}
 
 export function LibraryReviewPage() {
   const [params, setParams] = useSearchParams();
@@ -16,7 +50,7 @@ export function LibraryReviewPage() {
   return <main className="content-wrap legacy-import review-page">
     <Link className="back-link" to="/manage-library"><ArrowLeft size={16} /> Manage library</Link>
     <header className="legacy-heading"><div><h1>AI library review</h1>
-      <p>Review catalog labels without changing stored files, downloads or print history.</p></div>
+      <p>Choose how names appear in your library. Your original files, downloads and print history stay the same.</p></div>
       {id && <Link className="button button-outline" to="/library-review">New review</Link>}
     </header>
     {id ? <SavedReview key={id} id={id} /> :
@@ -62,7 +96,7 @@ function Picker({ initial, open }: { initial: string | null; open: (id: string) 
     </section>
     <aside>
       <h2>{selected.length} selected</h2>
-      <p>Compare up to {reviewLimits.projects} projects and {reviewLimits.files} files locally. Nothing goes to an AI provider yet.</p>
+      <p>Check names and look for matching files in up to {reviewLimits.projects} projects ({reviewLimits.files} files total). Nothing goes to AI unless you ask.</p>
       <div className="library-management-actions">
         <button className="button button-primary" disabled={busy || !selected.length} onClick={compare}>{busy ? 'Comparing…' : 'Compare locally'}</button>
         <button className="button button-quiet" disabled={busy || !selected.length} onClick={() => select([])}>Clear</button>
@@ -99,18 +133,25 @@ function SavedReview({ id }: { id: string }) {
   if (saved.error) return <p role="alert">{saved.error} <button className="button button-outline" onClick={refresh}>Retry</button></p>;
   if (!review) return <p role="status">Loading review…</p>;
   const pending = review.ai?.status === 'pending' && Date.now() - Date.parse(review.ai.startedAt) < 120_000;
-  const count = review.findings.filter(f => f.state === 'open').length;
+  const open = review.findings.filter(f => f.state === 'open');
+  const reviewed = review.findings.filter(f => f.state !== 'open');
+  const renderFinding = (item: ReviewFinding) => <Finding key={item.id} item={item}
+    project={review.projects.find(p => p.id === item.projectId)!.name}
+    disabled={busy || pending} decide={action => void command('decision', { findingId: item.id, action })} />;
   function generate() {
     if (!provider || !settings.data || !window.confirm(`Send selected project titles, categories, file names and local comparison summaries to ${provider.name} (${provider.model})? No file contents, images, hashes or notes are sent. Usage charges may apply.`)) return;
     void command('ai', { consent: true, providerId: provider.id, settingsRevision: settings.data.revision });
   }
   return <>
     <section className="review-summary" aria-label="Review summary">
-      <h2>{review.projects.length} {review.projects.length === 1 ? 'project' : 'projects'} · {review.projects.reduce((n, p) => n + p.files, 0)} files</h2>
-      <p>Compared {review.compared} binary STL files. {review.skipped > 0 && `${review.skipped} outside geometry limits or not binary. `}
-        Labels change only the catalog. Approved titles appear in English display mode. Apply or undo one suggestion at a time.</p>
-      <details><summary>Selected projects</summary>{review.projects.map(p => <p key={p.id}>
-        <Link to={`/projects/${p.id}`}>#{p.id} · {p.name}</Link> · {p.files} files</p>)}</details>
+      <h2>{count(review.projects.length, 'project')} · {count(review.projects.reduce((n, p) => n + p.files, 0), 'file')}</h2>
+      <ReviewSummary review={review} />
+      <details><summary>What we checked</summary>
+        <p>Print Pantry checked names and looked for matching files.
+          {review.compared > 0 && ` It also compared the models in ${count(review.compared, 'STL file')}.`}</p>
+        {review.ai?.status === 'ready' && <p>AI review: {review.ai.model} · {count(review.findings.filter(f => f.source === 'ai').length, 'suggestion')}</p>}
+        {review.projects.map(p => <p key={p.id}>
+          <Link to={`/projects/${p.id}`}>#{p.id} · {p.name}</Link> · {count(p.files, 'file')}</p>)}</details>
       <div className="library-management-actions">
         {!review.ai && (provider && settings.data?.encryptedStorageReady ?
           <button className="button button-primary" disabled={busy} onClick={generate}><Sparkles size={17} /> Get AI suggestions</button>
@@ -119,34 +160,59 @@ function SavedReview({ id }: { id: string }) {
       </div>
       {settings.error && <p role="alert">{settings.error}</p>}
       {busy && <p role="status">Working on this review…</p>}
-      {pending && <p role="status">AI review pending. Refresh to check completion. Starting a new review may incur another charge.</p>}
-      {!pending && review.ai?.status === 'pending' && <p role="alert">The request may have been interrupted. Refresh before acting on local findings.</p>}
-      {review.ai?.error && <p role="alert" className="notice notice-error">{review.ai.error} Local findings remain available.</p>}
-      {review.ai?.status === 'ready' && <p role="status">{review.ai.model} returned {review.findings.filter(f => f.source === 'ai').length} additional findings.</p>}
-      {error && <p className="notice notice-error" role="alert">{error} Refresh to check the saved state.</p>}
+      {pending && <p role="status">AI is still reviewing your projects. Refresh to check again. Starting another review may cost extra.</p>}
+      {!pending && review.ai?.status === 'pending' && <p role="alert">The AI review may have stopped. Refresh before choosing names.</p>}
+      {review.ai?.error && <p role="alert" className="notice notice-error">{review.ai.error} You can still use Print Pantry’s checks.</p>}
+      {error && <p className="notice notice-error" role="alert">{error} Refresh to see what was saved.</p>}
     </section>
-    <h2>{count ? `${count} to review` : 'Nothing left to review'}</h2>
-    {review.findings.map(item => <Finding key={item.id} item={item} project={review.projects.find(p => p.id === item.projectId)!.name}
-      disabled={busy || pending} decide={action => void command('decision', { findingId: item.id, action })} />)}
+    {open.length > 0 && <h2>{open.length} to review</h2>}
+    {open.map(renderFinding)}
+    {reviewed.length > 0 && <h2>Already reviewed</h2>}
+    {reviewed.map(renderFinding)}
   </>;
+}
+
+function explanation(item: ReviewFinding) {
+  if (item.source === 'ai') {
+    if (item.kind === 'inspect' && /\b(?:triangle records|bounding-box spans)\b/i.test(item.reason)) {
+      const check = item.reason.match(/(?:^|[.!?] )(Check (?:whether|the|if) .+)$/u);
+      if (check) return check[1];
+    }
+    return item.reason;
+  }
+  if (item.kind !== 'inspect') {
+    if (item.before.normalize('NFC') === item.after) return 'The name looks the same, but the way special characters are stored can affect searches.';
+    return item.before.includes('+') && !item.after?.includes('+')
+      ? 'Spaces make the words easier to read than plus signs.'
+      : 'Consistent spacing makes the name easier to read.';
+  }
+  // Saved reviews retain the original comparison descriptions.
+  if (item.reason.startsWith('Identical file hashes.')) return 'These files match exactly. Check the other files and print settings before choosing a copy.';
+  if (item.reason.startsWith('Identical binary STL')) return 'The models match, but the projects may differ. Compare the other files and print settings before choosing a copy.';
+  if (item.reason.startsWith('Same STL bounding-box')) return 'These models have the same overall measurements, but the files describe them differently. Check the size and version in your slicer. STL files don’t specify units.';
+  return item.reason;
 }
 
 function Finding({ item, project, disabled, decide }: {
   item: ReviewFinding; project: string; disabled: boolean; decide: (action: 'apply' | 'dismiss' | 'undo') => void;
 }) {
+  const applied = item.state === 'applied';
+  const reason = explanation(item);
   return <article className="legacy-project review-finding" aria-label={`${labels[item.kind]} for ${project}`}>
     <header><h3><Link to={`/projects/${item.projectId}`}>{project}</Link> · {labels[item.kind]}</h3>
-      <small>{item.source === 'ai' ? 'AI suggestion' : 'Local check'}</small></header>
-    {item.after && <dl><div><dt>Before</dt><dd>{item.before}</dd></div><div><dt>Suggested</dt><dd>{item.after}</dd></div></dl>}
-    <p>{item.reason}</p>
-    <details open={item.kind === 'inspect'}><summary>Evidence ({item.evidence.length})</summary>
+      <small>{item.source === 'ai' ? 'AI suggestion' : 'Print Pantry'}</small></header>
+    {item.after && <dl><div><dt>Original</dt><dd>{item.before}</dd></div><div><dt>{applied ? 'Applied in this review' : 'Suggested'}</dt><dd>{item.after}</dd></div></dl>}
+    <p>{reason}</p>
+    {item.after && item.kind !== 'file' && item.state === 'open' && <small>This title appears when your library is set to English.</small>}
+    <details><summary>{item.kind === 'inspect' ? 'What to compare' : 'Why this name?'}</summary>
+      {item.kind === 'inspect' && reason !== item.reason && <p>{item.reason}</p>}
       <ul>{item.evidence.map((line, i) => <li key={i}>{line}</li>)}</ul></details>
     <div className="library-management-actions">
       {item.state === 'open' ? <>
         {item.after && <button className="button button-primary" disabled={disabled} onClick={() => {
           if (item.kind !== 'english' || window.confirm(`Confirm the translation before applying it:\n${item.before}\n→ ${item.after}\n\nThe original title will be retained.`)) decide('apply');
-        }}><Check size={16} /> {item.kind === 'english' ? 'Review translation' : 'Apply label'}</button>}
-        <button className="button button-outline" disabled={disabled} onClick={() => decide('dismiss')}>{item.after ? 'Keep current' : 'Mark reviewed'}</button>
+        }}><Check size={16} /> {item.kind === 'english' ? 'Review translation' : 'Use this name'}</button>}
+        <button className="button button-outline" disabled={disabled} onClick={() => decide('dismiss')}>{item.after ? 'Keep original name' : 'Mark reviewed'}</button>
       </> : <><span role="status">{{ applied: 'Applied', dismissed: 'Reviewed without changes', undone: 'Undone' }[item.state]}</span>
         {item.state === 'applied' && <button className="button button-outline" disabled={disabled} onClick={() => decide('undo')}><Undo2 size={16} /> Undo</button>}</>}
     </div>
