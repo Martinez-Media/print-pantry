@@ -15,6 +15,16 @@ const pool = createPool(url);
 afterAll(async () => pool.end());
 
 describe('versioned PostgreSQL migrations', () => {
+  it('packages exactly the release migration tree, without stale or nested copies from prior builds', async () => {
+    const compiled = join(releaseMigrations, '..', 'dist', 'drizzle');
+    const files = async (root: string) => (await readdir(root, { recursive: true })).sort();
+    const expected = await files(releaseMigrations);
+    expect(await files(compiled)).toEqual(expected);
+    for (const file of expected.filter(path => path.endsWith('.sql') || path.endsWith('.json'))) {
+      expect(await readFile(join(compiled, file), 'utf8'), file).toBe(await readFile(join(releaseMigrations, file), 'utf8'));
+    }
+  });
+
   it('adds private edit history to populated projects without replacing assets or permitting partial publication', async () => {
     await runMigrations(url);
     const namespace = `edit_upgrade_${randomUUID().replaceAll('-', '')}`;
