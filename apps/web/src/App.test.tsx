@@ -489,11 +489,12 @@ it('keeps a conflicting draft visible but requires explicit reload before anothe
 });
 
 it('does not expose operator actions to household members', async () => {
-  await signIn('requester');
+  await signIn('requester', { storageKind: 'managed' });
   expect(screen.queryByRole('button', { name: '↻ Rescan library' })).toBeNull();
   fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
   expect(await screen.findByRole('heading', { name: 'Desk Organizer' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Edit metadata' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Add or manage files' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Set project boundary' })).toBeNull();
 });
 
@@ -502,6 +503,8 @@ it.each([false, true])('hides boundary actions for managed projects with isBound
   fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
   await screen.findByRole('heading', { name: 'Desk Organizer' });
   expect(screen.getByRole('button', { name: 'Edit metadata' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Add or manage files' })).toBeTruthy();
+  expect(calls.some(({ path }) => path.endsWith('/edits'))).toBe(false);
   expect(screen.queryByRole('button', { name: 'Set project boundary' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Remove boundary override' })).toBeNull();
   expect(calls.some(({ path }) => path === '/api/catalog/boundaries')).toBe(false);
@@ -511,7 +514,39 @@ it('does not expose legacy boundary controls even if an outdated detail response
   await signIn('operator', { storageKind: 'legacy', isBoundary: true });
   fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
   await screen.findByRole('heading', { name: 'Desk Organizer' });
+  expect(screen.queryByRole('button', { name: 'Add or manage files' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Remove boundary override' })).toBeNull();
+});
+
+it('keeps both selections when the editor gets a stale file list after a metadata refresh', async () => {
+  const { calls, fetchMock } = await signIn('operator', { storageKind: 'managed' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
+  fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'New designer' } });
+  const variant = { ...detail.files[0], id: 'variant', versionId: 'saved', name: 'variant.stl' };
+  const other = { ...variant, id: 'other', versionId: 'new', name: 'another.stl' };
+  const response = (files: typeof detail.files) => jsonResponse({ project: {
+    ...detail, storageKind: 'managed', files: [...detail.files, ...files],
+  } });
+  let finish!: (value: Response) => void;
+  const delayed = new Promise<Response>(resolve => { finish = resolve; });
+  const edit = { id: 'edit', name: 'tray.stl', publishedName: variant.name, sizeBytes: 200,
+    publishedAt: '2026-01-11T10:00:00Z', assetId: variant.id, downloadUrl: '/download' };
+  fetchMock.mockResolvedValueOnce(jsonResponse({ revision: 2, edits: [edit] })).mockReturnValueOnce(delayed)
+    .mockResolvedValueOnce(jsonResponse({})).mockResolvedValueOnce(response([variant, other]));
+  fireEvent.click(screen.getByRole('button', { name: 'Add or manage files' }));
+  await waitFor(() => expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/catalog/projects/desk-organizer'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }));
+  await screen.findByText('Project metadata saved.');
+  fireEvent.click(screen.getByRole('checkbox', { name: /part-2\.stl.*Small/i }));
+  fireEvent.click(screen.getByRole('checkbox', { name: /another\.stl/ }));
+  await act(async () => finish(response([variant])));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+  await screen.findByText(/Request request-1 submitted/);
+  const submit = calls.find(({ path, init }) => path === '/api/requests' && init?.method === 'POST');
+  expect(JSON.parse(String(submit?.init?.body)).selected).toEqual([
+    { assetId: 'asset-2', versionId: 'version-2' }, { assetId: 'other', versionId: 'new' },
+  ]);
 });
 
 it('requires explicit file-version selection and submits a bounded print request', async () => {
