@@ -269,8 +269,12 @@ preserving meaningful variants. ZIPs and explicitly identified backups share
 `zip/backup/`; proposals that change a backup destination or filename are rejected.
 It discourages invented taxonomy and additional archive/link/format-only folders; uncertain
 files stay put. Linked projects and keep-layout choices override all path edits.
-These filing instructions guide the model; existing validation enforces identity,
-extension, protected-layout and portable-path safety, not semantic classification.
+For new standardize proposals, the server checks folder moves against the same
+rules used to file the original inventory. A wrong-folder move rejects the whole
+proposal and leaves the reviewed plan unchanged. Filename cleanup can keep a
+custom folder, and a suggested correction to the standard folder still needs
+your approval. Grouping within that folder remains a review decision. These
+checks do not reclassify manual edits or previously saved proposals.
 
 Provider adapters disable agent tools and instruction discovery. Copilot runs
 in a disposable directory with separately configured credentials and no editor
