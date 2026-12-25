@@ -301,6 +301,24 @@ mounts before restarting. To rebuild, stop the API and move **only**
 journals or the managed library. This directory alone may be omitted from
 backups; it contains no authoritative project or recovery data.
 
+### Model titles on an isolated network
+
+If the API has only internal networks, set `MODEL_TITLE_WORKER=true` in its
+runtime environment. Run **model-titles** from the release API image with
+entrypoint `node` and command `apps/api/dist/model-title-worker.js` instead of
+the database entrypoint. Attach only that worker to a dedicated outbound network
+and a private internal network shared with the API. Publish no ports. Give it
+no credentials, volumes or database network. Use a non-root user, read-only
+filesystem, dropped capabilities and a memory limit. Check `GET /health`
+on port 3001 inside the worker. Update the pinned worker image separately
+when its code changes; the image-only updater replaces only API and web.
+
+The API sends just the canonical model URL, without tracking, profile or
+account information. The worker validates it again and uses the same restricted
+HTTPS reader as direct mode. If a site requires a browser challenge or the
+worker is unavailable, the form keeps the editable link or filename suggestion.
+Leave the setting unset for direct lookups on networks that already allow them.
+
 ### Existing runtime-only NAS stack (image updates)
 
 Use this path for an **existing** internal-PostgreSQL deployment with protected
