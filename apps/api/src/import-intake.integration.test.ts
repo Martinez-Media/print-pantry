@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
-import { createPreviewWorker } from './preview-worker.js';
+import { createPreviewWorker, previewQueue } from './preview-worker.js';
 import { createPool, runMigrations } from '@print-pantry/db';
 import type { ImportIntakeResult, ImportMetadata, ImportRequest } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
@@ -326,7 +326,8 @@ describe('operator manual import lifecycle', () => {
   });
 
   it('prepares both poster variants after commit without waiting for a browser, then reuses them on restart', async () => {
-    const previews = createPreviewWorker(pool);
+    // Only publication should populate this cache. The restart below scans the full catalog.
+    const previews = previewQueue(async () => []);
     const enqueue = vi.spyOn(previews, 'enqueue');
     const config = { ...options, importStorage: { intakeRoot, managedRoot } };
     const app = buildServer(pool, { ...config, previews });
