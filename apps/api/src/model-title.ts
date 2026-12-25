@@ -21,6 +21,10 @@ function modelTitle(html: string) {
     if (node.tagName === 'title') title = node.childNodes.map(c => 'value' in c ? c.value : '').join('');
   }
   title = title.replace(/\s+/g, ' ').trim().replace(/\s+[-|–]\s+(MakerWorld|Printables(?:\.com)?|Thingiverse|Thangs).*$/i, '');
+  return validTitle(title);
+}
+
+function validTitle(title: string) {
   return !title || title.length > 256 || /[\p{Cc}\p{Cf}]/u.test(title) ||
     /^(just a moment|access denied|robot check|sign in|404\b|not found|captcha|makerworld$|thingiverse$|printables$|thangs$)/i.test(title) ? null : title;
 }
@@ -65,13 +69,26 @@ async function page(url: URL, signal: AbortSignal): Promise<{ html?: string; red
 }
 
 let active = 0;
-export async function lookupModelTitle(source: ImportSource) {
+export async function lookupModelTitle(source: ImportSource, isolated = false) {
   if (!source.modelId || source.provider === 'other' || active >= 4) return null;
   const signal = AbortSignal.timeout(3500);
   const timeout = new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }));
   let url = new URL(source.canonicalUrl);
   active++;
   try {
+    if (isolated) {
+      const response = await fetch('http://model-titles:3001/title', {
+        method: 'POST', redirect: 'error', signal, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: source.canonicalUrl }),
+      });
+      if (!response.ok) throw new Error('Title service unavailable');
+      const result: unknown = await response.json();
+      if (result && typeof result === 'object' && 'title' in result) {
+        if (result.title === null) return null;
+        if (typeof result.title === 'string') return validTitle(result.title);
+      }
+      throw new Error('Invalid title service response');
+    }
     for (let redirects = 0; redirects <= 2; redirects++) {
       const result = await Promise.race([page(url, signal), timeout]);
       if (!result?.redirect) return result?.html ? modelTitle(result.html) : null;

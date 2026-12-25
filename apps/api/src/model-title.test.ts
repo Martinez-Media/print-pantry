@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { importSource } from './import-sources.js';
 import { lookupModelTitle } from './model-title.js';
+import { titleWorker } from './model-title-worker.js';
 
 const { resolve4, get } = vi.hoisted(() => ({ resolve4: vi.fn(), get: vi.fn() }));
 vi.mock('node:dns/promises', () => ({ resolve4 }));
@@ -18,7 +19,41 @@ function reply(html: string, location?: string, type = 'text/html; charset=utf-8
   });
 }
 
-afterEach(() => { vi.resetAllMocks(); vi.restoreAllMocks(); });
+afterEach(() => { vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('delegates only a recognized canonical identity and never retries directly on worker failure', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ title: 'Desk tray' }))
+    .mockResolvedValueOnce(Response.json({ title: 'Just a moment...' }))
+    .mockResolvedValueOnce(new Response(null, { status: 502 }));
+  vi.stubGlobal('fetch', fetch);
+  expect(await lookupModelTitle(importSource('https://example.invalid/model/1'), true)).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await lookupModelTitle(source, true)).toBe('Desk tray');
+  expect(fetch).toHaveBeenCalledWith('http://model-titles:3001/title', {
+    method: 'POST', redirect: 'error', signal: expect.any(AbortSignal), headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: source.canonicalUrl }),
+  });
+  expect(await lookupModelTitle(source, true)).toBeNull();
+  await expect(lookupModelTitle(source, true)).rejects.toThrow('Title service unavailable');
+  expect(resolve4).not.toHaveBeenCalled();
+});
+
+it('accepts only canonical model pages at the worker and uses the same public-address checks', async () => {
+  const worker = titleWorker();
+  const request = (payload: object) => worker.inject({ method: 'POST', url: '/title', payload });
+  try {
+    for (const payload of [{ url: source.url }, { url: 'https://example.invalid/' }, { url: 'https://makerworld.com/' },
+      { url: 'https://localhost/' }, { url: source.canonicalUrl, extra: 'private' }]) {
+      expect((await request(payload)).statusCode).toBe(400);
+    }
+    expect(resolve4).not.toHaveBeenCalled();
+    resolve4.mockResolvedValueOnce(['192.168.0.1']).mockResolvedValueOnce(['93.184.216.34']);
+    expect((await request({ url: source.canonicalUrl })).statusCode).toBe(502);
+    expect(get).not.toHaveBeenCalled();
+    reply('<title>Desk tray - MakerWorld</title>');
+    expect((await request({ url: source.canonicalUrl })).json()).toEqual({ title: 'Desk tray' });
+  } finally { await worker.close(); }
+});
 
 it('requests only the canonical public model, pins each connection and prefers the decoded sharing title', async () => {
   resolve4.mockResolvedValue(['10.0.0.1', '93.184.216.34']);

@@ -156,11 +156,13 @@ export async function findImportMatches(client: Connection, source: ImportSource
 export function registerImports(
   server: FastifyInstance, pool: Pool, auth: ReturnType<typeof createAuth>,
 ) {
+  const isolated = process.env.MODEL_TITLE_WORKER ?? 'false';
+  if (isolated !== 'true' && isolated !== 'false') throw new Error('MODEL_TITLE_WORKER must be true or false');
   server.post<{ Body: { url: string } }>('/imports/title', {
     preHandler: auth.authenticate, schema: { body: urlBody },
   }, async (request, reply) => {
     try {
-      return { title: await lookupModelTitle(importSource(request.body.url)) };
+      return { title: await lookupModelTitle(importSource(request.body.url), isolated === 'true') };
     } catch (error) {
       if (error instanceof InvalidSourceUrlError) return reply.code(400).send({ error: error.message });
       request.log.warn('Public model title unavailable; use the local suggestion.');
