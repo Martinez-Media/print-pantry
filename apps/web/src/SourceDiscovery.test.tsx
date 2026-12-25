@@ -51,10 +51,10 @@ it('loads a persisted preview only on operator interaction and discovers without
   expect(request).toHaveBeenCalledWith('/api/catalog/projects/42/source-discovery', undefined);
   fireEvent.click(screen.getByRole('button', { name: 'Discover existing sources' }));
   await screen.findByRole('button', { name: 'Discover again' });
-  expect(screen.getByRole('button', { name: 'Approve selected associations (0)' })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Approve selected links (0)' })).toHaveProperty('disabled', true);
   expect(screen.getAllByRole('checkbox').every((checkbox) => !(checkbox as HTMLInputElement).checked)).toBe(true);
   expect(screen.getByText(/broken.webloc: Malformed XML/)).toBeTruthy();
-  expect(screen.getAllByText(/Conflicting model identities/)).toHaveLength(2);
+  expect(screen.getAllByText(/different models on the same site/)).toHaveLength(2);
   expect(screen.getByText(/variants\/model.webloc.*profile 456/)).toBeTruthy();
   expect(request.mock.calls.some(([path]) => path.endsWith('/apply'))).toBe(false);
 });
@@ -63,8 +63,8 @@ it('approves only explicitly selected candidates and locks the completed preview
   const request = setup({ persisted: preview });
   await open();
   fireEvent.click(screen.getByRole('checkbox', { name: 'https://makerworld.com/en/models/123' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Approve selected associations (1)' }));
-  await screen.findByText('Approved source associations saved. Existing display metadata was not changed.');
+  fireEvent.click(screen.getByRole('button', { name: 'Approve selected links (1)' }));
+  await screen.findByText('Source links saved for duplicate checks. Project details are unchanged.');
   expect(request).toHaveBeenLastCalledWith('/api/catalog/projects/42/source-discovery/preview-1/apply', {
     method: 'POST', body: JSON.stringify({ candidateIds: ['candidate-1'] }),
   });
@@ -79,7 +79,7 @@ it('restores prior approvals and indicates associations already present without 
   } });
   await open();
   const region = within(screen.getByRole('region', { name: 'Project source recovery' }));
-  expect(region.getAllByText(/Already associated/)).toHaveLength(2);
+  expect(region.getAllByText(/Already linked/)).toHaveLength(2);
   expect(region.queryByRole('button', { name: /Approve selected/ })).toBeNull();
   expect(region.getByRole('checkbox', { name: 'https://makerworld.com/en/models/123' })).toHaveProperty('checked', true);
 });
@@ -88,10 +88,10 @@ it('surfaces stale evidence and requires rediscovery before retrying approval', 
   const request = setup({ persisted: preview, failApproval: true });
   await open();
   fireEvent.click(screen.getByRole('checkbox', { name: 'https://makerworld.com/en/models/123' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Approve selected associations (1)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve selected links (1)' }));
   expect((await screen.findByRole('alert')).textContent).toContain('discover again before approving');
   expect(request.mock.calls.filter(([path]) => path.endsWith('/apply'))).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Discover again' }));
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-  expect(screen.getByRole('button', { name: 'Approve selected associations (0)' })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Approve selected links (0)' })).toHaveProperty('disabled', true);
 });

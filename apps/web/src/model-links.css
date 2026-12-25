@@ -1,0 +1,49 @@
+.import-page .import-form, .import-page .import-intake fieldset {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.import-page .request-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  border-block-end: 1px solid var(--line);
+}
+
+.import-page .import-card {
+  padding: 1.25rem 0;
+  border: 0;
+  border-block-start: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.import-page .request-card-header, .import-origin, .print-handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+}
+
+.import-page .request-status, .import-page .request-history, .import-decisions, .print-handoff {
+  font-size: .875rem;
+  line-height: 1.5;
+}
+
+.import-page .request-status { white-space: normal; }
+.import-origin p { margin: 0; }
+.import-page .request-history { margin-block-start: .5rem; }
+.import-page .operator-note { max-width: 45rem; }
+.import-page .import-intake { margin-block: .75rem; border: none; padding: 0; }
+.import-page .import-intake fieldset { margin-block: .5rem; }
+.import-page .import-intake :is(label, input, details, ul, li) { min-width: 0; }
+.import-page .import-intake :is(input[type=file], button, a) { max-width: 100%; white-space: normal; }
+.import-page .import-intake .import-plan-files { padding: 0; }
+.import-page .import-intake fieldset > details > label { margin-block-start: .75rem; }
+.import-page .import-intake summary, .import-page .import-card summary { width: fit-content; }
+.import-page .import-intake[aria-busy=true] { cursor: progress; }
+
+.print-handoff {
+  color: var(--green-dark);
+  margin-block: .75rem;
+}
+
+.import-page :is(.print-handoff, .notice, input[type=file], h2) { scroll-margin-block-start: 1.5rem; }

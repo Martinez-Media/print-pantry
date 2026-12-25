@@ -18,7 +18,7 @@ function MacPath({ label, path }: { label: string; path: string }) {
   async function copy() {
     try {
       await navigator.clipboard.writeText(path);
-      setMessage('Path copied.');
+      setMessage('Path copied. Paste it in Bambu Studio’s Open dialog.');
     } catch {
       setMessage('Clipboard unavailable. Select the path and copy it manually.');
     }
@@ -51,7 +51,7 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
     if (accessLost && !editorBusy) onAccessLost?.();
   }, [accessLost, editorBusy, onAccessLost]);
   function failed(reason: unknown, notify: (message: string) => void) {
-    if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
+    if (reason instanceof ApiError && (reason.status === 403 || reason.code === 'account_changed')) {
       setStatus(undefined);
       setMessage('');
       setAccessLost(true);
@@ -103,7 +103,7 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
       setStatus(next);
       setMessage({
         enable: 'Working folder enabled.',
-        copy: `Copied ${source?.name}. The original is unchanged.`,
+        copy: `Copied ${source?.name}. The original is unchanged. Copy the new file’s path to open it in Studio.`,
         refresh: next.folder?.files.some(file => file.pending) ? 'Waiting for saves to finish. Checks continue automatically.' : 'Folder checked.',
         disconnect: 'Checks stopped. Files and drafts were kept.',
       }[action]);
@@ -118,7 +118,7 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
       {!accessLost && <button type="button" className="button button-small button-outline" onClick={() => setRetry(n => n + 1)}>Retry</button>}</p>}
     {!loadError && status && <>
       {!folder ? <>
-        <p>Enable a separate folder for this project. New or changed STL and 3MF files become private drafts under your account. Only publishing makes them available to others.</p>
+        <p>Edit a copy in Bambu Studio. Saves to this folder create private STL or 3MF drafts. Publish a draft to make it available for print requests.</p>
         <button className="button button-small button-outline" type="button" disabled={blocked} onClick={() => submit('enable')}>
           {busy && progress === 'enable' ? 'Enabling...' : 'Enable working folder'}
         </button>
@@ -127,10 +127,7 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
         {folder.error && <p role="alert" className="notice notice-error">{folder.error}</p>}
         {status.configured && !folder.owner && <p>Another operator enabled this folder. Saves create private drafts under their account.</p>}
         {status.configured && folder.owner && <>
-          {folder.clientPath ? <>
-            <p>In Bambu Studio, choose File &gt; Open, press Shift+Command+G and paste the path. Save changes or add an STL directly in this folder. Saves stay private until you publish.</p>
-            <MacPath key={folder.clientPath} label="working folder" path={folder.clientPath} />
-          </> : !folder.error && <p>No Mac mount is configured. Download the file and upload your edits instead.</p>}
+          {!folder.clientPath && !folder.error && <p>No Mac mount is configured. Download the file and upload your edits instead.</p>}
           {source && <div className="workspace-source">
             <label>Starting file
               <select value={source.id} disabled={busy} onChange={event => setSelected(event.target.value)}>
@@ -142,6 +139,11 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, onEditsChang
             </button>}
             {download && <a className="button button-small button-quiet" href={download} download>Download original</a>}
           </div>}
+          {folder.clientPath && <>
+            <p>Copy path only copies the address. It doesn’t launch Studio. On your Mac, choose File &gt; Open in Bambu Studio, press Shift+Command+G and paste the path. Save here to create a private draft.</p>
+            <strong>Working folder</strong>
+            <MacPath key={folder.clientPath} label="working folder" path={folder.clientPath} />
+          </>}
           {folder.files.length > 0 && <ul>{folder.files.map(file => <li key={file.name}>
             <strong>{file.name}</strong>
             {file.error ? <span role="alert">{file.error}</span> : file.pending ? <span>Waiting for a stable save</span>

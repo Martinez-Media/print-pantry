@@ -1,13 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import type { CatalogPage } from '@print-pantry/contracts';
 import { apiRequest, errorMessage } from './api.js';
 
 const emptyFilters = { searchTerm: '', category: '', fileType: '' };
 const pageSize = 12;
 
+function readFilters(search: string) {
+  const params = new URLSearchParams(search);
+  return { searchTerm: params.get('q') ?? '', category: params.get('category') ?? '', fileType: params.get('fileType') ?? '' };
+}
+
 export function useCatalog(active: boolean) {
-  const [filters, setFilters] = useState(emptyFilters);
-  const [searchText, setSearchText] = useState('');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [search, setSearch] = useState(active ? location.search : '');
+  const filters = readFilters(search);
+  const [searchText, setSearchText] = useState(filters.searchTerm);
+  const origin = useRef<{ key: string; id: string; scroll: number } | null>(null);
   const [{ page, snapshot }, setPage] = useState<{ page: number; snapshot?: string }>({ page: 1 });
   const [catalog, setCatalog] = useState<CatalogPage | null>(null);
   const [catalogError, setError] = useState('');
@@ -24,14 +34,48 @@ export function useCatalog(active: boolean) {
   }
 
   function filter(changes: Partial<typeof filters>) {
-    setFilters(current => ({ ...current, ...changes }));
+    const { searchTerm, category, fileType } = { ...filters, ...changes };
+    const params = new URLSearchParams(search);
+    for (const [key, value] of Object.entries({ q: searchTerm, category, fileType })) {
+      if (value) params.set(key, value);
+      else params.delete(key);
+    }
     if (changes.searchTerm !== undefined) setSearchText(changes.searchTerm);
+    const next = params.size ? `?${params}` : '';
+    if (next === search) invalidate();
+    else navigate({ pathname: location.pathname, search: next });
+  }
+
+  // Keep pages while viewing a project, but never append them to another query on Back.
+  if (active && location.search !== search) {
+    setSearch(location.search);
+    const nextTerm = readFilters(location.search).searchTerm;
+    if (nextTerm !== filters.searchTerm) setSearchText(nextTerm);
     invalidate();
   }
+
+  function rememberProject(id: string) {
+    origin.current = { key: location.key, id, scroll: window.scrollY };
+  }
+
+  useLayoutEffect(() => {
+    const from = origin.current;
+    if (!active || !from || (!catalog && !catalogError)) return;
+    origin.current = null;
+    if (location.key !== from.key) return;
+    const link = document.getElementById(`project-${from.id}`);
+    if (!link) {
+      document.getElementById('catalog-heading')?.focus();
+      return;
+    }
+    link.focus({ preventScroll: true });
+    if (window.scrollY !== from.scroll) window.scrollTo(0, from.scroll);
+  }, [active, location.key, catalog, catalogError]);
 
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
+    const filters = readFilters(search);
     const params = new URLSearchParams({ q: filters.searchTerm, page: String(page), pageSize: String(pageSize) });
     if (filters.category) params.set('category', filters.category);
     if (filters.fileType) params.set('fileType', filters.fileType);
@@ -53,7 +97,7 @@ export function useCatalog(active: boolean) {
       })
       .catch((reason: unknown) => { if (!controller.signal.aborted) setError(errorMessage(reason)); });
     return () => controller.abort();
-  }, [active, filters, page, retry, snapshot]);
+  }, [active, search, page, retry, snapshot]);
 
   useEffect(() => {
     const target = catalogEndRef.current;
@@ -70,7 +114,7 @@ export function useCatalog(active: boolean) {
   }, [active, catalogLoading, catalogError, hasMore, page, catalog?.snapshot]);
 
   return {
-    ...filters, searchText, setSearchText, filter, clearFilters: () => filter(emptyFilters), invalidate,
+    ...filters, searchText, setSearchText, filter, clearFilters: () => filter(emptyFilters), invalidate, rememberProject,
     catalog, catalogError, catalogLoading, catalogEndRef, hasMore, loadMore: () => setPage({ page: page + 1, snapshot: catalog?.snapshot }),
     retry: () => { setError(''); setRetry(value => value + 1); },
   };

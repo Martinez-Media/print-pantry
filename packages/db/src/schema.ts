@@ -49,6 +49,7 @@ export const importSubmissions = pgTable('import_submissions', {
   projectId: projectIdType('project_id').references(() => projects.id),
   requesterId: uuid('requester_id').notNull().references(() => users.id),
   submissionKey: uuid('submission_key').notNull(),
+  withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
   sourceUrl: text('source_url'),
   profileId: text('profile_id'),
   print: jsonb('print'),

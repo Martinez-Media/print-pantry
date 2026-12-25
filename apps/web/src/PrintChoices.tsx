@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import type { PrintIntent, PrintPreference, PrintSettings, PrintSwatch } from '@print-pantry/contracts';
 import { useResource } from './api.js';
 
@@ -14,15 +14,23 @@ export function usePrintSettings() {
   return useResource<PrintSettings>('/api/print-settings');
 }
 
+export function chosenSwatch(preference: PrintPreference, settings?: PrintSettings) {
+  return preference.kind === 'swatch' ? settings?.swatches.find(s =>
+    s.available && s.id === preference.swatchId && s.version === preference.swatchVersion) : undefined;
+}
+
 export function PrintChoices({ value, onChange, settings }: {
   value: PrintIntent; onChange: (value: PrintIntent) => void; settings: ReturnType<typeof usePrintSettings>;
 }) {
   const name = useId();
+  const [expanded, setExpanded] = useState(false);
   const choose = (preference: PrintPreference) => onChange({ ...value, preference });
-  const swatches = settings.data?.swatches.filter(s => s.available);
+  const swatches = settings.data?.swatches.filter(s => s.available) ?? [];
   const { preference } = value;
-  const chosen = preference.kind === 'swatch' && swatches?.find(s =>
-    s.id === preference.swatchId && s.version === preference.swatchVersion);
+  const chosen = chosenSwatch(preference, settings.data);
+  const stale = settings.data && preference.kind === 'swatch' && !chosen;
+  const compact = swatches.length > 4 && !stale;
+  const visible = compact && !expanded ? chosen ? [chosen] : [] : swatches;
   return <div className="print-choices">
     <label>Quantity<input type="number" min={1} max={100} step={1} required value={value.quantity || ''}
       onChange={e => onChange({ ...value, quantity: Number(e.target.value) })} /></label>
@@ -30,13 +38,18 @@ export function PrintChoices({ value, onChange, settings }: {
       onChange={e => onChange({ ...value, variantNote: e.target.value })} /></label>
     <fieldset><legend>Material and color</legend>
       {settings.error && <p role="alert">Could not load the palette: {settings.error} <button className="text-button" type="button" onClick={settings.reload}>Retry palette</button></p>}
-      {swatches && preference.kind === 'swatch' && !chosen &&
+      {stale &&
         <p role="alert">The palette changed. Review and choose your material and color again.</p>}
-      <div className="choice-list">
+      {compact && <button type="button" className="palette-toggle text-button" aria-expanded={expanded}
+        aria-controls={`${name}-choices`} onClick={() => setExpanded(!expanded)}>
+        {expanded ? 'Show fewer colors' : `Show all ${swatches.length} colors`}
+      </button>}
+      <div className="choice-list" id={`${name}-choices`}>
         <label><input type="radio" name={name} required checked={preference.kind === 'operator'} onChange={() => choose({ kind: 'operator' })} />Operator choice</label>
-        {swatches?.map(s => <label key={s.id}>
+        {visible.map(s => <label key={s.id} title={s.hex}>
           <input type="radio" name={name} checked={chosen === s} onChange={() => choose({ kind: 'swatch', swatchId: s.id, swatchVersion: s.version })} />
-          <span className="swatch-dot" aria-hidden="true" style={{ backgroundColor: s.hex }} />{s.material} · {s.color}
+          <span className="swatch-dot" aria-hidden="true" style={{ backgroundColor: s.hex }} />
+          <span>{s.material} · {s.color}{swatches.length > 4 && <small className="palette-hex">{s.hex}</small>}</span>
         </label>)}
         <label><input type="radio" name={name} checked={value.preference.kind === 'special'} onChange={() => choose({ kind: 'special', description: '' })} />Special request</label>
       </div>

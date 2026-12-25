@@ -1,4 +1,5 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useCatalog } from './useCatalog.js';
 
@@ -19,7 +20,7 @@ it('restarts rather than combining pages when a concurrent insert shifts the alp
     .mockResolvedValueOnce(page('new', 2, 'c', 'd'))
     .mockReturnValueOnce(last);
   vi.stubGlobal('fetch', fetch);
-  const { result } = renderHook(() => useCatalog(true));
+  const { result } = renderHook(() => useCatalog(true), { wrapper: MemoryRouter });
   await waitFor(() => expect(result.current.catalog?.snapshot).toBe('old'));
   act(() => result.current.loadMore());
   await waitFor(() => expect(result.current.catalog?.snapshot).toBe('new'));
@@ -40,7 +41,7 @@ it('ignores a late append when invalidating a filtered catalog offscreen', async
   const fetch = vi.fn().mockResolvedValueOnce(response(1, 'old')).mockReturnValueOnce(append)
     .mockResolvedValueOnce(response(1, 'edited'));
   vi.stubGlobal('fetch', fetch);
-  const { result, rerender } = renderHook(active => useCatalog(active), { initialProps: false });
+  const { result, rerender } = renderHook(active => useCatalog(active), { initialProps: false, wrapper: MemoryRouter });
   act(() => result.current.filter({ searchTerm: 'lamp', category: 'Home' }));
   rerender(true);
   await waitFor(() => expect(result.current.catalog?.page).toBe(1));

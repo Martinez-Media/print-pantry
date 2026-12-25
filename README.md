@@ -84,7 +84,7 @@ or restore the original catalog locations without deleting either copy.
 See the [guided import workflow](docs/import-queue.md#guided-legacy-library-import)
 for recovery paths, limits, and shared agent APIs.
 
-On a managed project, operators can choose [**Add or manage files**](docs/import-queue.md#managed-project-edits)
+On a managed project, operators can choose [**Manage project → Add or manage files**](docs/import-queue.md#managed-project-edits)
 to review private STL or 3MF drafts and publish separate file
 variants without re-indexing or changing earlier print selections. Keep
 external editors off both application-owned storage roots. Import rollback
@@ -97,7 +97,7 @@ open it in Bambu Studio on a Mac and save adjustments or add an STL. Stable
 saves become **private drafts**, not publications. This is off by default;
 downloading and uploading a separate copy still works without a mounted share.
 
-The **Advanced migration tools** disclosure retains paginated legacy/managed inventory and
+**Settings → Library → Advanced → Selected projects** retains paginated legacy/managed inventory and
 saved reorganization dry runs. Previews preserve existing project IDs and
 internal file layout, flag filesystem/storage blockers, and do not move or
 activate files. A separately approved migration copies and freshly verifies each
@@ -184,8 +184,12 @@ to original files. Operators manage the library, queue, settings and accounts.
 Ask the person for their request code and compare it with the pending request
 before granting access. If the codes differ, do not approve it.
 
-Sessions use
-HttpOnly SameSite cookies and expire after 14 days. Set `COOKIE_SECURE=true`
+Sessions use HttpOnly SameSite cookies and expire 14 days after sign-in.
+Request-only users can opt into **Remember this personal device** for 30 days.
+This does not extend operator or trusted-file sessions. Background polling never
+renews access. After a session ends, resume as the same person in the same tab,
+review the form and retry the action yourself. A newer version notice means
+save your work before refreshing. Set `COOKIE_SECURE=true`
 when deploying behind private HTTPS (the development container uses HTTP).
 Do not publish the app directly to the internet.
 
@@ -251,8 +255,9 @@ it with a reason. Matching active imports are shared without exposing another
 requester's private submission notes. This queue is separate from the existing
 file-backed print queue.
 
-Operators can choose **Add to library**, paste a new model link, select files or
-ZIPs and choose **Review files**. Check the suggested title and layout before
+Operators can choose **Add to library**, select files or ZIPs with or without a
+model link and choose **Review files**. For a household link, choose **Accept
+and add files** instead. Check the suggested title and layout before
 publishing, or save just the link for later. Print Pantry tries to read the title
 from supported public model pages. If that fails, it uses the link or filename.
 Original uploads are retained separately; publishing does not write
@@ -289,7 +294,11 @@ appear unchanged. Offline or partial NAS scans
 do not erase requests or history. Print Pantry tracks decisions only: opening
 or downloading a file remains a separate, manual slicer workflow.
 
-Requesters can view their own requests and cancel them while **requested**,
+**Track this print** opens the exact print, even if files still need to be
+chosen. A submitted link and its later print share a tracking destination.
+Until the operator confirms files, **Withdraw request** stops just your print,
+not a shared import or anyone else's request. After confirmation,
+requesters can view their own requests and cancel them while **requested**,
 **queued** or **failed**. Operators can view all requests and the queue. The server enforces
 this transition graph (no transitions out of a terminal state):
 
@@ -313,7 +322,9 @@ revision returned by `GET /api/requests/queue` as `expectedRevision` when
 reordering or choosing next. A stale revision, outdated status, or changed
 queue membership returns 409; reload the queue before retrying rather than
 silently overwriting another operator's decision. Action history records the
-actor and timestamp for every meaningful request change.
+actor and timestamp for every meaningful request change. Save or discard a
+pending reorder before taking other queue actions. **Queue → Workshop status**
+shows read-only printer reports under your operator sign-in.
 
 The backend serves the following authenticated routes without `/api`; Vite
 rewrites the browser's `/api` prefix. `POST /requests` accepts `projectId`,
@@ -344,8 +355,10 @@ Unauthorized operations are rejected by the API, not just hidden in the UI.
 `GET /requests?scope=active` excludes terminal requests. Use
 `?scope=history&page=1&pageSize=20` (maximum 50) for terminal history.
 Requester-only `GET /requests/mine?page=1&pageSize=20` returns that user's
-active prints, pending file selections and one page of terminal history from
-the same database snapshot. The unscoped list is retained for older clients.
+active prints, pending file selections, waiting links and one page of terminal
+history from the same database snapshot. `history.total` covers confirmed jobs
+and closed submissions together; `history.items` and `closed` partition that page.
+The unscoped list is retained for older clients.
 Details include every attempt, including printer snapshots and failure reasons.
 One named printer can run only one attempt at a time. No printer is required.
 Approval, selection as next, retry and start verify managed file bytes outside

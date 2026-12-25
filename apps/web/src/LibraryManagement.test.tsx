@@ -65,10 +65,24 @@ function setup(options: { initial?: string; data?: LibraryManagementResponse; sa
     return { ...data, page: Number(query.get('page') ?? 1) };
   });
   async function transport<T>(path: string, init?: RequestInit): Promise<T> { return await request(path, init) as T; }
-  render(<MemoryRouter initialEntries={[options.initial ?? '/manage-library']}><LibraryManagement request={transport} /><Location /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={[options.initial ?? '/manage-library?advanced=projects']}><LibraryManagement request={transport} /><Location /></MemoryRouter>);
   return request;
 }
 afterEach(cleanup);
+it('separates advanced tasks and opens a saved preview without starting migration or indexing', async () => {
+  const request = setup({ initial: '/settings/library', data: { ...inventory, plans: [{ id: plan.id, createdAt: plan.createdAt, projectCount: 1 }] } });
+  fireEvent.click(screen.getByText('Advanced'));
+  expect(screen.getByRole('link', { name: 'Review names' }).getAttribute('href')).toBe('/library-review');
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  fireEvent.click(screen.getByRole('link', { name: 'Storage & recovery' }));
+  await screen.findByRole('region', { name: 'Legacy migration indexing' });
+  expect(screen.queryByRole('region', { name: 'Migrate the whole library' })).toBeNull();
+  fireEvent.click(await screen.findByText(/Recent saved dry runs/));
+  fireEvent.click(screen.getByRole('link', { name: /Resume dry run/ }));
+  await screen.findByRole('heading', { name: 'Saved reorganization preview' });
+  expect(screen.queryByRole('region', { name: 'Legacy migration indexing' })).toBeNull();
+  expect(request.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+});
 it('keeps source recovery and boundary actions in explicit legacy migration tools', async () => {
   const request = setup();
   await screen.findByText('Legacy holder');

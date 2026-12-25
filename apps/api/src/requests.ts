@@ -15,7 +15,7 @@ import { type Pool, type Connection, RequestError, choiceVersionSchema, errorRep
   withQueueMutation } from './print-core.js';
 import { assertUnchanged, eligibleType, normalizedSelection, optionFor, preflight, projectName, requestFiles, selectionFiles } from './print-files.js';
 import { availablePrinter, registerPrintSettings, settings } from './print-settings.js';
-import { registerFulfillments, submissions } from './fulfillments.js';
+import { receipts, registerFulfillments, submissions } from './fulfillments.js';
 
 type Client = PoolClient;
 type Auth = ReturnType<typeof createAuth>;
@@ -75,6 +75,36 @@ async function requestHistory(client: Connection, user: User, { page = 1, pageSi
       AND ($2::uuid IS NULL OR requester_id=$2)`, [historyStatuses, user.role === 'operator' ? null : user.id],
   );
   return { items: await summaries(client, rows, user), page, pageSize, total: count.rows[0].total };
+}
+
+async function personalHistory(client: Connection, user: User, { page = 1, pageSize = 20 }: RequestFilter) {
+  // Page both kinds of finished prints together before loading any file snapshots.
+  const rows = await client.query<{ request_ids: string[]; submission_ids: string[]; total: number }>(
+    `WITH finished AS (
+       SELECT id, created_at, true AS confirmed FROM print_requests WHERE requester_id=$1 AND status=ANY($2)
+       UNION ALL
+       SELECT s.id, s.created_at, false FROM import_submissions s
+       LEFT JOIN import_requests i ON i.id=s.request_id
+       WHERE s.requester_id=$1 AND s.print IS NOT NULL AND (s.withdrawn_at IS NOT NULL OR i.status IN ('declined','canceled'))
+         AND NOT EXISTS (SELECT FROM print_requests p WHERE p.submission_id=s.id)
+     ), slice AS (SELECT * FROM finished ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4)
+     SELECT ARRAY(SELECT id FROM slice WHERE confirmed) AS request_ids,
+            ARRAY(SELECT id FROM slice WHERE NOT confirmed) AS submission_ids,
+            (SELECT count(*)::int FROM finished) AS total`,
+    [user.id, historyStatuses, pageSize, (page - 1) * pageSize],
+  );
+  const { request_ids, submission_ids, total } = rows.rows[0];
+  const jobs = await client.query<RequestRow>(
+    `${requestQuery} WHERE r.id=ANY($1::uuid[]) AND r.requester_id=$2 ORDER BY r.created_at DESC, r.id DESC`,
+    [request_ids, user.id],
+  );
+  const outstanding = await receipts(client, user, submission_ids);
+  const closed = new Set(submission_ids);
+  return {
+    history: { items: await summaries(client, jobs.rows, user), page, pageSize, total },
+    waiting: outstanding.filter(item => !closed.has(item.id)),
+    closed: outstanding.filter(item => closed.has(item.id)),
+  };
 }
 
 async function requestRows(client: Connection, user: User, id?: string, filter: RequestFilter = {}): Promise<RequestRow[]> {
@@ -352,11 +382,13 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
   }, async (request, reply) => {
     const user = auth.currentUser(request);
     if (user.role !== 'requester') return reply.code(403).send({ error: 'Use the operator queue' });
-    return readQueue(pool, async (client): Promise<RequesterWork> => ({
-      active: await summaries(client, await requestRows(client, user, undefined, { scope: 'active' }), user),
-      history: await requestHistory(client, user, request.query),
-      pending: await submissions(client, user),
-    }));
+    return readQueue(pool, async (client): Promise<RequesterWork> => {
+      return {
+        active: await summaries(client, await requestRows(client, user, undefined, { scope: 'active' }), user),
+        ...await personalHistory(client, user, request.query),
+        pending: await submissions(client, user),
+      };
+    });
   });
 
   server.get<{ Params: { id: string } }>('/requests/:id', {

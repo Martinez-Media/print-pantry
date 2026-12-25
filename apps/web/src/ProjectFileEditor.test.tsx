@@ -116,6 +116,18 @@ it('hides remaining private drafts when the account expires after publication su
   expect(screen.queryByRole('link')).toBeNull();
 });
 
+it('keeps an uncommitted file selected across an expired session for a manual retry', async () => {
+  const { request } = await setup();
+  request.mockResolvedValueOnce(Response.json({ error: 'Expired' }, { status: 401 })).mockResolvedValueOnce(history(4, draft));
+  fireEvent.change(screen.getByLabelText('STL or 3MF file'), { target: { files: [new File(['model'], 'chosen.stl')] } });
+  click('Save private draft');
+  await screen.findByText('Sign in again, then retry the selected file.');
+  expect(button('Save private draft').matches(':enabled')).toBe(true);
+  click('Save private draft');
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  expect(request.mock.calls[1][0]).toEqual(request.mock.calls[2][0]);
+});
+
 it('cancels an in-flight upload and clears private state on operator change', async () => {
   const { request, switchOperator, onFilesChanged } = await setup();
   let finish!: (response: Response) => void;

@@ -7,6 +7,19 @@ import { ApiError, apiRequest, errorMessage } from './api.js';
 
 const intakeRequest = apiRequest<ImportIntakeResult>;
 
+export function fileTitle(file?: File) {
+  return file?.name.replace(/\.[^.]+$/, '').replace(/_+/g, ' ').trim().slice(0, 256) || '';
+}
+
+export function intakeMessage(reason: unknown) {
+  const message = errorMessage(reason);
+  if (/IMPORT_STORAGE_ROOT|MANAGED_LIBRARY_ROOT/.test(message)) return 'Ask the host to set up upload and library folders, then retry.';
+  if (reason instanceof ApiError && message.includes('non-JSON response')) return reason.status === 413
+    ? 'The upload is too large (HTTP 413). Try a smaller file.'
+    : `The server could not complete this step (HTTP ${reason.status}). Try again or contact the host.`;
+  return message;
+}
+
 export async function uploadForReview(base: string, operatorId: string, revision: number, pending: File[],
   keys: Map<File, string>, signal: AbortSignal, saved: (file: File, next: ImportIntakeResult) => void) {
   for (const file of pending) {
@@ -30,6 +43,34 @@ export async function uploadForReview(base: string, operatorId: string, revision
 
 export function initialMetadata(name: string): ImportMetadata {
   return { name, category: null, description: null, designer: null, license: null, notes: null, tags: [] };
+}
+
+export async function prepareForReview(
+  base: string, operatorId: string, revision: number, prepared: boolean, metadata: ImportMetadata,
+  pending: File[], keys: Map<File, string>, signal: AbortSignal, stage: (value: string) => void,
+  saved: (next: ImportIntakeResult, file?: File) => void,
+) {
+  const headers = { 'X-Expected-Operator': operatorId };
+  if (!prepared) {
+    stage('Preparing files…');
+    const next = await intakeRequest(`${base}/prepare`, {
+      method: 'POST', headers, signal, body: JSON.stringify({ expectedRevision: revision }),
+    });
+    signal.throwIfAborted();
+    if (next.intake.plan || next.intake.uploads.length) throw new ApiError('Review the files already saved here first.', 409);
+    saved(next);
+    revision = next.revision;
+  }
+  stage('Uploading files…');
+  const expectedRevision = await uploadForReview(base, operatorId, revision, pending, keys, signal, (file, next) => {
+    if (next.intake.plan) throw new ApiError('Review the saved layout first.', 409);
+    saved(next, file);
+  });
+  signal.throwIfAborted();
+  stage('Organizing files…');
+  return intakeRequest(`${base}/plan`, {
+    method: 'POST', headers, signal, body: JSON.stringify({ expectedRevision, metadata }),
+  });
 }
 
 function ImportFileSections({ files, onFileChange }: {
@@ -61,20 +102,26 @@ function ImportFileSections({ files, onFileChange }: {
   </div>;
 }
 
-type IntakeProps = { item: ImportRequest; operatorId: string; onChanged: () => void; initial?: ImportIntakeResult };
+type IntakeProps = { item: ImportRequest; operatorId: string; onChanged: () => void; initial?: ImportIntakeResult; startOpen?: boolean };
 
 export function ImportIntake(props: IntakeProps) {
   return <IntakeWorkspace key={`${props.operatorId}:${props.item.id}`} {...props} />;
 }
 
-function IntakeWorkspace({ item, operatorId, onChanged, initial }: IntakeProps) {
-  const [open, setOpen] = useState(!!initial);
+function IntakeWorkspace({ item, operatorId, onChanged, initial, startOpen }: IntakeProps) {
+  const [open, setOpen] = useState(!!initial || !!startOpen);
+  const picker = useRef<HTMLInputElement>(null);
+  const focusFiles = useRef(startOpen);
+  const layout = useRef<HTMLElement>(null);
+  const focusLayout = useRef(false);
   const [result, setResult] = useState<ImportIntakeResult | null>(initial ?? null);
   const current = useRef<ImportIntakeResult | null>(initial ?? null);
   const [metadata, setMetadata] = useState<ImportMetadata>(initial?.intake.plan?.metadata ?? initialMetadata(item.title || ''));
   const [tags, setTags] = useState(metadata.tags.join(', '));
   const [files, setFiles] = useState<ImportPlanFile[]>(initial?.intake.plan?.files ?? []);
   const [pending, setPending] = useState<File[]>([]);
+  const [stage, setStage] = useState('');
+  const [suggested, setSuggested] = useState(false);
   const uploadKeys = useRef(new Map<File, string>());
   const [dirty, setDirty] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -93,6 +140,7 @@ function IntakeWorkspace({ item, operatorId, onChanged, initial }: IntakeProps) 
     if (next.intake.plan) {
       setMetadata(next.intake.plan.metadata);
       setTags(next.intake.plan.metadata.tags.join(', '));
+      setSuggested(false);
     }
     setDirty(false);
     setConfirmed(false);
@@ -109,22 +157,36 @@ function IntakeWorkspace({ item, operatorId, onChanged, initial }: IntakeProps) 
     intakeRequest(`${base}/intake`, { signal }).then((next) => {
       if (!signal.aborted) apply(next);
     }).catch((reason: unknown) => {
-      if (!signal.aborted) setError(errorMessage(reason));
+      if (!signal.aborted) setError(intakeMessage(reason));
     }).finally(() => { if (!signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [open, item.revision, base]);
 
+  useLayoutEffect(() => {
+    if (!busy && focusFiles.current && picker.current) {
+      picker.current.focus();
+      focusFiles.current = false;
+    }
+    if (!busy && focusLayout.current && layout.current) {
+      layout.current.focus();
+      focusLayout.current = false;
+    }
+  }, [busy, result]);
+
   async function failed(reason: unknown, signal: AbortSignal) {
-    let detail = errorMessage(reason);
+    let detail = intakeMessage(reason);
     if (reason instanceof ApiError && reason.status === 409) {
-      detail += ' This import changed. Latest intake and request state refreshed; review before retrying.';
       try {
         const next = await intakeRequest(`${base}/intake`, { signal });
-        if (!signal.aborted) apply(next);
-      } catch (refreshError) { detail += ` Intake refresh failed: ${errorMessage(refreshError)}`; }
+        if (!signal.aborted && next.revision !== current.current?.revision) {
+          apply(next);
+          detail += ' Review the latest files before retrying.';
+        }
+      } catch { detail += ' Refresh imports before retrying.'; }
     }
     if (signal.aborted) return;
-    onChanged();
+    setStage('');
+    if (!(reason instanceof ApiError && reason.status === 401)) onChanged();
     setError(detail);
   }
 
@@ -133,16 +195,26 @@ function IntakeWorkspace({ item, operatorId, onChanged, initial }: IntakeProps) 
     void run((signal) => intakeRequest(`${base}/${endpoint}`, {
       signal, method, headers: { 'Content-Type': 'application/json', 'X-Expected-Operator': operatorId },
       body: JSON.stringify({ ...payload, expectedRevision: current.current?.revision ?? item.revision }),
-    }), (next) => { apply(next); onChanged(); }, failed);
+    }), (next) => {
+      if (endpoint === 'plan') focusLayout.current = true;
+      if (endpoint === 'publish' && next.projectId) setOpen(false);
+      apply(next);
+      onChanged();
+    }, failed);
+  }
+
+  function saved(next: ImportIntakeResult, file?: File) {
+    apply(next);
+    if (file) {
+      uploadKeys.current.delete(file);
+      setPending((remaining) => remaining.filter((candidate) => candidate !== file));
+    }
   }
 
   async function upload(signal: AbortSignal) {
     setError('');
-    await uploadForReview(base, operatorId, current.current?.revision ?? item.revision, pending, uploadKeys.current, signal, (file, next) => {
-      apply(next);
-      uploadKeys.current.delete(file);
-      setPending((remaining) => remaining.filter((candidate) => candidate !== file));
-    });
+    await uploadForReview(base, operatorId, current.current?.revision ?? item.revision, pending, uploadKeys.current, signal,
+      (file, next) => saved(next, file));
   }
 
   function edited() { setDirty(true); setConfirmed(false); }
@@ -155,53 +227,79 @@ function IntakeWorkspace({ item, operatorId, onChanged, initial }: IntakeProps) 
     edited();
   }
   const plan = result?.intake.plan;
-  const canEdit = !busy && !locked && Boolean(result?.intake.configured && result.intake.prepared);
+  const included = files.filter(file => file.include).length;
+  const conflicts = plan?.warnings.some(w => w.startsWith('Resolve destination conflicts'));
+  const canEdit = !busy && !locked && !!result?.intake.configured;
+  const canReview = canEdit && !plan && pending.length > 0;
+  const changeUploads = canEdit && !(plan && dirty);
   const projectId = result?.projectId || item.projectId;
+  const lastError = result?.intake.lastError;
 
-  return <section className="import-intake" aria-label="Manual import intake">
+  function review() {
+    const details = { ...metadata, name: metadata.name.trim(), tags: tags.split(',').map(tag => tag.trim()).filter(Boolean) };
+    if (canReview && result) {
+      setError('');
+      void run(signal => prepareForReview(base, operatorId, result.revision, result.intake.prepared,
+        details, pending, uploadKeys.current, signal, setStage, saved),
+      next => { setStage(''); focusLayout.current = true; apply(next); onChanged(); }, failed);
+    } else if (!pending.length && result?.intake.uploads.length) {
+      mutate('plan', {
+        metadata: details,
+        ...(plan ? { files: files.map(({ id, path, include }) => ({ id, path, include })) } : {}),
+      });
+    }
+  }
+
+  return <section className="import-intake" aria-label="Import workspace" aria-busy={busy}>
     <button className="button button-outline" type="button" disabled={busy} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
       {open ? 'Hide import workspace' : 'Open import workspace'}
     </button>
     {open && <>
-      <p className="small-note">Originals are retained for recovery. Only published files appear in the library.</p>
-      {busy && <p role="status">Working on import…</p>}
+      {busy && <p role="status">{stage || 'Working on import…'}</p>}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {!result && !busy && <button className="button button-outline" type="button" onClick={() => {
         setError('');
         void run((signal) => intakeRequest(`${base}/intake`, { signal }), apply, failed);
       }}>Retry loading intake</button>}
       {result && <>
-        {result.intake.lastError && result.intake.lastError !== error && <p className="notice notice-error" role="alert">{result.intake.lastError}</p>}
-        {!result.intake.configured && <p className="notice notice-error">Manual import storage is not configured. Set IMPORT_STORAGE_ROOT and MANAGED_LIBRARY_ROOT to separate writable roots, then restart the server. No files have been published by this action.</p>}
-        {result.intake.configured && !result.intake.prepared && !locked && <button className="button button-primary" type="button" disabled={busy} onClick={() => mutate('prepare')}>Prepare import</button>}
-        {result.intake.prepared && <>
-          <details open={!plan || undefined}><summary>{result.intake.uploads.length} original uploads</summary>
-          {!locked && <fieldset className="import-upload" disabled={!canEdit}>
+        {lastError && !error && result.intake.configured && <p className="notice notice-error" role="alert">{intakeMessage(new Error(lastError))}</p>}
+        {!result.intake.configured && <p className="notice notice-error">File storage is not set up. Ask the host to configure upload and library folders.</p>}
+        {(result.intake.configured || result.intake.prepared) && <>
+          <details open={!plan || undefined}><summary>{plan ? `Original uploads (${result.intake.uploads.length})` : 'Add files'}</summary>
+          <p className="small-note">Originals are retained for recovery. Only published files appear in the library.</p>
+          {!locked && <fieldset className="import-upload" disabled={!changeUploads}>
             <legend>Upload original files</legend>
-            <label>Files or ZIP archives<input type="file" multiple onChange={(event) => {
-              setPending(Array.from(event.target.files || []));
+            <label>Files or ZIP archives<input ref={picker} type="file" multiple onChange={(event) => {
+              const selection = Array.from(event.target.files || []);
+              uploadKeys.current.clear();
+              setPending(selection);
+              if (!plan && (!metadata.name || suggested)) {
+                setMetadata({ ...metadata, name: fileTitle(selection[0]) });
+                setSuggested(true);
+              }
               event.target.value = '';
             }} /></label>
-            <p className="small-note quiet">You can select multiple files. ZIP extraction limits apply. Folder paths are preserved when your browser supplies them. Adding or removing files invalidates the saved plan.</p>
+            {plan && <p className="small-note quiet">Adding or removing files resets the saved layout. Save edits first.</p>}
             {pending.length > 0 && <ul>{pending.map((file, index) => <li key={index}>{file.webkitRelativePath || file.name} ({file.size} bytes)</li>)}</ul>}
-            <button className="button button-outline" type="button" disabled={!canEdit || pending.length === 0} onClick={() => void run(upload, onChanged, failed)}>Upload selected files</button>
-            {pending.length > 0 && <button className="button button-quiet" type="button" onClick={() => setPending([])}>Clear selected files</button>}
+            {plan && <button className="button button-outline" type="button" disabled={!pending.length} onClick={() => void run(upload, onChanged, failed)}>Upload selected files</button>}
           </fieldset>}
+          {pending.length > 0 && !locked && <button className="button button-quiet" type="button" disabled={busy} onClick={() => setPending([])}>Clear selected files</button>}
           <ul className="import-upload-list">{result.intake.uploads.map((entry) => <li key={entry.id}>
             <span>{entry.name} · {entry.fileCount} files · {entry.size} bytes</span>
             <a className="button button-outline button-small" href={`${base}/files/${encodeURIComponent(entry.id)}/original`} download aria-label={`Download original ${entry.name}`}>Download original</a>
-            {!locked && <button className="button button-quiet button-small" type="button" disabled={!canEdit} onClick={() => mutate(`files/${encodeURIComponent(entry.id)}`, {}, 'DELETE')}>Remove {entry.name}</button>}
+            {!locked && <button className="button button-quiet button-small" type="button" disabled={!changeUploads} onClick={() => mutate(`files/${encodeURIComponent(entry.id)}`, {}, 'DELETE')}>Remove {entry.name}</button>}
           </li>)}</ul></details>
           {!locked && <form className="import-form" onSubmit={(event) => {
             event.preventDefault();
-            mutate('plan', {
-              metadata: { ...metadata, name: metadata.name.trim(), tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean) },
-              ...(plan ? { files: files.map(({ id, path, include }) => ({ id, path, include })) } : {}),
-            });
+            review();
           }}>
             <fieldset disabled={!canEdit}>
               <legend>Project details</legend>
-              <label>Project title<input required maxLength={256} value={metadata.name} onChange={(event) => field('name', event.target.value)} /></label>
+              <label>Project title<input required maxLength={256} value={metadata.name} onChange={(event) => {
+                setSuggested(false);
+                field('name', event.target.value);
+              }} /></label>
+              {suggested && metadata.name && <small className="quiet">Suggested from the filename</small>}
               <details><summary>Category, tags and credits</summary>
               <label>Category (optional)<input maxLength={256} value={metadata.category || ''} placeholder="Home/Desk" onChange={(event) => field('category', event.target.value)} /></label>
               <label>Tags (comma-separated)<input value={tags} onChange={(event) => { setTags(event.target.value); edited(); }} /></label>
@@ -211,15 +309,19 @@ function IntakeWorkspace({ item, operatorId, onChanged, initial }: IntakeProps) 
               <label>Project notes (optional)<textarea maxLength={2000} value={metadata.notes || ''} onChange={(event) => field('notes', event.target.value)} /></label>
               </details>
             </fieldset>
-            {plan && <details open={plan.warnings.some(w => w.startsWith('Resolve destination conflicts')) || undefined}>
-              <summary>Review file layout · {files.filter(f => f.include).length} of {files.length} included</summary>
+            {plan && <details open={conflicts || undefined}>
+              <summary ref={layout}>Review file layout · {included} included · {files.length - included} excluded · {plan.warnings.length} {plan.warnings.length === 1 ? 'warning' : 'warnings'}</summary>
               <fieldset disabled={!canEdit}><legend>Files and folders</legend>
                 <ImportFileSections files={files} onFileChange={updateFile} />
               </fieldset>
             </details>}
             {dirty && plan && <p role="status">Unsaved changes. Save plan before publishing.</p>}
-            {pending.length > 0 && <p className="small-note">Upload or clear selected files before processing or publishing.</p>}
-            {(!plan || dirty || error) && <button className="button button-primary" type="submit" disabled={!canEdit || !result.intake.uploads.length || pending.length > 0 || !metadata.name.trim()}>{plan ? 'Save plan' : 'Process files'}</button>}
+            {plan && pending.length > 0 && <p className="small-note">Upload or clear selected files before publishing.</p>}
+            {(!plan || dirty || error) && <button className="button button-primary" type="submit" disabled={!canEdit || (!canReview && (!result.intake.uploads.length || !!pending.length)) || !metadata.name.trim()}>{plan ? 'Save plan' : 'Review files'}</button>}
+            {!plan && result.intake.configured && <details><summary>Manual preparation</summary>
+              {!result.intake.prepared ? <button className="button button-outline" type="button" disabled={busy} onClick={() => mutate('prepare')}>Prepare import</button> :
+                <button className="button button-outline" type="button" disabled={busy || !pending.length} onClick={() => void run(upload, onChanged, failed)}>Upload selected files</button>}
+            </details>}
           </form>}
         </>}
         {plan && <>
@@ -236,15 +338,17 @@ function IntakeWorkspace({ item, operatorId, onChanged, initial }: IntakeProps) 
               {duplicate.storageKind === 'legacy' && ' · legacy, migration required'} · {duplicate.matchingFiles} matching files</li>)}</ul>
             {!locked && <label className="import-existing"><input type="checkbox" checked={confirmed} disabled={busy || dirty} onChange={(event) => setConfirmed(event.target.checked)} />I reviewed the duplicates and confirm publishing another project.</label>}
           </div>}
-          {!locked && <button className="button button-primary" type="button" disabled={!canEdit || dirty || pending.length > 0 || (plan.duplicates.length > 0 && !confirmed)} onClick={() => mutate('publish', { confirmDuplicates: confirmed })}>Publish to managed library</button>}
+          {!locked && <button className="button button-primary" type="button" disabled={!canEdit || dirty || conflicts || pending.length > 0 || (plan.duplicates.length > 0 && !confirmed)} onClick={() => mutate('publish', { confirmDuplicates: confirmed })}>Publish to library</button>}
         </>}
-        {recovering && <>
+        {recovering && !projectId && <>
           <label className="import-existing"><input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />I confirm creating a separate project if publication finds duplicates, including matches discovered since this plan was saved.</label>
           <button className="button button-primary" type="button" disabled={busy || !result.intake.configured} onClick={() => mutate('publish', { confirmDuplicates: confirmed })}>{item.status === 'catalog_pending' ? 'Finish catalog registration' : 'Retry publication'}</button>
         </>}
-        {result.intake.publishedPath && <p className="small-note import-source">Published path: {result.intake.publishedPath}</p>}
-        {projectId && (initial || !item.projectId) && <p><Link to={`/projects/${encodeURIComponent(projectId)}`}>View library project</Link></p>}
+        {result.intake.publishedPath && <details><summary>Storage details</summary>
+          <p className="small-note import-source">{projectId ? 'Library folder' : 'Reserved folder'}: {result.intake.publishedPath}</p>
+        </details>}
       </>}
     </>}
+    {projectId && (initial || !item.projectId) && <p role="status">Published. <Link to={`/projects/${encodeURIComponent(projectId)}`}>View library project</Link></p>}
   </section>;
 }

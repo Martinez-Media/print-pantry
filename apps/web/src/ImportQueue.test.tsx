@@ -57,7 +57,7 @@ function setup(options: {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     const method = init?.method || 'GET';
-    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
     calls.push({ path, method, body });
     if (path === '/api/print-settings') return response({revision: 1, swatches: options.swatchConflict ? [{
       id: 'swatch', version: failed ? 'new' : 'old', material: 'PLA', color: failed ? 'Green' : 'Blue', available: true,
@@ -68,10 +68,15 @@ function setup(options: {
       return response({ items: options.items ?? [current], page, pageSize: 12, total: options.total ?? 1 });
     }
     if (path === '/api/imports/check') return response({ source, projects: [], pending: null, ...options.match });
+    if (path === '/api/imports/local') {
+      current = { ...current, title: String(body?.title), status: 'awaiting_files',
+        source: { ...source, provider: 'local', url: '', canonicalUrl: '', key: 'local:1' }, submissions: [] };
+      return response({ request: current, joined: false, submissionId: 'local-submission' }, 201);
+    }
     if (path === '/api/imports' && method === 'POST') {
       if (options.failSubmit && !failed) { failed = true; throw new TypeError('Network unavailable'); }
       if (options.swatchConflict && !failed) { failed = true; return response({ error: 'Swatch changed' }, 409); }
-      return response({ request: current, joined: Boolean(options.match?.pending) }, 201);
+      return response({ request: current, joined: Boolean(options.match?.pending), submissionId: 'exact-submission' }, 201);
     }
     if (path === '/api/imports/import-1' && method === 'PATCH') {
       if (options.membershipConflict && !failed) {
@@ -92,6 +97,17 @@ function setup(options: {
       return response({ request: current });
     }
     if (path === '/api/imports/import-1') return response({ request: current });
+    if (path.startsWith('/api/imports/import-1/')) {
+      const intake = { configured: true, prepared: !path.endsWith('/intake'), uploads: [], plan: null };
+      if (path.includes('/files?')) current.revision++;
+      if (path.endsWith('/plan')) {
+        current = { ...current, status: 'ready_for_review', revision: current.revision + 1 };
+        return response({ revision: current.revision, intake: { ...intake, plan: {
+          metadata: body?.metadata, files: [], warnings: [], duplicates: [],
+        } } });
+      }
+      return response({ revision: current.revision, intake });
+    }
     throw new Error(`Unexpected request: ${method} ${path}`);
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -100,7 +116,7 @@ function setup(options: {
 }
 
 async function checkSource() {
-  fireEvent.change(screen.getByLabelText('Source URL'), { target: { value: source.url } });
+  fireEvent.change(screen.getByLabelText(/^Source URL/), { target: { value: source.url } });
   fireEvent.click(screen.getByRole('button', { name: 'Check source' }));
   await screen.findByRole('heading', { name: 'Source checked' });
 }
@@ -113,38 +129,38 @@ afterEach(() => {
 
 it('checks explicitly, then submits a source and optional details without uploading', async () => {
   const { calls } = setup({ items: [] });
-  await screen.findByText('No imports yet. Add a model link above to get started.');
+  await screen.findByText('No links yet. Add a model link above to get started.');
   expect(screen.getByLabelText('Request a print')).toHaveProperty('checked', true);
   fireEvent.change(screen.getByLabelText('Title (optional)'), { target: { value: 'A new tray' } });
   fireEvent.change(screen.getByLabelText('Notes (optional)'), { target: { value: 'Small profile please' } });
   await checkSource();
   expect(calls.filter((call) => call.path === '/api/imports').length).toBe(0);
   expect(screen.getByText(/Model ID: 123/).textContent).toContain('Profile ID: 456');
-  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
-  await screen.findByText('Import submitted for operator review.');
-  expect(screen.getByRole('link', { name: 'Track your print' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+  await screen.findByText(/Print requested. An operator/);
+  expect(screen.getByRole('link', { name: 'Track your print' }).getAttribute('href')).toBe('/requests#submission-exact-submission');
   const submit = calls.find((call) => call.path === '/api/imports')!;
   expect(submit.body).toMatchObject({ url: source.url, intent: 'print', print: { quantity: 1, preference: { kind: 'operator' } }, title: 'A new tray', notes: 'Small profile please' });
   expect(submit.body?.submissionKey).toMatch(/^[0-9a-f-]{36}$/i);
   expect(calls.every((call) => !call.path.includes('upload'))).toBe(true);
 });
 
-it('keeps operators on Imports until the print is available in Queue', async () => {
+it('links an operator to the new submission before publication', async () => {
   setup({ operator: true });
   fireEvent.click(screen.getByLabelText('Request a print'));
   await checkSource();
-  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
-  await screen.findByText(/The print will appear in Queue after publication/);
-  expect(screen.queryByRole('link', { name: 'Track your print' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+  await screen.findByText(/Publish the model before choosing print files/);
+  expect(screen.getByRole('link', { name: 'Track your print' }).getAttribute('href')).toBe('/queue#submission-exact-submission');
 });
 
 it('submits a save-only link without converting prior material choices into a print', async () => {
   const { calls } = setup({ items: [] });
-  fireEvent.click(screen.getByLabelText('Save to library only'));
+  fireEvent.click(screen.getByLabelText('Suggest a model only'));
   expect(screen.getByText(/No print will be requested/)).toBeTruthy();
   await checkSource();
-  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
-  await screen.findByText('Import submitted for operator review.');
+  fireEvent.click(screen.getByRole('button', { name: 'Suggest for the library' }));
+  await screen.findByText('Link saved for review.');
   expect(screen.queryByRole('link', { name: 'Track your print' })).toBeNull();
   const payload = calls.find(c => c.path === '/api/imports')?.body;
   expect(payload?.intent).toBe('save');
@@ -162,11 +178,11 @@ it.each(['legacy', 'managed'] as const)('requires explicit duplicate override fo
     expect(screen.getByText(/Library tray.*migration required/)).toBeTruthy();
   } else expect(screen.getByRole('link', { name: 'View Library tray' }).getAttribute('href')).toBe('/projects/9007199254740993');
   expect(screen.getByText(/Submitting will join that shared import/)).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Join existing import' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Join and request a print' }) as HTMLButtonElement).disabled).toBe(true);
   expect(calls.filter((call) => call.path === '/api/imports')).toHaveLength(0);
   fireEvent.click(screen.getByRole('checkbox', { name: /Submit anyway/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Join existing import' }));
-  await screen.findByText('You are following the existing import. Your source link and notes were saved.');
+  fireEvent.click(screen.getByRole('button', { name: 'Join and request a print' }));
+  await screen.findByText(/Print requested. An operator/);
 });
 
 it('preserves the submission key for a network retry and changes it for changed payloads', async () => {
@@ -175,17 +191,17 @@ it('preserves the submission key for a network retry and changes it for changed 
   let resolve!: (value: Response) => void;
   fetchMock.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
   fireEvent.blur(screen.getByLabelText('Source URL'));
-  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
   await screen.findByText('Network unavailable');
   await act(async () => resolve(response({ title: 'Late model title' })));
   expect(screen.getByLabelText('Title (optional)')).toHaveProperty('value', '');
   const first = calls.find((call) => call.path === '/api/imports')!.body!.submissionKey;
-  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
-  await screen.findByText('Import submitted for operator review.');
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+  await screen.findByText(/Print requested. An operator/);
   expect(calls.filter((call) => call.path === '/api/imports').map((call) => call.body!.submissionKey)).toEqual([first, first]);
   await checkSource();
   fireEvent.change(screen.getByLabelText('Notes (optional)'), { target: { value: 'A different request' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Submit link' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
   await waitFor(() => expect(calls.filter((call) => call.path === '/api/imports')).toHaveLength(3));
   expect(calls.filter((call) => call.path === '/api/imports')[2].body!.submissionKey).not.toBe(first);
 });
@@ -194,7 +210,7 @@ it('invalidates a source check when its URL changes', async () => {
   const { calls } = setup({ items: [] });
   await checkSource();
   fireEvent.change(screen.getByLabelText('Source URL'), { target: { value: 'https://example.test/other' } });
-  expect(screen.queryByRole('button', { name: 'Submit link' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Submit print request' })).toBeNull();
   expect(calls.filter((call) => call.path === '/api/imports/check')).toHaveLength(1);
 });
 
@@ -202,7 +218,7 @@ it('refreshes the palette after a conflict and requires reselecting a changed sw
   const { calls } = setup({ swatchConflict: true, items: [] });
   fireEvent.click(await screen.findByLabelText('PLA · Blue'));
   await checkSource();
-  const submit = screen.getByRole('button', { name: 'Submit link' });
+  const submit = screen.getByRole('button', { name: 'Submit print request' });
   fireEvent.click(submit);
   const green = await screen.findByLabelText('PLA · Green');
   expect(green).toHaveProperty('checked', false);
@@ -210,7 +226,7 @@ it('refreshes the palette after a conflict and requires reselecting a changed sw
   expect(calls.filter(c => c.path === '/api/imports')).toHaveLength(1);
   fireEvent.click(green);
   fireEvent.click(submit);
-  await screen.findByText('Import submitted for operator review.');
+  await screen.findByText(/Print requested. An operator/);
   expect(calls.filter(c => c.path === '/api/imports').map(c => c.body)).toMatchObject([
     { print: { preference: { swatchId: 'swatch', swatchVersion: 'old' } } },
     { print: { preference: { swatchId: 'swatch', swatchVersion: 'new' } } },
@@ -231,14 +247,67 @@ it('shows requester submissions and source links but no operator controls', asyn
   }
 });
 
-it('accepts into Awaiting files without implying any files were acquired', async () => {
+it('opens a focused file picker on acceptance and prepares and uploads only after Review files', async () => {
   const { calls } = setup({ operator: true });
-  fireEvent.click(await screen.findByRole('button', { name: 'Accept — Awaiting files' }));
-  await screen.findByText('Awaiting files');
-  expect(screen.getByRole('button', { name: 'Open import workspace' })).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button', { name: 'Accept and add files' }));
+  const card = within(await screen.findByRole('article', { name: 'Desk tray' }));
+  const picker = await card.findByLabelText('Files or ZIP archives');
+  expect(document.activeElement).toBe(picker);
+  fireEvent.change(picker, { target: { files: [new File(['mesh'], 'file.stl')] } });
   expect(calls.some(call => call.path.endsWith('/prepare'))).toBe(false);
   expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ action: 'accept', expectedRevision: 1 });
-  expect(screen.getAllByRole('link', { name: /Open website/ }).length).toBeGreaterThan(0);
+  fireEvent.click(card.getByRole('button', { name: 'Review files' }));
+  await card.findByRole('button', { name: 'Publish to library' });
+  expect(calls.filter(c => c.method === 'POST').map(c => c.path.split('?')[0])).toEqual([
+    '/api/imports/import-1/prepare', '/api/imports/import-1/files', '/api/imports/import-1/plan',
+  ]);
+  expect(calls.find(c => c.path.endsWith('/plan'))?.body).toMatchObject({ metadata: { name: 'Desk tray' }, expectedRevision: 3 });
+});
+
+it('uses a file title without submitting or looking up an empty URL', async () => {
+  const { calls, fetchMock } = setup({ operator: true });
+  fireEvent.change(screen.getByLabelText('Files or ZIP archives'), { target: { files: [new File(['mesh'], 'Desk_tray.stl')] } });
+  expect(screen.getByText('Suggested from the filename')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Review files' }));
+  await screen.findByRole('button', { name: 'Publish to library' });
+  expect(calls.find(c => c.path === '/api/imports/local')?.body).toEqual({ title: 'Desk tray', submissionKey: expect.any(String) });
+  const headers = fetchMock.mock.calls.find(([path]) => path === '/api/imports/local')?.[1]?.headers;
+  expect(new Headers(headers).get('X-Expected-Operator')).toBe(user.id);
+  expect(calls.some(c => ['/api/imports', '/api/imports/check', '/api/imports/title'].includes(c.path))).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Back to links' }));
+  await screen.findByText('Local files');
+  expect(screen.queryByRole('link', { name: /Open website/ })).toBeNull();
+});
+
+it('distinguishes a slug suggestion from a public page title', async () => {
+  const { fetchMock } = setup();
+  await screen.findByRole('article');
+  const url = screen.getByLabelText('Source URL');
+  fireEvent.change(url, { target: { value: 'https://makerworld.com/en/models/123-desk-tray' } });
+  expect(screen.getByText('Suggested from the link')).toBeTruthy();
+  fetchMock.mockResolvedValueOnce(response({ title: 'Studio tray' }));
+  fireEvent.blur(url);
+  await screen.findByText('Title from the public model page');
+  expect(screen.getByLabelText('Title (optional)')).toHaveProperty('value', 'Studio tray');
+});
+
+it('hands off an imported model with print requests beyond the first page', async () => {
+  setup({ operator: true, items: [{ ...initial, status: 'imported', pendingPrintCount: 3, nextSubmissions: 'more' }] });
+  await screen.findByText('3 print requests awaiting file selection');
+  expect(screen.getByRole('link', { name: 'Choose print files' }).getAttribute('href')).toBe('/queue#import-import-1');
+  expect(screen.queryByText('Imported')).toBeNull();
+});
+
+it('does not count withdrawn or converted submissions as waiting prints', async () => {
+  const print = { quantity: 2, preference: { kind: 'operator' as const }, swatch: null };
+  setup({ items: [{ ...joined, status: 'imported', submissions: [
+    { ...joined.submissions[0], print, withdrawnAt: '2026-10-01T10:00:00Z' },
+    { ...joined.submissions[1], print, printRequestId: 'job' },
+  ] }] });
+  await screen.findByText(/Withdrawn/);
+  expect(screen.queryByText(/awaiting file selection/)).toBeNull();
+  expect(screen.getAllByRole('link', { name: /Track print/ }).map(link => link.getAttribute('href')))
+    .toEqual(['/requests#submission-submission-1', '/requests#submission-submission-2']);
 });
 
 it('withholds shared decisions until the operator can see everyone on the last page', async () => {
@@ -330,11 +399,11 @@ it('requires a fresh confirmation after a follower joins between review and decl
 
 it('refreshes stale revisions, retains the warning, and uses the latest revision on retry', async () => {
   const { calls } = setup({ operator: true, conflict: true });
-  fireEvent.click(await screen.findByRole('button', { name: 'Accept — Awaiting files' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Accept and add files' }));
   await screen.findByText('Awaiting files');
-  await screen.findByText(/This import changed. Refreshing its latest state/);
+  await screen.findByText(/This import changed. Review the latest submissions/);
   expect(calls.some((call) => call.path === '/api/imports/import-1' && call.method === 'GET')).toBe(true);
-  expect(screen.queryByRole('button', { name: 'Accept — Awaiting files' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Accept and add files' })).toBeNull();
   fireEvent.change(screen.getByLabelText('Decision note (required for decline or cancel)'), { target: { value: 'Cancel shared request' } });
   fireEvent.click(screen.getByRole('button', { name: 'Cancel import for everyone' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm cancel' }));

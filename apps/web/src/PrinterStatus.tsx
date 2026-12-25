@@ -3,7 +3,7 @@ import type { Printer, PrinterStatus, SpoolDetails } from '@print-pantry/contrac
 import { apiRequest, errorMessage } from './api.js';
 import './printer-status.css';
 
-const connectionLabel = {
+export const connectionLabel = {
   disconnected: 'Disconnected', waiting: 'Waiting for a report', receiving: 'Receiving reports', stale: 'Stale report',
 };
 
@@ -46,6 +46,7 @@ function Observation({ printer, status, requestedAt }: { printer: Printer; statu
     <p><strong>X1 Carbon · {connectionLabel[connection]}</strong>
       {lastReportAt && <> · Last report <time dateTime={lastReportAt}>{new Date(lastReportAt).toLocaleString()}</time></>}
     </p>
+    <p>Queue assignments: {printer.available ? 'available' : 'unavailable'}. Reports don’t change assignments or offered colors.</p>
     {activeAttempt && <StudioReference key={activeAttempt.reference} attempt={activeAttempt} />}
     {connection === 'receiving' && <>
       <p>{activeAttempt && <strong>{matched ? 'Matched this attempt. ' : 'No confirmed match. Printer only: '}</strong>}
@@ -62,7 +63,7 @@ function Observation({ printer, status, requestedAt }: { printer: Printer; statu
       </ul> : <p>No AMS slots reported.</p>}
       <p>External spool: {external ? <Spool {...external} /> : 'unknown'}. Presence and amount aren’t verified.</p>
     </>}
-    {(connection === 'stale' || connection === 'disconnected') &&
+    {connection !== 'receiving' &&
       <p>Current job and filament details are unavailable.</p>}
   </section>;
 }

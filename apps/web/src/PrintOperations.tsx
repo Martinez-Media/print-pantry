@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { Box } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import type { CatalogProjectDetail, ConfirmFulfillment, ImportPage, PendingFulfillment, Printer, PrintOption, PrintRequestSelection, PrintSwatch } from '@print-pantry/contracts';
+import type { CatalogProjectDetail, ConfirmFulfillment, PendingFulfillment, Printer, PrintOption, PrintReceipt, PrintRequestSelection, PrintSwatch } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, useResource } from './api.js';
 import { preferenceName } from './PrintChoices.js';
 
@@ -95,7 +96,14 @@ export function OptionEditor({ project, options, revision, onSaved }: {
   </details>;
 }
 
-function ConfirmFiles({ item, revision, disabled, onSaved, onConflict }: { item: PendingFulfillment; revision: number; disabled: boolean; onSaved: () => void; onConflict: () => void }) {
+type ReviewActions = {
+  disabled: boolean;
+  onSaved: (requestId: string) => void;
+  onConflict: (reason: string) => void;
+  onBusy?: (busy: boolean) => void;
+};
+
+function ConfirmFiles({ item, revision, disabled, onSaved, onConflict, onBusy }: ReviewActions & { item: PendingFulfillment; revision: number }) {
   const project = useResource<{project: CatalogProjectDetail}>(`/api/catalog/projects/${encodeURIComponent(item.projectId)}`);
   const options = useResource<{items: PrintOption[]}>(`/api/projects/${encodeURIComponent(item.projectId)}/print-options`);
   const [selected, setSelected] = useState<PrintRequestSelection[]>([]);
@@ -103,19 +111,24 @@ function ConfirmFiles({ item, revision, disabled, onSaved, onConflict }: { item:
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function confirm(e: FormEvent) {
-    e.preventDefault(); setBusy(true); setError('');
+    e.preventDefault();
+    if (disabled || busy || !selected.length) return;
+    setBusy(true); onBusy?.(true); setError('');
     try {
       const body: ConfirmFulfillment = { expectedRevision: revision, projectId: item.projectId, selected,
         ...(option && { optionId: option.id, optionVersion: option.version }) };
-      await apiRequest(`/api/fulfillments/${encodeURIComponent(item.id)}`, { method: 'POST', body: JSON.stringify(body) }); onSaved();
+      const { request } = await apiRequest<{ request: { id: string } }>(`/api/fulfillments/${encodeURIComponent(item.id)}`, {
+        method: 'POST', body: JSON.stringify(body),
+      });
+      onSaved(request.id);
     } catch (reason) {
       setError(`Files were not confirmed: ${errorMessage(reason)}. Review current files and try again.`);
       if (reason instanceof ApiError && [409, 410].includes(reason.status)) {
         setOption(undefined); setSelected([]); options.reload(); project.reload();
       }
-      onConflict();
+      if (!(reason instanceof ApiError && reason.status === 401)) onConflict(errorMessage(reason));
     }
-    finally { setBusy(false); }
+    finally { setBusy(false); onBusy?.(false); }
   }
   return <form className="request-form" onSubmit={confirm}><fieldset disabled={busy || disabled}>
     <label>Use a print option<select aria-label="Use a print option" value={option?.id ?? ''} onChange={e => {
@@ -132,15 +145,85 @@ function ConfirmFiles({ item, revision, disabled, onSaved, onConflict }: { item:
   </fieldset></form>;
 }
 
-export function FulfillmentReview({ item, revision, disabled, onSaved, onConflict }: { item: PendingFulfillment; revision?: number; disabled: boolean; onSaved: () => void; onConflict: () => void }) {
+export function formatDate(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return undefined;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+}
+
+export function JobHeader({ item, reference, quantity, color, children }: {
+  item: Pick<PrintReceipt, 'projectId' | 'projectName' | 'requester' | 'createdAt'>;
+  reference: string; quantity: number; color: string; children: ReactNode;
+}) {
+  const [failed, setFailed] = useState<string>();
+  const project = item.projectId;
+  const name = item.projectName || 'Project request';
+  return <div className="job-summary">
+    <span className="job-preview" aria-hidden="true">
+      {project && project !== failed
+        ? <img alt="" src={`/api/catalog/projects/${encodeURIComponent(project)}/preview?renderer=4`}
+          loading="lazy" decoding="async" onError={() => setFailed(project)} />
+        : <Box />}
+    </span>
+    <div>
+      <h3>{project ? <Link to={`/projects/${encodeURIComponent(project)}`}>{name}</Link> : name}</h3>
+      <p className="quiet">{item.requester.username} · <time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time> · {reference}</p>
+      <p>{quantity} {quantity === 1 ? 'copy' : 'copies'} · <span>{color}</span></p>
+    </div>
+    {children}
+  </div>;
+}
+
+export function FulfillmentReview({ item, revision, userId, linked, onWithdraw, ...actions }: ReviewActions & {
+  item: PendingFulfillment | PrintReceipt; revision?: number; userId?: string; linked?: boolean;
+  onWithdraw?: (id: string) => Promise<void>;
+}) {
   const [visited, setVisited] = useState(false);
-  return <article className="request-card">
-    <h3>{item.projectName}</h3><p>Awaiting file selection · {item.print.quantity} requested · {preferenceName(item.print.preference, item.print.swatch)}</p>
-    <p>{item.requester.username}{item.print.variantNote && ` · ${item.print.variantNote}`}{item.profileId && ` · Profile ${item.profileId}`}</p>
+  const [confirm, setConfirm] = useState(false);
+  const status = 'importStatus' in item ? item.importStatus : null;
+  const closed = item.withdrawnAt || status === 'declined' || status === 'canceled';
+  const waiting = item.importId && status && status !== 'imported';
+  const next = status === 'submitted' ? 'An operator will review the link before choosing files.'
+    : status === 'awaiting_files' ? 'An operator will add the model files.'
+    : status === 'ready_for_review' ? 'An operator will review the model before publishing it.'
+    : 'After publication, an operator will choose the files.';
+  const label = item.withdrawnAt ? 'Withdrawn' : status === 'declined' ? 'Link declined' : status === 'canceled' ? 'Import canceled'
+    : waiting ? 'Awaiting import' : 'Awaiting file selection';
+  const canWithdraw = !closed && !item.printRequestId && item.requester.id === userId && onWithdraw;
+  return <article className="request-card" tabIndex={-1} id={`submission-${item.id}`} data-linked={linked || undefined}
+    aria-label={`${item.projectName} · Submission ${item.id.slice(0, 8)}`}>
+    <JobHeader item={item} reference={`Submission ${item.id.slice(0, 8)}`} quantity={item.print.quantity}
+      color={preferenceName(item.print.preference, item.print.swatch)}>
+      <div className="job-stage">
+        <strong>{label}</strong>
+        <p>{item.withdrawnAt ? `Withdrawn on ${formatDate(item.withdrawnAt)}.`
+          : closed ? 'This print won’t go ahead.'
+          : waiting ? next
+          : revision === undefined ? 'An operator will choose the files and review your print.'
+          : 'Choose the files before approving this print.'}</p>
+      </div>
+    </JobHeader>
+    {item.print.variantNote && <p>{item.print.variantNote}</p>}
+    {item.profileId && <p>Profile {item.profileId}</p>}
     {item.notes && <p>{item.notes}</p>}
-    {revision !== undefined && <details onToggle={e => { if (e.currentTarget.open) setVisited(true); }}><summary>Review files</summary>
-      {visited && <ConfirmFiles item={item} revision={revision} disabled={disabled} onSaved={onSaved} onConflict={onConflict} />}
+    {waiting && !closed && revision !== undefined && <Link to="/imports">Review model links</Link>}
+    {(revision === undefined || !('intent' in item)) && <details className="request-history">
+      <summary>Request history</summary>
+      <ol aria-label="Print timeline">
+        <li>{item.importId ? 'Print requested by link' : 'Print submitted'} · <time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time></li>
+        {item.importId && !waiting && !closed && <li>Model imported</li>}
+        <li>Current status: {label}</li>
+      </ol>
     </details>}
+    {!closed && revision !== undefined && 'intent' in item && <details onToggle={e => { if (e.currentTarget.open) setVisited(true); }}><summary>Review files</summary>
+      {visited && <ConfirmFiles item={item} revision={revision} {...actions} />}
+    </details>}
+    {canWithdraw && (confirm ? <div className="request-actions" role="group" aria-label="Confirm withdrawal">
+      <p>Withdraw your print of {item.projectName}? Only your print will stop. The model, shared import and other requests won’t change.</p>
+      <button className="button button-primary" disabled={actions.disabled} onClick={() => void onWithdraw(item.id)}>Confirm withdrawal</button>
+      <button className="button button-quiet" disabled={actions.disabled} onClick={() => setConfirm(false)}>Keep request</button>
+    </div> : <button className="button button-quiet" disabled={actions.disabled} onClick={() => setConfirm(true)}>Withdraw request</button>)}
   </article>;
 }
 
@@ -165,19 +248,4 @@ export function FarmEntry({ printer, swatch, kind, revision, onChanged }: { prin
     <label><input name="available" type="checkbox" checked={available} onChange={e => draft.edit({ available: e.target.checked })} />{kind === 'printer' ? 'Available for jobs' : 'Available for requests'}</label>
     <button disabled={!draft.canSave} className="button button-outline">{id ? 'Save' : 'Add'} {kind}</button>
   </fieldset>{draft.feedback}</form>;
-}
-
-export function OwnedImports({ refresh }: { refresh: number }) {
-  const [page, setPage] = useState(1);
-  const imports = useResource<ImportPage>(`/api/imports?page=${page}&pageSize=12`, refresh);
-  return <section className="operation-panel"><h2>From links</h2>
-    {imports.error && <p role="alert">{imports.error} <button onClick={imports.reload}>Retry links</button></p>}
-    {imports.data?.items.length === 0 && <p>No links submitted. <Link to="/imports#add">Request from a link</Link></p>}
-    {imports.data?.items.map(i => <div className="tracking-row" key={i.id}><strong>{i.title || i.source.canonicalUrl}</strong>
-      {i.submissions.map(s => <p key={s.id}>{s.intent === 'print' ? `Print · ${s.print?.quantity ?? 1} requested` : 'Save to library only'} · {s.printRequestId ? <Link to={`#request-${s.printRequestId}`}>Request {s.printRequestId}</Link> : i.status === 'imported' && s.intent === 'print' ? 'Awaiting file selection' : i.status.replaceAll('_', ' ')}</p>)}
-    </div>)}
-    {imports.data && (page > 1 || imports.data.total > imports.data.pageSize) && <nav aria-label="Link pages">
-      <button disabled={page === 1} onClick={() => setPage(page - 1)}>Previous links</button> Page {page} <button disabled={page * imports.data.pageSize >= imports.data.total} onClick={() => setPage(page + 1)}>Next links</button>
-    </nav>}
-  </section>;
 }

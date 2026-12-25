@@ -44,6 +44,10 @@ test('only operators see reported filament, independently of manual settings, on
     expect(await list.evaluate(element => element.scrollWidth <= element.clientWidth &&
       element.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
   }
+  await operator.getByRole('link', { name: 'Workshop status' }).click();
+  await expect(operator.getByRole('progressbar')).toHaveAttribute('value', '36');
+  await expect(operator.locator('main button')).toHaveCount(0);
+  await operator.getByRole('link', { name: 'Back to queue' }).click();
   await operator.getByRole('link', { name: 'Manage printers' }).click();
   await printer.getByText('Edit printer').click();
   await expect(printer.getByLabel('Available for jobs')).not.toBeChecked();
@@ -76,6 +80,8 @@ test('only operators see reported filament, independently of manual settings, on
   await expect(page.getByRole('link', { name: 'Settings' })).toHaveCount(0);
   await page.goto('/settings/materials');
   await expect(page.getByRole('alert')).toContainText('requires operator access');
+  await page.goto('/workshop');
+  await expect(page.getByRole('alert')).toContainText('requires operator access');
 });
 
 test('copying a Studio name and observing a match never drives the printer or finishes the attempt', async ({ operator, page }) => {
@@ -94,7 +100,7 @@ test('copying a Studio name and observing a match never drives the printer or fi
   expect(created.status()).toBe(200);
   const printerId = (await settings()).printers.find(p => p.name === name)!.id;
   await operator.getByRole('link', { name: 'Queue', exact: true }).click();
-  const card = operator.getByRole('article', { name: `Desk Tray · Request ${request.id}` });
+  const card = operator.locator(`#request-${request.id}`);
   const click = (name: string) => card.getByRole('button', { name, exact: true }).click();
   await click('Approve and queue');
   await card.getByLabel('Printer', { exact: true }).selectOption(printerId);

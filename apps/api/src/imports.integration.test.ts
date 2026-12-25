@@ -82,6 +82,30 @@ const check = (url: string) => server.inject({
 });
 
 describe('household import intake and operator queue', () => {
+  it('starts a file-only submission for the expected operator and replays only the same content', async () => {
+    const submissionKey = randomUUID();
+    const start = (title: string, user = 0, expected = users[user].id) => server.inject({
+      url: '/imports/local', method: 'POST', headers: { ...headers(user), 'x-expected-operator': expected },
+      payload: { title, notes: 'First version', submissionKey },
+    });
+    expect((await start('Tray', 1)).statusCode).toBe(403);
+    expect((await start('Tray', 0, users[1].id)).statusCode).toBe(403);
+    expect((await start('   ')).statusCode).toBe(400);
+    const created = await start('Tray');
+    expect(created.statusCode).toBe(201);
+    const { request, submissionId } = created.json();
+    expect(request).toMatchObject({
+      status: 'awaiting_files', revision: 1,
+      source: { provider: 'local', url: '', canonicalUrl: '', key: expect.stringMatching(/^local:[a-f0-9-]{36}$/) },
+      submissions: [{ id: submissionId, sourceUrl: '', notes: 'First version', print: null }],
+    });
+    const replay = await start('Tray');
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ submissionId, request: { id: request.id, source: request.source } });
+    expect((await start('Another tray')).statusCode).toBe(409);
+    expect((await submit(modelUrl, 0, 'First version', submissionKey)).statusCode).toBe(409);
+  });
+
   it('starts a private file review only for a fresh link and the same signed-in operator', async () => {
     const url = `https://example.invalid/${prefix}/new`;
     const start = (submissionKey: string, user = 0, expected = users[user].id) => server.inject({
@@ -268,7 +292,15 @@ describe('household import intake and operator queue', () => {
   it('batches a full page and limits related rows per import after requester filtering', async () => {
     const urls = Array.from({ length: 12 }, (_, i) => `https://example.invalid/${prefix}/batch-${i}`);
     const ids: string[] = [];
-    for (const url of urls) ids.push((await submit(url)).json().request.id);
+    for (const url of urls.slice(0, -1)) ids.push((await submit(url)).json().request.id);
+    const key = randomUUID();
+    const original = () => server.inject({
+      method: 'POST', url: '/imports', headers: headers(), payload: {
+        url: urls.at(-1), submissionKey: key, intent: 'print', print: { quantity: 2, preference: { kind: 'operator' } },
+      },
+    });
+    const created = (await original()).json();
+    ids.push(created.request.id);
     const id = ids.at(-1)!;
     await pool.query(
       `INSERT INTO import_submissions (request_id, requester_id, submission_key, source_url, notes, created_at)
@@ -295,6 +327,8 @@ describe('household import intake and operator queue', () => {
     }
     expect(admin.map(item => item.id)).toEqual([...ids].reverse());
     expect(admin[0].submissions).toHaveLength(100);
+    expect(admin[0].pendingPrintCount).toBe(1);
+    expect((await page(2))[0].pendingPrintCount).toBe(0);
     expect(admin[0].membershipVersion).toBeUndefined();
     const more = (user: number) => server.inject({
       url: `/imports/${id}?submissions=${encodeURIComponent(admin[0].nextSubmissions!)}`, headers: headers(user),
@@ -303,6 +337,8 @@ describe('household import intake and operator queue', () => {
     const last = (await more(0)).json<{ request: ImportRequest }>().request;
     expect(last.submissions).toHaveLength(2);
     expect(last.submissions.at(-1)?.requester.id).toBe(users[1].id);
+    expect(last.submissions.at(-1)?.id).toBe(created.submissionId);
+    expect((await original()).json().submissionId).toBe(created.submissionId);
     expect(last.membershipVersion).toBeTruthy();
     expect(last.nextSubmissions).toBeUndefined();
     const decline = (version?: string) => server.inject({ method: 'PATCH', url: `/imports/${id}`, headers: headers(0),
@@ -326,5 +362,14 @@ describe('household import intake and operator queue', () => {
     expect(updated.nextSubmissions).not.toBe(admin[0].nextSubmissions);
     expect((await more(0)).statusCode).toBe(409);
     expect((await decline(last.membershipVersion)).statusCode).toBe(409);
+    const withdraw = (user: number) => server.inject({ method: 'POST', url: `/fulfillments/${created.submissionId}/withdraw`,
+      headers: headers(user), payload: {} });
+    expect((await withdraw(2)).statusCode).toBe(404);
+    expect((await withdraw(1)).statusCode).toBe(204);
+    expect((await page(2))[0].status).toBe('submitted');
+    const stale = await server.inject({ url: `/imports/${id}?submissions=${encodeURIComponent(updated.nextSubmissions!)}`, headers: headers(0) });
+    expect(stale.statusCode).toBe(409);
+    expect((await page(0))[0].pendingPrintCount).toBe(0);
+    expect((await page(1))[0].submissions[0].withdrawnAt).toBeTruthy();
   });
 });

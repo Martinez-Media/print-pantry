@@ -32,7 +32,7 @@ test('an operator reviews a link and files together, retries a lost upload and p
   const { request } = await created.json() as { request: ImportRequest };
   expect(request.status).toBe('awaiting_files');
   await operator.getByRole('button', { name: 'Retry preparation' }).click({ timeout: 10_000 });
-  const publish = operator.getByRole('button', { name: 'Publish to managed library' });
+  const publish = operator.getByRole('button', { name: 'Publish to library' });
   await expect(publish).toBeEnabled();
   expect(uploads).toEqual([expect.any(String), uploads[0]]);
   const intake = () => read<ImportIntakeResult>(operator, `imports/${request.id}/intake`);
@@ -52,11 +52,33 @@ test('an operator reviews a link and files together, retries a lost upload and p
   expect(uploads).toHaveLength(2);
 });
 
+test('an operator adds local files without a source link', async ({ operator }) => {
+  const name = `clamp${randomUUID().replaceAll('-', '')}`;
+  await operator.getByRole('link', { name: 'Add to library' }).click();
+  const add = operator.getByRole('region', { name: 'Add a model link or files' });
+  await add.getByLabel('Files or ZIP archives').setInputFiles({
+    name: `${name}.stl`, mimeType: 'application/octet-stream',
+    buffer: Buffer.from(`solid ${name}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 5 0\nendloop\nendfacet\nendsolid ${name}\n`),
+  });
+  await expect(add.getByText('Suggested from the filename')).toBeVisible();
+  const created = operator.waitForResponse('**/api/imports/local');
+  await add.getByRole('button', { name: 'Review files' }).click();
+  const { request } = await (await created).json() as { request: ImportRequest };
+  expect(request.source).toMatchObject({ provider: 'local', url: '', canonicalUrl: '' });
+  await expect(operator.getByText(/1 included · 0 excluded/)).toBeVisible();
+  await operator.getByRole('button', { name: 'Publish to library' }).click();
+  await expect(operator.locator('.quick-review').getByRole('link', { name: 'View library project' })).toBeVisible();
+  await operator.getByRole('button', { name: 'Back to links' }).click();
+  const card = operator.getByRole('article', { name });
+  await expect(card.getByText('Local files')).toBeVisible();
+  await expect(card.getByRole('link', { name: /Open website/ })).toHaveCount(0);
+});
+
 async function submitLink(page: Page, title: string, url: string, intent: 'save' | 'print') {
   await page.getByRole('link', { name: 'Model links', exact: true }).click();
   await page.getByLabel('Source URL').fill(url);
   await page.getByLabel('Title (optional)').fill(title);
-  if (intent === 'save') await page.getByLabel('Save to library only').check();
+  if (intent === 'save') await page.getByLabel('Suggest a model only').check();
   else {
     await page.getByLabel('Quantity').fill('2');
     await page.getByLabel('Special request').check();
@@ -64,10 +86,13 @@ async function submitLink(page: Page, title: string, url: string, intent: 'save'
   }
   await page.getByRole('button', { name: 'Check source' }).click();
   const submitted = page.waitForResponse('**/api/imports');
-  await page.getByRole('button', { name: 'Submit link' }).click();
+  await page.getByRole('button', { name: intent === 'save' ? 'Suggest for the library' : 'Submit print request' }).click();
   const result = await submitted;
   expect(result.status()).toBe(201);
-  const { request }: { request: ImportRequest } = await result.json();
+  const { request, submissionId }: { request: ImportRequest; submissionId: string } = await result.json();
+  if (intent === 'print') {
+    await expect(page.locator('.notice').getByRole('link', { name: 'Track your print' })).toHaveAttribute('href', `/requests#submission-${submissionId}`);
+  }
   return request.id;
 }
 
@@ -89,6 +114,7 @@ test('the 101st submission blocks cancellation and a late join invalidates the r
   const cancel = card.getByRole('button', { name: 'Cancel import for everyone' });
   const confirm = card.getByRole('button', { name: 'Confirm cancel' });
   const more = card.getByRole('button', { name: 'Load more submissions' });
+  await card.getByText('Decision note, decline or cancel').click();
   await expect(cancel).toBeDisabled();
   await expect(card.getByRole('button', { name: 'Decline import' })).toBeDisabled();
   await card.getByText('Household submissions and history').click();
@@ -126,9 +152,7 @@ test('a reviewed multi-file upload survives mount replacement and publishes the 
   await operator.getByRole('link', { name: 'Model links', exact: true }).click();
   const card = operator.getByRole('article', { name: title });
   const button = (name: string) => card.getByRole('button', { name, exact: true });
-  await button('Accept — Awaiting files').click();
-  await button('Open import workspace').click();
-  await button('Prepare import').click();
+  await button('Accept and add files').click();
   const originalViewport = operator.viewportSize()!;
   await operator.setViewportSize({ width: 320, height: 740 });
   const picker = card.getByLabel('Files or ZIP archives');
@@ -141,10 +165,10 @@ test('a reviewed multi-file upload survives mount replacement and publishes the 
     { name: 'README.md', mimeType: 'text/markdown', buffer: Buffer.from(`${title}: print flat, no supports.`) },
   ];
   await picker.setInputFiles(files);
-  await button('Upload selected files').click();
-  await expect(card.getByRole('link', { name: /Download original/ })).toHaveCount(2);
-  await button('Process files').click();
+  await button('Review files').click();
   await expect(card.getByText('Ready for review', { exact: true })).toBeVisible();
+  await expect(card.getByText(/2 included · 0 excluded/)).toBeVisible();
+  await expect(card.getByText('Original uploads (2)')).toBeVisible();
   const intake = () => read<ImportIntakeResult>(operator, `imports/${id}/intake`);
   const approved = await intake();
   expect(approved.intake.plan?.files.map(file => file.path).sort()).toEqual(['README.md', 'models/Spindle.stl']);
@@ -169,7 +193,7 @@ test('a reviewed multi-file upload survives mount replacement and publishes the 
     replacement = true;
     await expect.poll(intakeHealth, { timeout: 15_000 }).toBe('ready');
     const refused = operator.waitForResponse(`**/api/imports/${id}/publish`);
-    await button('Publish to managed library').click();
+    await button('Publish to library').click();
     expect((await refused).status()).toBe(409);
     await expect(card.getByText(/Restore the approved intake and managed mounts/).first()).toBeVisible();
     expect(await readdir(mount)).toEqual([]);
@@ -188,8 +212,9 @@ test('a reviewed multi-file upload survives mount replacement and publishes the 
   }, { timeout: 15_000 }).toBe(200);
   await operator.reload();
   await button('Open import workspace').click();
-  await button('Publish to managed library').click();
-  await expect(card.getByText('Imported', { exact: true })).toBeVisible();
+  await button('Publish to library').click();
+  await expect(card.getByText('1 print request awaiting file selection')).toBeVisible();
+  await expect(card.getByRole('link', { name: 'Choose print files' })).toHaveAttribute('href', `/queue#import-${id}`);
   const published = await intake();
   expect(published.projectId).toBeTruthy();
   const retry = await operator.request.post(`/api/imports/${id}/publish`, {
@@ -212,8 +237,9 @@ test('a reviewed multi-file upload survives mount replacement and publishes the 
   const mine = () => read<RequesterWork>(page, 'requests/mine');
   const pending = (await mine()).pending.filter(item => item.importId === id);
   expect(pending).toMatchObject([{ projectId: published.projectId, print: { quantity: 2, preference: { description: 'Pearl white' } } }]);
-  await operator.getByRole('link', { name: 'Queue', exact: true }).click();
-  const review = operator.getByRole('article').filter({ hasText: title, has: operator.getByText('Review files') });
+  await card.getByRole('link', { name: 'Choose print files' }).click();
+  const review = operator.locator(`#submission-${pending[0].id}`);
+  await expect(review).toBeFocused();
   await review.getByText('Review files').click();
   await review.getByRole('checkbox', { name: /Spindle\.stl/ }).check();
   await review.getByRole('button', { name: 'Confirm files' }).click();
@@ -223,7 +249,7 @@ test('a reviewed multi-file upload survives mount replacement and publishes the 
   expect(work.pending.some(item => item.importId === id)).toBe(false);
   const prints = work.active.filter(item => item.submissionId === pending[0].id);
   expect(prints).toMatchObject([{ status: 'requested', quantity: 2, selected: [{ name: 'Spindle.stl' }] }]);
-  const request = page.getByRole('article', { name: `${title} · Request ${prints[0].id}` });
+  const request = page.getByRole('article', { name: `${title} · Request ${prints[0].id.slice(0, 8)}` });
   await expect(request.getByText('Pearl white')).toBeVisible();
-  await expect(page.getByRole('link', { name: `Request ${prints[0].id}` })).toBeVisible();
+  await expect(request).toHaveAttribute('id', `request-${prints[0].id}`);
 });

@@ -29,15 +29,13 @@ test('reviewed AI filing survives reload, publication, search and download witho
   test.setTimeout(90_000);
   const button = (name: string) => operator.getByRole('button', { name, exact: true });
   await operator.goto('/settings/ai');
-  await button('Add provider').click();
   await operator.getByLabel('Name', { exact: true }).fill('Fixture');
   await operator.getByLabel('OpenAI API key').fill('synthetic-only');
-  await button('Save provider').click();
-  await button('Refresh account models').click();
+  await button('Connect and load models').click();
   await operator.getByRole('combobox', { name: 'Model', exact: true }).selectOption('fixture-model');
-  await button('Save provider').click();
+  await button('Save as default').click();
   const provider = operator.getByRole('combobox', { name: 'Default provider' });
-  await provider.selectOption({ label: 'Fixture / fixture-model' });
+  await expect(provider.locator('option:checked')).toHaveText('Fixture / fixture-model');
   await expect(provider).not.toHaveValue('');
 
   await operator.goto('/import-library');
@@ -85,9 +83,10 @@ test('reviewed AI filing survives reload, publication, search and download witho
 
   await operator.getByRole('link', { name: 'Settings', exact: true }).click();
   await operator.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Library' }).click();
-  await operator.getByRole('link', { name: 'AI library review' }).click();
+  await operator.getByRole('link', { name: 'Review names' }).click();
   await operator.getByLabel('Find projects to review').fill('Cable Guide');
   await button('Search').click();
+  await expect(operator).toHaveURL(/\/library-review\?q=Cable\+Guide/);
   await operator.getByRole('checkbox', { name: /Cable Guide/ }).check();
   await button('Compare locally').click();
   const review = operator.getByRole('heading', { name: '1 project · 3 files' });

@@ -85,6 +85,18 @@ function fixture(saved = false, multiple = false, failPlan = false, failLoad = f
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('guided legacy library import', () => {
+  it('opens saved work directly without discovering folders or applying changes', async () => {
+    const calls = vi.fn(async (path: string) => path === '/api/library/imports'
+      ? { configured: true, sessions: [{ ...first, projectCount: 1, updatedAt: '2026-10-01T00:00:00Z' }] }
+      : first);
+    const router = importRouter(calls, '?resume');
+    expect((await screen.findByText('Resume an import (1)')).closest('details')?.open).toBe(true);
+    fireEvent.click(screen.getByRole('link', { name: /Choose projects · 1 project/ }));
+    await screen.findByText('1 project selected');
+    expect(router.state.location.search).toBe('?session=first');
+    expect(calls.mock.calls.map(([path]) => path)).toEqual(['/api/library/imports', '/api/library/imports/first']);
+  });
+
   it.each(['plan', 'refresh', 'AI'] as const)('ignores a late %s after switching sessions without unmounting the route', async (action) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const late = deferred<LegacyImportSession>();

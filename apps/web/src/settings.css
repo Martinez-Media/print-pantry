@@ -9,7 +9,36 @@
 .settings-layout nav a:hover { background: var(--cream); }
 .settings-layout nav a[aria-current] { background: var(--sage); }
 .settings-layout nav svg { flex: none; }
+.pending-users {
+  padding: .15rem .45rem; font-size: .8rem;
+  font-variant-numeric: tabular-nums; color: white; background: var(--green-dark); border-radius: .45rem;
+}
+.settings-layout .pending-users { margin-inline-start: auto; }
+.login-form label.remember-device { flex-direction: row; align-items: center; gap: .6rem; font-size: .85rem; cursor: pointer; }
+.login-form .remember-device input { flex: none; margin: 0; width: 1.1rem; height: 1.1rem; min-height: 0; padding: 0; accent-color: var(--green); }
+.login-recovery { margin-block-start: .65rem; color: var(--green-dark); font-size: .85rem; line-height: 1.5; }
+.login-recovery summary { cursor: pointer; padding-block: .5rem; }
+.login-recovery p { margin: .5rem 0; }
+.login-card .signup-code { display: block; color: var(--ink); font-size: 1.3rem; margin-top: .5rem; user-select: all; }
+.login-card > p.signup-recovery:not(.notice) { margin-top: 1rem; }
 .settings-content { min-width: 0; }
+.settings-content :is(.quiet, .printer-facts dt, small:not(.elevated-access)) { color: #526052; }
+.settings-content .ai-settings > p { max-width: 68ch; line-height: 1.5; }
+.settings-content .ai-provider h3 { margin: 0; }
+.settings-content .ai-provider summary { padding-block: .65rem; cursor: pointer; color: var(--green-dark); font-weight: 600; }
+.settings-content .ai-provider :is(input, select) { font-size: 1rem; }
+.settings-content .ai-provider .button { white-space: normal; }
+.settings-content .legacy-management-entry { padding-block: 1rem; margin: 0; }
+.settings-content .legacy-management-entry h3, .library-tasks h3 { margin: 0; font-size: 1.05rem; }
+.settings-content .legacy-management-entry .button { flex-shrink: 0; }
+.settings-content .legacy-advanced > summary { padding-block: 1.1rem; color: var(--green-dark); font-weight: 600; font-size: 1rem; }
+.library-tasks > section { padding-block: 1rem; border-bottom: 1px solid var(--line); }
+.library-tasks p { margin: .5rem 0; }
+.library-tasks .library-management-actions { margin-bottom: 0; }
+.settings-content .library-management-summary { font-size: .9rem; margin: 1.5rem 0; }
+.settings-content .library-adoption-history li { padding-block: .5rem; }
+.legacy-import details.legacy-recent summary { cursor: pointer; color: var(--green-dark); font-weight: 600; }
+.settings-content .legacy-advanced :is(.back-link,.library-management-actions a:not(.button)) { color: var(--green-dark); font-weight: 600; }
 .settings-row, .settings-actions, .queue-printers {
   display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem;
 }
@@ -23,6 +52,12 @@
 .settings-content small { display: block; }
 .settings-printer, .ams-import, .new-swatch { margin: 1rem 0; padding: 1.2rem 0; border-block-start: 1px solid var(--line); }
 .settings-printer p, .ams-import p { max-width: 68ch; line-height: 1.5; margin: .6rem 0 1rem; }
+.printer-facts { display: flex; flex-wrap: wrap; gap: .75rem 3rem; margin: 1rem 0; }
+.printer-facts dt { color: var(--muted); font-size: .86rem; }
+.printer-facts dd { font-weight: 600; margin: .25rem 0 0; }
+.palette-summary small { margin-top: .4rem; line-height: 1.5; }
+.settings-content .new-swatch summary { font-weight: 600; color: var(--green-dark); }
+.settings-content :is(.new-swatch, .saved-swatch) summary { cursor: pointer; padding-block: .55rem; }
 .settings-actions { margin-block: .75rem; }
 .settings-content .delete-printer { color: #8b3021; border: 1px solid currentColor; background: transparent; }
 .settings-content .delete-printer:hover { background: #fae6df; }
@@ -71,7 +106,7 @@
 }
 .account-row > :last-child { justify-self: end; }
 .account-row > div > strong + small { margin-top: .3rem; }
-.pending-request { grid-template-columns: minmax(0, 1fr) minmax(13rem, 1.35fr) auto; }
+.pending-request { grid-template-columns: minmax(0, 1fr) minmax(13rem, 1.35fr) minmax(10rem, auto); }
 .pending-request .settings-actions { margin: 0; gap: .4rem; }
 @media (max-width: 1050px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }

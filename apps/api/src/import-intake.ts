@@ -148,7 +148,7 @@ async function updateStatus(client: PoolClient, row: RequestRow, status: ImportS
 }
 
 async function duplicates(client: PoolClient, row: RequestRow, plan: ImportPlan, excluded?: string) {
-  const source = await findImportMatches(client, importSource(row.source_url));
+  const matches = row.source_url ? (await findImportMatches(client, importSource(row.source_url))).projects : [];
   const hashes = plan.files.filter((f) => f.include).map((f) => f.hash);
   const content = await client.query<{ project_id: string; name: string; storage_kind: 'managed' | 'legacy'; matching_files: number }>(
     `SELECT p.id AS project_id, ${displayNameSql()} AS name, p.storage_kind, count(DISTINCT a.id)::int AS matching_files
@@ -156,7 +156,7 @@ async function duplicates(client: PoolClient, row: RequestRow, plan: ImportPlan,
      WHERE a.content_hash = ANY($1::text[]) AND a.missing_at IS NULL AND p.missing_at IS NULL
      GROUP BY p.id, p.name LIMIT 50`, [hashes],
   );
-  const found = new Map(source.projects.map((p) => [p.id, { projectId: p.id, name: p.name, matchingFiles: 0, storageKind: p.storageKind }]));
+  const found = new Map(matches.map((p) => [p.id, { projectId: p.id, name: p.name, matchingFiles: 0, storageKind: p.storageKind }]));
   for (const entry of content.rows) found.set(entry.project_id, {
     projectId: entry.project_id, name: entry.name, matchingFiles: entry.matching_files, storageKind: entry.storage_kind,
   });
@@ -241,7 +241,7 @@ export function registerImportIntake(
 
   function storedOperation<T>(id: string, reply: FastifyReply, work: (client: PoolClient, roots: IntakeStorage) => Promise<T>) {
     return operation(id, reply, async (client) => {
-      if (!storage) throw new IntakeError('Configure IMPORT_STORAGE_ROOT and MANAGED_LIBRARY_ROOT to enable file intake', 503);
+      if (!storage) throw new IntakeError('File storage is not set up. Ask the host to configure upload and library folders.', 503);
       const intake = await findIntake(client, id);
       const identity = await validateStorage(storage, legacyRoot);
       const check = (expected: StorageIdentity) => {
@@ -343,7 +343,7 @@ export function registerImportIntake(
       const batch = dirname(received.original.path);
       await storeJson(join(storage!.intakeRoot, batch), 'recovery.json', {
         schemaVersion: 1, importId: row.id, uploadId: request.query.uploadKey,
-        originalName: request.query.name, source: importSource(row.source_url),
+        originalName: request.query.name, source: row.source_url ? importSource(row.source_url) : null,
         original: received.original, files: received.files,
       });
       const folders = storedDirectories(received.files.map((file) => file.storedPath.slice(batch.length + 1)));
@@ -487,9 +487,10 @@ export function registerImportIntake(
       const projectId = intake.reserved_project_id!;
       const finalPath = storageKey(intake.published_path!);
       const planDigest = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+      const source = row.source_url ? importSource(row.source_url) : null;
       const expectedManifest = {
         schemaVersion: 1, projectId, importId: row.id, planDigest,
-        ...plan.metadata, source: importSource(row.source_url),
+        ...plan.metadata, source,
         files: plan.files.filter((file) => file.include),
       };
       const paths = ['project.json', ...expectedManifest.files.map((file) => file.path)];
@@ -570,7 +571,7 @@ export function registerImportIntake(
           `INSERT INTO projects (id, storage_kind, relative_path, name, category_id, description, tags, designer, source_url, license, notes)
            VALUES ($1,'managed',$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
           [projectId, finalPath, plan.metadata.name, category, plan.metadata.description, plan.metadata.tags,
-            plan.metadata.designer, row.source_url, plan.metadata.license, plan.metadata.notes],
+            plan.metadata.designer, source?.url ?? null, plan.metadata.license, plan.metadata.notes],
         );
         for (const [sortOrder, file] of registered.entries()) {
           await client.query(
@@ -587,8 +588,7 @@ export function registerImportIntake(
           );
           await client.query('UPDATE assets SET current_version_id = $2 WHERE id = $1', [file.id, file.versionId]);
         }
-        const source = importSource(row.source_url);
-        await client.query(
+        if (source) await client.query(
           `INSERT INTO project_sources (project_id, source_key, source_url, canonical_url, provider,
              external_model_id, external_profile_id, evidence) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
           [projectId, source.key, source.url, source.canonicalUrl, source.provider, source.modelId, source.profileId, `operator-reviewed import:${row.id}`],

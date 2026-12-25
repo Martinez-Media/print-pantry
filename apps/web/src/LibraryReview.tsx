@@ -49,8 +49,8 @@ export function LibraryReviewPage() {
   const id = params.get('review');
   return <main className="content-wrap legacy-import review-page">
     <Link className="back-link" to="/"><ArrowLeft size={16} /> Library</Link>
-    <header className="legacy-heading"><div><h1>AI library review</h1>
-      <p>Choose how names appear in your library. Your original files, downloads and print history stay the same.</p></div>
+    <header className="legacy-heading"><div><h1>Review names</h1>
+      <p>Compare files locally. Only the names you accept change in the library. Original files, downloads and print history stay the same.</p></div>
       {id && <Link className="button button-outline" to="/library-review">New review</Link>}
     </header>
     {id ? <SavedReview key={id} id={id} /> :
@@ -103,7 +103,7 @@ function Picker({ initial, open }: { initial: string | null; open: (id: string) 
       </div>
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       <details className="review-history"><summary>Recent reviews</summary>
-      {recent.error && <p role="alert">{recent.error}</p>}
+      {recent.error && <p role="alert">{recent.error} <button className="button button-outline" onClick={recent.reload}>Retry</button></p>}
       {recent.data?.reviews.length === 0 && <p>No reviews yet.</p>}
       {recent.data?.reviews.map(r => <Link key={r.id} className="review-recent" to={`?review=${r.id}`}>
         {r.projects[0].name}{r.projects.length > 1 && ` + ${r.projects.length - 1} more`}
@@ -155,7 +155,7 @@ function SavedReview({ id }: { id: string }) {
       <div className="library-management-actions">
         {!review.ai && (provider && settings.data?.encryptedStorageReady ?
           <button className="button button-primary" disabled={busy} onClick={generate}><Sparkles size={17} /> Get AI suggestions</button>
-          : settings.data && <Link to="/settings/ai">Configure AI</Link>)}
+          : settings.data && <Link to={`/settings/ai?${new URLSearchParams({ returnTo: `/library-review?review=${encodeURIComponent(review.id)}` })}`}>Configure AI</Link>)}
         <button className="button button-outline" disabled={busy} onClick={refresh}>Refresh review</button>
       </div>
       {settings.error && <p role="alert">{settings.error}</p>}

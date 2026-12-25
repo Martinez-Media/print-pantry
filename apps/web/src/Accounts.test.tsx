@@ -1,8 +1,9 @@
 import { StrictMode } from 'react';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AccountDirectory } from '@print-pantry/contracts';
 import { App } from './App.js';
+import { LoginForm } from './AuthForms.js';
 
 afterEach(() => {
   cleanup();
@@ -31,6 +32,20 @@ function operator(directory: AccountDirectory, ...responses: Response[]) {
   return fetch;
 }
 
+it('opts in to a remembered personal device only on the sign-in form', () => {
+  const login = vi.fn().mockResolvedValue(undefined);
+  render(<LoginForm onLogin={login} busy={false} error="" clearError={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'maker' } });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: password } });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  expect(login).toHaveBeenLastCalledWith('maker', password, false);
+  fireEvent.click(screen.getByLabelText('Remember this personal device'));
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  expect(login).toHaveBeenLastCalledWith('maker', password, true);
+  fireEvent.click(screen.getByRole('button', { name: 'Request access' }));
+  expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
 it('requests access from sign-in without signing in or revealing the account status', async () => {
   const fetch = mockApi(Response.json({ error: 'Sign in required' }, { status: 401 }),
     Response.json({ code: '8f72eca1', message: 'Not for display' }, { status: 202 }));
@@ -45,6 +60,12 @@ it('requests access from sign-in without signing in or revealing the account sta
   fireEvent.click(screen.getByRole('button', { name: 'Send request' }));
   expect((await screen.findByRole('status')).textContent).toContain('operator approval');
   expect(screen.getByText('8f72eca1')).toBeTruthy();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  fireEvent.click(screen.getByRole('button', { name: 'Copy code' }));
+  await screen.findByText(/Request code copied/);
+  expect(writeText).toHaveBeenCalledWith('8f72eca1');
+  expect(screen.getByText(/Save the code before leaving/)).toBeTruthy();
   expect(screen.queryByText('Not for display')).toBeNull();
   expect(fetch).toHaveBeenLastCalledWith('/api/auth/signup', expect.objectContaining({
     method: 'POST', body: JSON.stringify({ username: 'New-maker.1', password }),
@@ -131,6 +152,7 @@ it('approves with the selected privileges and refreshes after a conflicting decl
     Response.json({ error: 'Already decided.' }, { status: 409 }), Response.json({ ...approved, pending: [] }));
   const row = within(await screen.findByRole('form', { name: 'Request from sam' }));
   expect(screen.getByRole('link', { name: 'Users' }).getAttribute('aria-current')).toBe('page');
+  await waitFor(() => expect(screen.getByRole('link', { name: 'Users' }).textContent).toContain('2'));
   expect(screen.getByText('Disabled')).toBeTruthy();
   const select = row.getByRole('combobox', { name: 'Access for sam' });
   expect((select as HTMLSelectElement).value).toBe('requester');
@@ -140,6 +162,7 @@ it('approves with the selected privileges and refreshes after a conflicting decl
   fireEvent.click(row.getByRole('button', { name: 'Approve' }));
   await screen.findByText('Active');
   expect(screen.getByLabelText('Access for jay')).toHaveProperty('value', 'operator');
+  expect(screen.getByRole('button', { name: 'Approve as operator' })).toBeTruthy();
   expect(fetch).toHaveBeenCalledWith('/api/accounts/p1/approve', expect.objectContaining({ method: 'POST', body: '{"access":"trusted"}' }));
   fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
   expect(await screen.findByText('Already decided.')).toBeTruthy();
@@ -160,12 +183,18 @@ it('creates a private one-time link, provides manual copy and clears the link on
   expect((select as HTMLSelectElement).value).toBe('requester');
   fireEvent.change(select, { target: { value: 'operator' } });
   expect(screen.getByText(/Full access to files, users/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Create setup link' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Create operator setup link' }));
   const link = await screen.findByLabelText('Setup link') as HTMLInputElement;
   expect(link.value).toBe(`${location.origin}/setup#token=token%2Bvalue`);
   expect(fetch).toHaveBeenCalledWith('/api/accounts/invite', expect.objectContaining({
     method: 'POST', body: JSON.stringify({ username: 'taylor', access: 'operator' }),
   }));
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  fireEvent.click(screen.getByRole('link', { name: 'Printers' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText('Setup link')).toBe(link);
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
   const writeText = vi.fn().mockRejectedValueOnce(new Error('Blocked')).mockResolvedValueOnce(undefined);
   vi.stubGlobal('navigator', { clipboard: { writeText } });
   fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
@@ -174,6 +203,7 @@ it('creates a private one-time link, provides manual copy and clears the link on
   fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
   await screen.findByText('Setup link copied.');
   expect(writeText).toHaveBeenCalledWith(link.value);
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
   fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
   await screen.findByText('No unused setup links.');
   expect(screen.queryByLabelText('Setup link')).toBeNull();

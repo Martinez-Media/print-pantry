@@ -499,6 +499,27 @@ describe('request submission and ownership', () => {
     expect(requeued.json().request).toMatchObject({ printer: null, attempts: [{ printer: { name: prefix } }] });
   });
 
+  it('withdraws only the owner’s pending print and prevents later confirmation or retry from reopening it', async () => {
+    const payload = { projectId, quantity: 1, preference: { kind: 'operator' }, submissionKey: randomUUID() };
+    const { submission } = (await post('/fulfillments', payload, requesterCookie)).json();
+    const base = `/fulfillments/${submission.id}`;
+    const receipt = (cookie: string) => server.inject({ url: `${base}/receipt`, headers: { cookie } });
+    expect((await receipt(otherCookie)).statusCode).toBe(404);
+    expect((await receipt(operatorCookie)).json().receipt).toMatchObject({ id: submission.id, projectId, withdrawnAt: null });
+    expect((await post(`${base}/withdraw`, {}, otherCookie)).statusCode).toBe(404);
+    expect((await post(`${base}/withdraw`, {}, operatorCookie)).statusCode).toBe(404);
+    expect((await post(`${base}/withdraw`, {}, requesterCookie)).statusCode).toBe(204);
+    expect((await receipt(requesterCookie)).json().receipt.withdrawnAt).toEqual(expect.any(String));
+    expect((await post('/fulfillments', payload, requesterCookie)).json().submission.withdrawnAt).toEqual(expect.any(String));
+    const mine = await server.inject({ url: '/requests/mine', headers: { cookie: requesterCookie } });
+    expect(mine.json()).toMatchObject({ pending: [], closed: [{ id: submission.id }] });
+    const pageTwo = await server.inject({ url: '/requests/mine?page=2&pageSize=1', headers: { cookie: requesterCookie } });
+    expect(pageTwo.json()).toMatchObject({ history: { total: 1, items: [] }, closed: [] });
+    expect((await post(base, { projectId, expectedRevision: (await queue()).revision,
+      selected: [{ assetId, versionId, count: 1 }] })).statusCode).toBe(409);
+    await pool.query('DELETE FROM import_submissions WHERE id=$1', [submission.id]);
+  });
+
   it('snapshots curated options and fulfills a catalog choice exactly once, even without a URL', async () => {
     const swatch = { material: 'PLA', color: prefix, hex: '#fedcba', available: true };
     const settings = (await post('/swatches', { ...swatch, expectedRevision: (await queue()).revision })).json<PrintSettings>();
@@ -556,6 +577,9 @@ describe('request submission and ownership', () => {
     const request = results[0].json().request;
     requestIds.push(request.id);
     expect(results[1].json().request.id).toBe(request.id);
+    expect((await post(`${url}/withdraw`, {}, requesterCookie)).statusCode).toBe(409);
+    const tracked = await server.inject({ url: `${url}/receipt`, headers: { cookie: requesterCookie } });
+    expect(tracked.json().receipt.printRequestId).toBe(request.id);
     expect(request).toMatchObject({ requester: { username: requesterName }, quantity: 3, selected,
       swatch, optionName: 'New kit', preference, variantNote: 'Tall', submissionId: submission.id });
     expect((await queue()).revision).toBe(confirm.expectedRevision + 1);

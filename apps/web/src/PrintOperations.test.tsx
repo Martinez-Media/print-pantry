@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import type { PrinterStatus, PrintOption, PrintSettings } from '@print-pantry/contracts';
 import { AmsImport } from './AmsImport.js';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -133,11 +134,11 @@ it('pins the reviewed option in a fulfillment and clears the selection on confli
     : Response.json(url.endsWith('/print-options') ? { items: [option] } : { project }));
   vi.stubGlobal('fetch', fetch);
   const onConflict = vi.fn();
-  render(<FulfillmentReview revision={8} disabled={false} onSaved={vi.fn()} onConflict={onConflict} item={{
+  render(<MemoryRouter><FulfillmentReview revision={8} disabled={false} onSaved={vi.fn()} onConflict={onConflict} item={{
     id: 'submission', projectId: project.id, projectName: 'Tray', requester: { id: 'user', username: 'Guest', role: 'requester' },
     sourceUrl: null, importId: null, notes: null, title: null, createdAt: '', intent: 'print',
     print: { quantity: 1, preference: { kind: 'operator' }, swatch: null },
-  }} />);
+  }} /></MemoryRouter>);
   fireEvent.click(screen.getByText('Review files'));
   await screen.findByText('Complete');
   fireEvent.change(screen.getByLabelText('Use a print option'), { target: { value: option.id } });

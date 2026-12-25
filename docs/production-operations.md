@@ -218,6 +218,16 @@ Sign-up and setup each allow ten attempts per five minutes per connecting
 address. Behind the bundled reverse proxy this is a shared household limit.
 The API does not trust client-supplied forwarding headers.
 
+Sessions expire after 14 days from sign-in, or 30 days for a request-only
+account that explicitly chooses **Remember this personal device**. Trusted
+file access and operator sessions always use 14 days. Automatic status checks
+do not extend access. Approving accounts, issuing invitations, or saving or
+deleting provider profiles requires a sign-in within the last 15 minutes.
+After signing back in, review and resubmit the action. No write is replayed
+automatically. Work held in an open tab is not a durable draft: save before
+refreshing. If prompted earlier than expected, check the browser profile,
+cookie retention, sign-out and administrator revocation before changing policy.
+
 For account maintenance, use the same `exec -it api sh deploy/entrypoint.sh
 node apps/api/dist/provision.js` prefix with these arguments:
 

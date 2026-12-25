@@ -27,13 +27,13 @@ test('a lost response replays one print and a stale confirmation cannot complete
   const replay = page.waitForResponse('**/api/requests');
   await submit.click();
   expect((await replay).status()).toBe(200);
-  await expect(page.getByText(`Request ${id} submitted`, { exact: false })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Track this print' })).toHaveAttribute('href', `/requests#request-${id}`);
   const mine = await read<RequesterWork>(page, 'requests/mine');
   expect(mine.active.filter(item => item.notes === note).map(item => item.id)).toEqual([id]);
   expect((await settings()).revision).toBe(before.revision + 1);
 
   await operator.getByRole('link', { name: 'Queue', exact: true }).click();
-  const card = operator.getByRole('article', { name: `Desk Tray · Request ${id}` });
+  const card = operator.locator(`#request-${id}`);
   const click = (name: string) => card.getByRole('button', { name, exact: true }).click();
   const detail = async () => (await read<{ request: PrintRequestDetail }>(page, `requests/${id}`)).request;
   await click('Approve and queue');
@@ -45,7 +45,7 @@ test('a lost response replays one print and a stale confirmation cannot complete
 
   const stale = await operator.context().newPage();
   await stale.goto('/queue');
-  const oldCard = stale.getByRole('article', { name: `Desk Tray · Request ${id}` });
+  const oldCard = stale.locator(`#request-${id}`);
   await oldCard.getByRole('button', { name: 'Mark completed' }).click();
   await card.getByLabel('Operator note').fill('Out of filament');
   await click('Record failure');
@@ -78,6 +78,7 @@ test('two editors preserve the winning metadata and require explicit reconciliat
   await signIn(page, 'syntheticoperator');
   for (const editor of [page, operator]) {
     await openProject(editor, 'Cable Clip');
+    await editor.getByRole('button', { name: 'Manage project' }).click();
     await editor.getByRole('button', { name: 'Edit metadata' }).click();
   }
   const designer = page.getByLabel('Designer', { exact: true });
@@ -97,6 +98,7 @@ test('two editors preserve the winning metadata and require explicit reconciliat
   await save.click();
   await expect(page.getByText('Project metadata saved.')).toBeVisible();
   await operator.reload();
+  await operator.getByRole('button', { name: 'Manage project' }).click();
   await operator.getByRole('button', { name: 'Edit metadata' }).click();
   await expect(operator.getByLabel('Designer', { exact: true })).toHaveValue(winner);
   await expect(operator.getByLabel('License', { exact: true })).toHaveValue(license);
@@ -202,20 +204,21 @@ test('a reordered second page restarts the catalog, and sign-out clears filters 
   await search.fill('Boundary');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.getByText('12 of 13', { exact: true })).toBeVisible();
-  const cards = page.getByRole('button', { name: /^Open Boundary / });
-  const restoring = await cards.first().getAttribute('aria-label') === 'Open Boundary 00';
+  const cards = page.getByRole('link', { name: /^Open Boundary / });
+  const restoring = await cards.first().getAttribute('aria-label') === 'Open Boundary 00 · Available';
   await openProject(operator, restoring ? 'Boundary 00' : 'Boundary 13');
+  await operator.getByRole('button', { name: 'Manage project' }).click();
   await operator.getByRole('button', { name: 'Edit metadata' }).click();
   await operator.getByLabel('English display title').fill(restoring ? '' : 'Boundary 00');
   await operator.getByRole('button', { name: 'Save metadata' }).click();
   await expect(operator.getByText('Project metadata saved.')).toBeVisible();
   await cards.last().scrollIntoViewIfNeeded();
-  await expect(cards.first()).toHaveAccessibleName(restoring ? 'Open Boundary 01' : 'Open Boundary 00');
+  await expect(cards.first()).toHaveAccessibleName(restoring ? 'Open Boundary 01 · Available' : 'Open Boundary 00 · Available');
   await cards.last().scrollIntoViewIfNeeded();
   await expect(page.getByText('All 13 projects loaded')).toBeVisible();
   await expect(cards).toHaveCount(13);
   expect(await cards.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))))
-    .toEqual(Array.from({ length: 13 }, (_, i) => `Open Boundary ${String(restoring ? i + 1 : i).padStart(2, '0')}`));
+    .toEqual(Array.from({ length: 13 }, (_, i) => `Open Boundary ${String(restoring ? i + 1 : i).padStart(2, '0')} · Available`));
   await page.getByRole('button', { name: 'Sign out' }).click();
   await login(page, 'syntheticguest');
   await expect(search).toHaveValue('');

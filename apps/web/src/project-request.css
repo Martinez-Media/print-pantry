@@ -1,0 +1,94 @@
+.project-card .project-card-button {
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.project-card:has(.project-card-button:focus-visible) {
+  outline: 3px solid var(--green);
+  outline-offset: 3px;
+}
+.project-card .project-card-copy { min-height: 7rem; }
+.project-card .project-name {
+  margin-top: 0;
+  white-space: normal;
+  text-wrap: pretty;
+}
+.project-card .project-card-foot { font-size: .76rem; }
+.project-card .project-description { font-size: .82rem; }
+.project-detail .detail-heading { gap: .8rem; align-items: center; flex-flow: row wrap; }
+.project-shortcuts, .preview-selection {
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.project-shortcuts .button { min-height: 44px; }
+.project-shortcuts [aria-expanded=true] { background: var(--sage); }
+.project-detail .detail-layout { grid-template-columns: minmax(0, 1.35fr) minmax(23rem, 1fr); }
+.project-detail .detail-layout > * { min-width: 0; }
+.project-detail .detail-description { color: var(--muted); overflow-wrap: anywhere; }
+.project-detail .detail-main:empty { display: none; }
+.project-detail .detail-aside { min-width: 0; }
+.project-detail .request-form-card { margin-top: 0; padding: clamp(.85rem, 2vw, 1.25rem); }
+#request-heading { scroll-margin-top: 1.5rem; }
+.project-detail :is(#request-heading, #detail-title, .print-receipt):focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 4px;
+}
+#project-management {
+  grid-column: 1 / -1;
+  padding-block: .8rem;
+  border-block: 1px solid var(--line);
+}
+#project-management .operator-actions { justify-content: start; }
+#project-management :is(.project-file-editor, .source-discovery, .operation-panel) {
+  margin: .75rem 0 0;
+  padding: 0;
+  border: none;
+}
+.project-detail .preview-actions { flex-wrap: wrap; }
+.preview-selection {
+  justify-content: space-between;
+  padding: .65rem .85rem;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+.preview-selection p { flex: 1 1 13rem; margin: 0; font-size: .875rem; line-height: 1.45; overflow-wrap: anywhere; }
+.project-detail .request-form { gap: .7rem; }
+.project-detail .request-file-summary { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+.project-detail .request-file-summary:not(:has(input[type=checkbox])) { grid-template-columns: minmax(0, 1fr); }
+.project-detail .request-file-summary > label:not([for]) { cursor: auto; }
+.project-detail .request-file-summary .file-icon { display: none; }
+.project-detail .request-file-actions { grid-column: 1 / -1; justify-content: start; }
+.project-detail .request-file-option { border-radius: 0; border-width: 0 0 1px; background: none; }
+.project-detail .request-file-option:has(:checked) { background: var(--sage); }
+.project-detail .request-file-actions .fallback-path { max-width: 100%; }
+.print-summary, .print-receipt {
+  padding-top: .8rem;
+  border-top: 1px solid var(--line);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-size: .9rem;
+}
+.print-summary p + p { margin-top: .35rem; color: var(--muted); }
+.print-receipt { margin-top: 1rem; }
+.print-receipt strong { color: var(--green-dark); }
+.print-receipt small { display: block; margin-top: .2rem; }
+.project-detail .print-choices { grid-template-columns: auto minmax(0, 1fr); align-items: end; }
+.project-detail .print-choices fieldset { grid-column: 1 / -1; }
+.project-detail .print-choices input[type=number] { width: 5rem; }
+.print-choices .palette-toggle { display: block; min-height: 40px; margin-bottom: .35rem; }
+.print-choices .choice-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .4rem;
+}
+.print-choices .choice-list label { min-height: 44px; padding: .4rem .5rem; gap: .4rem; }
+.print-choices .choice-list label:has(:focus-visible) { outline: 2px solid var(--green-dark); outline-offset: 1px; }
+.print-choices .palette-hex { display: block; color: var(--muted); font-weight: 400; }
+@media (max-width: 850px) {
+  .project-detail .detail-layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .project-detail .detail-heading { align-items: start; flex-direction: column; margin-bottom: 1rem; }
+  .project-detail .back-link { margin-bottom: .7rem; }
+  .project-shortcuts .button { padding-inline: .65rem; }
+  .project-detail .request-form > button[type=submit] { justify-self: stretch; min-height: 44px; }
+}

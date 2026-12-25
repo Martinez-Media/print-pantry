@@ -1,0 +1,8 @@
+.workshop { padding-block: 2rem; overflow-wrap: anywhere; }
+.workshop h1, .workshop h2 { font-family: var(--serif); }
+.workshop section { padding-block: 1rem; border-top: 1px solid var(--line); }
+.workshop-progress { font-size: clamp(2rem, 5vw, 4rem); margin: .5rem 0; text-transform: capitalize; }
+.workshop progress { width: 100%; accent-color: var(--green); }
+.workshop ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr)); gap: 1rem; list-style: none; padding: 0; }
+.workshop li { display: grid; gap: .5rem; padding-block: .75rem; border-top: 1px solid var(--line); }
+.workshop li span { display: flex; align-items: center; gap: .5rem; }

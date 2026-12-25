@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Link, matchPath, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { RequestsPage } from './RequestsPage.js';
 import { useCatalog } from './useCatalog.js';
@@ -8,16 +8,19 @@ import { SourceDiscovery } from './SourceDiscovery.js';
 import { ProjectFileEditor } from './ProjectFileEditor.js';
 import { SettingsPage } from './SettingsPage.js';
 import { LoginForm, SetupPage } from './AuthForms.js';
+import { SessionGate } from './SessionGate.js';
+import { Workshop } from './Workshop.js';
 import { LibraryImport } from './LibraryImport.js';
 import { LibraryReviewPage } from './LibraryReview.js';
 import type {
-  CatalogProjectDetail, CatalogProjectSummary, PrintOption, PrintRequestDetail,
+  CatalogFile, CatalogProjectDetail, CatalogProjectSummary, PendingFulfillment, PrintOption, PrintRequestDetail, PrintRequestSelection,
   SessionUser as User, SubmitFulfillment, SubmitPrintRequest,
 } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl, useResource } from './api.js';
 import { useSubmissionKey } from './useSubmissionKey.js';
-import { defaultIntent, PrintChoices, usePrintSettings } from './PrintChoices.js';
+import { chosenSwatch, defaultIntent, preferenceName, PrintChoices, usePrintSettings } from './PrintChoices.js';
 import { OptionEditor } from './PrintOperations.js';
+import './project-request.css';
 
 type RequestResponse = { request: PrintRequestDetail };
 type Project = CatalogProjectDetail;
@@ -47,20 +50,24 @@ function formatSize(bytes: number): string {
 function ProjectCard({ project, index, onOpen, onTag }: { project: CatalogProjectSummary; index: number; onOpen: () => void; onTag: (tag: string) => void }) {
   return (
     <article className="project-card">
-      <button className="project-card-button" onClick={onOpen} type="button" aria-label={`Open ${project.name}`}>
+      <Link className="project-card-button" id={`project-${project.id}`} to={`/projects/${encodeURIComponent(project.id)}`}
+        state={{ fromLibrary: true }} aria-label={`Open ${project.name} · ${project.available ? 'Available' : 'Files unavailable'}`}
+        onClick={event => {
+          if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) onOpen();
+        }}>
         <span className="project-image">
           <GalleryPreview url={project.previewUrl} index={index} />
           {!project.available && <span className="image-unavailable">Files unavailable</span>}
         </span>
         <span className="project-card-copy">
-          <span className="project-category">{[project.category, project.subcategory].filter(Boolean).join(' / ') || 'Uncategorized'}</span>
           <span className="project-name">{project.name}</span>
-          <span className="project-description">{project.description || 'A project from your household library.'}</span>
+          {project.description && <span className="project-description">{project.description}</span>}
           <span className="project-card-foot">
+            <span>{[project.category, project.subcategory].filter(Boolean).join(' / ')}</span>
             <span>{project.assetCount} {project.assetCount === 1 ? 'file' : 'files'}</span>
           </span>
         </span>
-      </button>
+      </Link>
       {!!project.tags?.length && <div className="card-tags">{project.tags.map(tag =>
         <button className="tag" aria-label={`Search for tag ${tag}`} key={tag} onClick={() => onTag(tag)}>{tag}</button>)}</div>}
     </article>
@@ -80,7 +87,7 @@ function LocalPathControl({ path, label }: { path?: string | null; label: string
     try {
       if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable.');
       await navigator.clipboard.writeText(path);
-      setMessage(`${label} path copied.`);
+      setMessage(`${label} path copied. Paste it in your file browser to open it.`);
     } catch {
       setMessage('Clipboard access was blocked. Select the path below and copy it manually.');
       setShowFallback(true);
@@ -163,42 +170,79 @@ function MetadataEditor({
   );
 }
 
-function RequestForm({ project, sourceAccess, operator }: { project: Project; sourceAccess: boolean; operator: boolean }) {
+function focusRequest() {
+  const heading = document.getElementById('request-heading');
+  heading?.focus({ preventScroll: true });
+  heading?.scrollIntoView?.({ block: 'start' });
+}
+
+function ProjectPrint({ project, sourceAccess, operator, managing, refreshFiles, children }: {
+  project: Project; sourceAccess: boolean; operator: boolean; managing: boolean; children: React.ReactNode;
+  refreshFiles: (signal?: AbortSignal) => Promise<void>;
+}) {
   const printFiles = project.files.filter((file) => requestableFileTypes.has(file.fileType.toLowerCase()));
   const selectableFiles = printFiles.filter((file) => file.available && file.versionId);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [versions, setVersions] = useState(new Map<string, string>());
   const options = useResource<{ revision: number; items: PrintOption[] }>(`/api/projects/${encodeURIComponent(project.id)}/print-options`);
   const settings = usePrintSettings();
   const [choice, setChoice] = useState<string | null>(null);
   const mode = choice ?? options.data?.items.find(o => o.isDefault && o.available)?.id ?? 'operator';
   const option = options.data?.items.find(o => o.id === mode && o.available);
-  const needsChoice = mode !== 'operator' && mode !== 'files' && !option;
+  const needsChoice = mode === 'files' ? !sourceAccess || !selectableFiles.length : mode !== 'operator' && !option;
+  const waiting = !options.data && !options.error && choice === null;
   const [intent, setIntent] = useState(defaultIntent);
   const submission = useSubmissionKey();
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const [receipt, setReceipt] = useState<{ target: string; reference: string; summary: string; next: string; notes?: string }>();
+  const receiptRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
+  const selectedFiles = selectableFiles.filter(file => versions.get(file.id) === file.versionId);
+  const changedFiles = mode === 'files' && selectedFiles.length !== versions.size;
+  const selected: PrintRequestSelection[] = selectedFiles.map(file => ({ assetId: file.id, versionId: file.versionId! }));
+  const swatch = chosenSwatch(intent.preference, settings.data);
+  const changedSwatch = intent.preference.kind === 'swatch' && !swatch;
+  const material = changedSwatch ? 'Choose a color again' : preferenceName(intent.preference, swatch).trim() || 'Describe your material or color';
+  const filesById = new Map(selectableFiles.map(file => [file.id, file]));
+  const outdatedOption = sourceAccess && option?.selected.some(s => filesById.get(s.assetId)?.versionId !== s.versionId);
+  const parts = sourceAccess ? (option?.selected ?? selected).map(({ assetId, versionId, count = 1 }) => {
+    const file = filesById.get(assetId);
+    if (!file || file.versionId !== versionId) return 'Version unavailable';
+    return `${file.relativePath || file.name}${count > 1 ? ` × ${count} per copy` : ''}`;
+  }) : [];
+  const print = waiting ? 'Loading print options…' : needsChoice ? 'Choose a print option'
+    : mode === 'operator' ? 'Operator chooses files'
+    : [option?.name, ...parts].filter(Boolean).join(' · ') || 'Choose at least one file';
+  const quantity = Number.isInteger(intent.quantity) && intent.quantity >= 1 && intent.quantity <= 100
+    ? `${intent.quantity} ${intent.quantity === 1 ? 'copy' : 'copies'}` : 'Enter 1–100 copies';
+  const summary = [project.name, quantity, print, `Material: ${material}`, intent.variantNote?.trim() || option?.variantNote]
+    .filter(Boolean).join(' · ');
+  const next = mode === 'operator' ? 'An operator will choose the files and review your print.' : 'An operator will review the print.';
+  const blocked = busy || needsChoice || waiting || !project.available || changedFiles || changedSwatch || outdatedOption ||
+    (mode === 'files' && !selected.length);
 
-  function toggleFile(fileId: string) {
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      if (next.has(fileId)) next.delete(fileId);
-      else next.add(fileId);
+  useEffect(() => {
+    if (receipt) receiptRef.current?.focus();
+  }, [receipt]);
+
+  function chooseMode(value: string) {
+    setChoice(value);
+    if (value !== 'files') setVersions(new Map());
+    setError('');
+  }
+
+  function selectFile(file: CatalogFile, checked: boolean) {
+    setVersions(current => {
+      const next = new Map(current);
+      if (checked && file.versionId) next.set(file.id, file.versionId);
+      else next.delete(file.id);
       return next;
     });
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (needsChoice) {
-      setError('Review and choose a print option before submitting.');
-      return;
-    }
-    if (mode === 'files' && selectedIds.size === 0) {
-      setError('Select at least one available file and version for this print.');
-      return;
-    }
+    if (blocked) return;
     if (!Number.isInteger(intent.quantity) || intent.quantity < 1 || intent.quantity > 100) {
       setError('Quantity must be a whole number from 1 to 100.');
       return;
@@ -206,37 +250,43 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
 
     setBusy(true);
     setError('');
-    setMessage('');
     try {
-      const selected = selectableFiles
-        .filter((file) => selectedIds.has(file.id))
-        .map((file) => ({ assetId: file.id, versionId: file.versionId! }));
-      if (mode === 'files' && selected.length !== selectedIds.size) {
-        setSelectedIds(new Set(selected.map(file => file.assetId)));
-        setError('A selected file is no longer available. Review the remaining files before submitting.');
-        return;
-      }
       const body = { ...intent, projectId: project.id, ...(notes.trim() ? { notes: notes.trim() } : {}) };
       if (mode === 'operator') {
         const payload: SubmitFulfillment = { ...body, submissionKey: submission.keyFor(body) };
-        await apiRequest('/api/fulfillments', { method: 'POST', body: JSON.stringify(payload) });
-        setMessage('Submitted for file selection.');
+        const { submission: saved } = await apiRequest<{ submission: PendingFulfillment }>('/api/fulfillments', {
+          method: 'POST', body: JSON.stringify(payload),
+        });
+        setReceipt({ target: `submission-${saved.id}`, reference: `Submission ${saved.id.slice(0, 8)}`,
+          summary, notes: body.notes, next: saved.withdrawnAt ? 'This request was withdrawn.'
+          : saved.printRequestId ? 'Files confirmed. Check the latest status below.' : next });
       } else {
         const payload: SubmitPrintRequest = { ...body, ...(option ? { optionId: option.id, optionVersion: option.version } : { selected }) };
         const result = await apiRequest<RequestResponse>('/api/requests', {
           method: 'POST', body: JSON.stringify({ ...payload, submissionKey: submission.keyFor(payload) }),
         });
-        setMessage(`Request ${result.request.id} submitted.`);
+        setReceipt({ target: `request-${result.request.id}`, reference: `Request ${result.request.id.slice(0, 8)}`,
+          summary, notes: body.notes,
+          next: result.request.status === 'requested' ? next : 'Check the latest status below.' });
       }
       submission.clear();
-      setSelectedIds(new Set());
+      setVersions(new Map());
+      setChoice(null);
       setIntent(defaultIntent);
       setNotes('');
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) {
+      if (reason instanceof ApiError && (reason.status === 409 || reason.status === 410)) {
         if (option) setChoice('');
         options.reload();
         settings.reload();
+        if (reason.code === 'file_unavailable' || reason.status === 410) {
+          try {
+            await refreshFiles();
+          } catch (refreshError) {
+            setError(`Could not refresh this project. Reload before submitting again. ${errorMessage(refreshError)}`);
+            return;
+          }
+        }
       }
       setError(`Could not submit this request: ${errorMessage(reason)}`);
     } finally {
@@ -244,24 +294,45 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
     }
   }
 
-  return (
+  return <>
+    {operator && <div id="project-management" hidden={!managing}>
+      {children}
+      <OptionEditor project={project} options={options.data?.items ?? []} revision={options.data?.revision}
+        onSaved={() => { if (option) setChoice(''); options.reload(); }} />
+    </div>}
+    <ProjectPreview project={project} sourceAccess={sourceAccess} busy={busy} chosen={versions} optionName={option?.name}
+      onUsePart={file => {
+        chooseMode('files');
+        selectFile(file, true);
+        setReceipt(undefined);
+        if (!document.fullscreenElement) focusRequest();
+      }} />
     <section className="request-form-card" aria-labelledby="request-heading">
-      <h2 id="request-heading">Request this print</h2>
-        <form className="request-form" onSubmit={submit}>
+      <h2 id="request-heading" tabIndex={-1}>Request this print</h2>
+      {receipt ? <div className="print-receipt" role="status" tabIndex={-1} ref={receiptRef}>
+        <strong>Print request submitted</strong>
+        <small className="quiet">{receipt.reference}</small>
+        <p>{receipt.summary}</p>
+        {receipt.notes && <p className="notes-text">Notes: {receipt.notes}</p>}
+        <p>{receipt.next}</p>
+        <Link className="button button-primary" to={`${operator ? '/queue' : '/requests'}#${receipt.target}`}>Track this print</Link>
+        <button type="button" className="button button-quiet" onClick={() => { setReceipt(undefined); focusRequest(); }}>Request another print</button>
+      </div> : <form className="request-form" onSubmit={submit}>
           <fieldset disabled={busy}>
-          <label>Print option<select aria-label="Print option" required value={needsChoice ? '' : mode} onChange={e => setChoice(e.target.value)}>
-            {needsChoice && <option value="" disabled>Review and choose again</option>}
-            <option value="operator">Let the operator choose</option>
-            {options.data?.items.map(o => <option key={o.id} value={o.id} disabled={!o.available}>{o.name}{o.isDefault ? ' (recommended)' : ''}{!o.available ? ' — unavailable' : ''}</option>)}
-            {sourceAccess && selectableFiles.length > 0 && <option value="files">Choose exact files</option>}
-          </select></label>
-          {options.error && <p role="alert">Could not load print options: {options.error} <button type="button" onClick={options.reload}>Retry options</button></p>}
-          {option?.variantNote && <p>{option.variantNote}</p>}
-          <PrintChoices value={intent} onChange={setIntent} settings={settings} />
-          <label>Notes<textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} rows={2} value={notes} /></label>
+            <label>Print option<select aria-label="Print option" required value={needsChoice ? '' : mode} onChange={e => chooseMode(e.target.value)}>
+              {needsChoice && <option value="" disabled>Review and choose again</option>}
+              <option value="operator">Let the operator choose</option>
+              {options.data?.items.map(o => <option key={o.id} value={o.id} disabled={!o.available}>{o.name}{o.isDefault ? ' (recommended)' : ''}{!o.available ? ' — unavailable' : ''}</option>)}
+              {sourceAccess && selectableFiles.length > 0 && <option value="files">Choose exact files</option>}
+            </select></label>
+            {options.error && <p role="alert">Could not load print options: {options.error} <button type="button" onClick={options.reload}>Retry options</button></p>}
+            {outdatedOption && <p role="alert">The files in this option changed. Reload this project or choose another option.</p>}
           </fieldset>
-          {sourceAccess && printFiles.length > 0 && <details open={mode === 'files' || undefined}>
+          {sourceAccess && printFiles.length > 0 && <details open={mode === 'files'}>
             <summary>Source files and downloads</summary>
+            {mode !== 'files' && selectableFiles.length > 0 && <p className="small-note">
+              To select parts, <button type="button" className="text-button" disabled={busy} onClick={() => chooseMode('files')}>choose exact files</button>.
+            </p>}
             <div className="request-file-options">
               {printFiles.map((file) => {
                 const selectable = file.available && Boolean(file.versionId);
@@ -271,15 +342,15 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
                 return (
                   <div className={`request-file-option ${selectable ? '' : 'request-file-option-disabled'}`} key={file.id}>
                     <div className="request-file-summary">
-                      <input
-                        checked={selectedIds.has(file.id)}
+                      {mode === 'files' && <input
+                        checked={selectable && versions.get(file.id) === file.versionId}
                         disabled={!selectable || busy}
                         id={inputId}
-                        onChange={() => { setChoice('files'); toggleFile(file.id); }}
+                        onChange={event => selectFile(file, event.target.checked)}
                         type="checkbox"
-                      />
+                      />}
                       <div className="file-icon" aria-hidden="true">{file.fileType.toUpperCase().slice(0, 4)}</div>
-                      <label htmlFor={inputId}>
+                      <label htmlFor={mode === 'files' ? inputId : undefined}>
                         <strong>{selectionLabel}</strong>
                         {file.relativePath && file.relativePath !== file.name && <small>{file.relativePath}</small>}
                         <small>{file.fileType.toUpperCase()} · {formatSize(file.size)} · {selectable ? 'Current version' : file.available ? 'No requestable version' : 'Source unavailable'}</small>
@@ -299,17 +370,24 @@ function RequestForm({ project, sourceAccess, operator }: { project: Project; so
               })}
             </div>
           </details>}
-          {sourceAccess && selectableFiles.length === 0 && (
-            <p className="notice notice-error" role="status">No current file versions can be requested right now.</p>
-          )}
-          {error ? <p className="notice notice-error" role="alert">{error}</p>
-            : message && <p className="notice notice-success" role="status">{message} <Link to={operator ? '/queue' : '/requests'}>Track this print</Link></p>}
-          <button className="button button-primary" disabled={busy || needsChoice || !project.available || (!options.data && !options.error && choice === null)} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
-        </form>
-      {operator && <OptionEditor project={project} options={options.data?.items ?? []} revision={options.data?.revision}
-        onSaved={() => { if (option) setChoice(''); options.reload(); }} />}
+          {changedFiles && <p role="alert">A selected file changed. Select its new version or{' '}
+            <button type="button" className="text-button" onClick={() => setVersions(new Map(selected.map(f => [f.assetId, f.versionId])))}>
+              remove changed files
+            </button>.</p>}
+          <fieldset disabled={busy}>
+            <PrintChoices value={intent} onChange={setIntent} settings={settings} />
+            <label>Notes<textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} rows={2} value={notes} /></label>
+          </fieldset>
+          {error && <p className="notice notice-error" role="alert">{error}</p>}
+          {!project.available ? <p role="alert">Files unavailable. Ask an operator to restore this project before requesting a print.</p>
+            : <div className="print-summary" aria-label="Request summary" role="group" aria-live="polite">
+              <p>{summary}</p>
+              {!waiting && !needsChoice && <p>{next}</p>}
+            </div>}
+          <button className="button button-primary" disabled={blocked} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
+        </form>}
     </section>
-  );
+  </>;
 }
 
 function ProjectDetail({
@@ -330,14 +408,29 @@ function ProjectDetail({
   const [actionMessage, setActionMessage] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [managing, setManaging] = useState(false);
   const [conflict, setConflict] = useState(false);
   const isOperator = user.role === 'operator';
+  const title = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (loading) return;
+    title.current?.focus({ preventScroll: true });
+    if (window.scrollY) window.scrollTo(0, 0);
+  }, [loading]);
 
   const loadProject = useCallback(async (signal?: AbortSignal) => {
     const result = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
     if (!signal?.aborted) setProject(current => current && result.project.metadataVersion !== null
       ? withProjectFiles(result.project, current, result.project) : result.project);
   }, [projectId]);
+
+  async function refreshFiles(signal?: AbortSignal) {
+    onMetadataChanged();
+    const { project: updated } = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
+    if (isOperator && updated.metadataVersion === null) throw new ApiError('Operator access changed. Reload the page.', 403);
+    if (!signal?.aborted) setProject(current => current && withProjectFiles(current, current, updated));
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -398,6 +491,7 @@ function ProjectDetail({
   if (error) {
     return (
       <section className="detail-state">
+        <h1 tabIndex={-1} ref={title}>Project unavailable</h1>
         <p className="notice notice-error" role="alert">Could not load this project: {error}</p>
         <button className="button button-quiet" onClick={onBack} type="button">Back to projects</button>
       </section>
@@ -414,45 +508,41 @@ function ProjectDetail({
       <button className="back-link" onClick={onBack} type="button"><span aria-hidden="true">←</span> All projects</button>
       <div className="detail-heading">
         <div>
-          <p className="project-category">{[project.category, project.subcategory].filter(Boolean).join(' / ') || 'Uncategorized'}</p>
-          <h1 id="detail-title">{project.name}</h1>
-          {project.description && <p className="detail-description">{project.description}</p>}
+          <h1 id="detail-title" ref={title} tabIndex={-1}>{project.name}</h1>
         </div>
-        {isOperator && (
+        <div className="project-shortcuts">
+          {project.available && <button type="button" className="button button-outline" onClick={focusRequest}>Jump to request</button>}
+          {isOperator && <button type="button" className="button button-quiet" aria-expanded={managing}
+            aria-controls="project-management" onClick={() => setManaging(!managing)}>Manage project</button>}
+        </div>
+      </div>
+      <div className="detail-layout">
+        <ProjectPrint project={project} sourceAccess={sourceAccess} operator={isOperator} managing={managing} refreshFiles={refreshFiles}>
           <div className="operator-actions">
-            <Link className="button button-outline" to={`/library-review?project=${project.id}`}>Review with AI</Link>
+            <Link className="button button-outline" to={`/library-review?project=${project.id}`}>Review names</Link>
             <button className="button button-quiet" disabled={actionBusy} onClick={() => setEditing((value) => !value)} type="button">
               {editing ? 'Close editor' : 'Edit metadata'}
             </button>
           </div>
-        )}
-      </div>
-      {(actionError || actionMessage) && (
-        <p className={`notice ${actionError ? 'notice-error' : 'notice-success'}`} role={actionError ? 'alert' : 'status'}>
-          {actionError || actionMessage}
-        </p>
-      )}
-      {conflict && <button className="button button-outline" disabled={actionBusy} type="button" onClick={() => void reloadMetadata()}>
-        Discard draft and reload metadata
-      </button>}
-      {editing && isOperator && (
-        <MetadataEditor key={project.metadataVersion} project={project} onSave={saveMetadata} busy={actionBusy}
-          conflict={conflict} onCancel={() => setEditing(false)} />
-      )}
-      {isOperator && <SourceDiscovery key={project.id} projectId={project.id} request={apiRequest} />}
-      {isOperator && project.metadataVersion !== null && project.available && 'storageKind' in project && project.storageKind === 'managed' && (
-        <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={async (signal) => {
-          onMetadataChanged();
-          const { project: updated } = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
-          if (updated.metadataVersion === null) throw new ApiError('Operator access changed. Reload the page.', 403);
-          if (!signal.aborted) setProject(current => current && withProjectFiles(current, current, updated));
-        }} />
-      )}
-
-      <div className="detail-layout">
+          {(actionError || actionMessage) && (
+            <p className={`notice ${actionError ? 'notice-error' : 'notice-success'}`} role={actionError ? 'alert' : 'status'}>
+              {actionError || actionMessage}
+            </p>
+          )}
+          {conflict && <button className="button button-outline" disabled={actionBusy} type="button" onClick={() => void reloadMetadata()}>
+            Discard draft and reload metadata
+          </button>}
+          {editing && (
+            <MetadataEditor key={project.metadataVersion} project={project} onSave={saveMetadata} busy={actionBusy}
+              conflict={conflict} onCancel={() => setEditing(false)} />
+          )}
+          <SourceDiscovery key={project.id} projectId={project.id} request={apiRequest} />
+          {project.metadataVersion !== null && project.available && 'storageKind' in project && project.storageKind === 'managed' && (
+            <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={refreshFiles} />
+          )}
+        </ProjectPrint>
         <div className="detail-main">
-          <ProjectPreview key={project.id} project={project} sourceAccess={sourceAccess} />
-          <RequestForm project={project} sourceAccess={sourceAccess} operator={isOperator} />
+          {project.description && <p className="detail-description">{project.description}</p>}
           {sourceAccess && otherFiles.length > 0 && <section className="files-section" aria-labelledby="files-heading">
             <div className="section-heading">
               <h2 id="files-heading">Other Files</h2>
@@ -495,7 +585,7 @@ function ProjectDetail({
               {isOperator && project.notes && <div><dt>Notes</dt><dd className="notes-text">{project.notes}</dd></div>}
             </dl>
             {sourceAccess && <LocalPathControl label="project" path={project.clientPath} />}
-            {project.available && project.files.length === 0 && <p className="quiet small-note">No managed files are available. Ask an operator to inspect the import or migration.</p>}
+            {sourceAccess && project.available && project.files.length === 0 && <p className="quiet small-note">No files are available. Ask an operator to check this project.</p>}
           </section>
           {project.tags && project.tags.length > 0 && (
             <section className="info-card">
@@ -509,13 +599,41 @@ function ProjectDetail({
   );
 }
 
+type Session = { user: User; pendingAccounts?: number };
+
 function RoutedApp() {
   const navigate = useNavigate();
   const [user, setUser] = useState<User | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
   const [connectionError, setConnectionError] = useState('');
+
+  useEffect(() => {
+    if (user?.role !== 'operator') return;
+    let current: AbortController | undefined;
+    function refreshCount() {
+      if (document.hidden) return;
+      current?.abort();
+      current = new AbortController();
+      const { signal } = current;
+      apiRequest<Session>('/api/auth/me', { signal }).then(result => {
+        if (!signal.aborted && user?.id === result.user.id) setPendingCount(result.pendingAccounts ?? 0);
+      }).catch(reason => {
+        if (!signal.aborted && !(reason instanceof ApiError && reason.status === 401)) {
+          console.warn('Could not refresh the pending account count.', errorMessage(reason));
+        }
+      });
+    }
+    window.addEventListener('focus', refreshCount);
+    const timer = window.setInterval(refreshCount, 60_000);
+    return () => {
+      current?.abort();
+      window.removeEventListener('focus', refreshCount);
+      window.clearInterval(timer);
+    };
+  }, [user]);
 
   useEffect(() => {
     if (window.location.pathname === '/sign-in') {
@@ -523,8 +641,12 @@ function RoutedApp() {
       return;
     }
     const controller = new AbortController();
-    apiRequest<{ user: User }>('/api/auth/me', { signal: controller.signal })
-      .then((result) => { if (!controller.signal.aborted) setUser(result.user); })
+    apiRequest<Session>('/api/auth/me', { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setPendingCount(result.pendingAccounts ?? 0);
+        setUser(result.user);
+      })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
         if (reason instanceof ApiError && reason.status === 401) {
@@ -539,19 +661,27 @@ function RoutedApp() {
     return () => controller.abort();
   }, []);
 
-  async function login(username: string, password: string) {
+  async function login(username: string, password: string, remember = false) {
     setAuthBusy(true);
     setAuthError('');
     setConnectionError('');
     try {
-      const result = await apiRequest<{ user: User }>('/api/auth/login', {
+      const result = await apiRequest<Session>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username, password, ...(remember && { remember }), ...(user && { resumeUserId: user.id }) }),
       });
+      if (user && (user.id !== result.user.id || user.role !== result.user.role ||
+          user.canAccessSourceFiles !== result.user.canAccessSourceFiles)) {
+        window.location.reload();
+        return false;
+      }
       if (window.location.pathname === '/sign-in') navigate('/', { replace: true });
+      setPendingCount(result.pendingAccounts ?? 0);
       setUser(result.user);
+      return true;
     } catch (reason) {
-      setAuthError(errorMessage(reason));
+      setAuthError(reason instanceof TypeError ? 'Could not reach Print Pantry. Check your connection and try again.' : errorMessage(reason));
+      return false;
     } finally {
       setAuthBusy(false);
     }
@@ -561,7 +691,7 @@ function RoutedApp() {
     setAuthBusy(true);
     setAuthError('');
     try {
-      await apiRequest('/api/auth/logout', { method: 'POST' });
+      await apiRequest('/api/auth/logout', { method: 'POST', headers: user ? { 'X-Expected-User': user.id } : undefined });
       setUser(null);
       navigate('/');
     } catch (reason) {
@@ -577,19 +707,26 @@ function RoutedApp() {
   if (authLoading) {
     return <main className="loading-shell" aria-live="polite"><span className="spinner" />Checking household session…</main>;
   }
-  if (!user) return <LoginForm onLogin={login} busy={authBusy} error={authError || connectionError} clearError={() => setAuthError('')} />;
-  return <HouseholdWorkspace key={user.id} user={user} logout={logout} authBusy={authBusy} authError={authError} />;
+  if (!user) return <LoginForm onLogin={async (...args) => { await login(...args); }} busy={authBusy}
+    error={authError || connectionError} clearError={() => setAuthError('')} />;
+  return <SessionGate key={user.id} user={user} busy={authBusy} error={authError}
+    resume={password => login(user.username, password)} leave={() => void logout()}>
+    <HouseholdWorkspace user={user} logout={logout} authBusy={authBusy} authError={authError}
+      pendingCount={pendingCount} onPendingChange={setPendingCount} />
+  </SessionGate>;
 }
 
 const views = {
   '/': 'library', '/settings': 'printers', '/settings/printers': 'printers', '/settings/materials': 'materials',
   '/settings/library': 'management', '/settings/ai': 'ai-settings', '/import-library': 'library-import', '/library-review': 'library-review',
-  '/settings/users': 'users',
+  '/settings/users': 'users', '/workshop': 'workshop',
   '/manage-library': 'management', '/imports': 'imports', '/requests': 'requests', '/queue': 'requests',
 } as const;
 type View = typeof views[keyof typeof views];
 
-function WorkspacePage({ view, user }: { view: Exclude<View, 'library'>; user: User }) {
+type PendingAccess = { pendingCount: number; onPendingChange: (count: number) => void };
+
+function WorkspacePage({ view, user, ...pending }: { view: Exclude<View, 'library'>; user: User } & PendingAccess) {
   if (view === 'requests') return <RequestsPage user={user} />;
   if (view === 'imports') return <ImportQueue user={user} />;
   if (user.role !== 'operator') {
@@ -601,17 +738,19 @@ function WorkspacePage({ view, user }: { view: Exclude<View, 'library'>; user: U
       'library-review': 'Library review requires operator access.',
       management: 'Library management requires operator access.',
       users: 'User management requires operator access.',
+      workshop: 'Workshop status requires operator access.',
     }[view];
     return <main className="content-wrap"><p className="notice notice-error" role="alert">{reason}</p><Link to="/">Back to library</Link></main>;
   }
+  if (view === 'workshop') return <Workshop />;
   if (view === 'library-review') return <LibraryReviewPage />;
   if (view === 'library-import') return <main className="content-wrap"><LibraryImport request={apiRequest} /></main>;
-  return <SettingsPage section={view} />;
+  return <SettingsPage section={view} {...pending} />;
 }
 
-function HouseholdWorkspace({ user, logout, authBusy, authError }: {
+function HouseholdWorkspace({ user, logout, authBusy, authError, pendingCount, onPendingChange }: {
   user: User; logout: () => Promise<void>; authBusy: boolean; authError: string;
-}) {
+} & PendingAccess) {
   const location = useLocation();
   const navigate = useNavigate();
   const projectMatch = matchPath('/projects/:projectId', location.pathname);
@@ -619,7 +758,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
   const activeView = selectedProjectId ? 'library' : Object.entries(views).find(([path]) => path === location.pathname)?.[1];
   const inSettings = activeView === 'management' || activeView === 'library-import' || location.pathname.startsWith('/settings');
   const { searchText, setSearchText, searchTerm, category, fileType, filter, clearFilters, invalidate,
-    catalog, catalogLoading, catalogError, catalogEndRef, retry, hasMore, loadMore } =
+    catalog, catalogLoading, catalogError, catalogEndRef, retry, hasMore, loadMore, rememberProject } =
     useCatalog(activeView === 'library' && !selectedProjectId);
 
   if (!activeView) return <Navigate to="/" replace />;
@@ -635,7 +774,10 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
           <Link className={activeView === 'library' || activeView === 'library-review' ? 'nav-link active' : 'nav-link'} aria-current={selectedProjectId || activeView === 'library-review' ? 'location' : activeView === 'library' ? 'page' : undefined} to="/">Library</Link>
           <Link className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'requests' ? 'page' : undefined} to={user.role === 'operator' ? '/queue' : '/requests'}>{user.role === 'operator' ? 'Queue' : 'Requests'}</Link>
           <Link className={activeView === 'imports' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'imports' ? 'page' : undefined} to="/imports">Model links</Link>
-          {user.role === 'operator' && <Link className={inSettings ? 'nav-link active' : 'nav-link'} aria-current={inSettings ? 'location' : undefined} to="/settings/printers">Settings</Link>}
+          {user.role === 'operator' && <Link className={inSettings ? 'nav-link active' : 'nav-link'}
+            aria-current={inSettings ? 'location' : undefined} aria-describedby={pendingCount ? 'pending-access' : undefined}
+            to="/settings/printers">Settings{pendingCount > 0 && <span className="pending-users" aria-hidden>{pendingCount}</span>}</Link>}
+          {user.role === 'operator' && pendingCount > 0 && <span id="pending-access" className="sr-only">{pendingCount} pending access requests in Users</span>}
         </nav>
         <div className="account-menu">
           <span className="user-avatar" aria-hidden="true">{user.username.slice(0, 1).toUpperCase()}</span>
@@ -648,14 +790,14 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
       {catalogError && <div className="global-notice notice-error" role="alert">Catalog service unavailable.</div>}
 
       {activeView !== 'library'
-        ? <WorkspacePage view={activeView} user={user} />
+        ? <WorkspacePage view={activeView} user={user} pendingCount={pendingCount} onPendingChange={onPendingChange} />
         : selectedProjectId
         ? <main className="content-wrap">
           <ProjectDetail
             key={selectedProjectId}
             projectId={selectedProjectId}
             user={user}
-            onBack={() => navigate('/')}
+            onBack={() => location.state?.fromLibrary ? navigate(-1) : navigate('/')}
             onMetadataChanged={invalidate}
           />
         </main>
@@ -663,7 +805,7 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
           <section className="catalog-section" aria-labelledby="catalog-heading">
             <div className="catalog-title-row">
               <div>
-                <h1 id="catalog-heading">Browse projects</h1>
+                <h1 id="catalog-heading" tabIndex={-1}>Browse projects</h1>
               </div>
               <div className="catalog-actions">
                 {user.role === 'operator' && <Link className="button button-outline" to="/library-review">Review names</Link>}
@@ -723,15 +865,15 @@ function HouseholdWorkspace({ user, logout, authBusy, authError }: {
               <div className="catalog-state">
                 <span className="state-illustration" aria-hidden="true">⌕</span>
                 <h3>{searchTerm || category || fileType ? 'No projects match those filters' : 'Your library is ready for a first project'}</h3>
-                <p>{searchTerm || category || fileType ? 'Try a different search or clear a filter.' : 'When projects are added and indexed, they’ll show up here.'}</p>
-                {(searchTerm || category || fileType) && <button className="button button-outline" onClick={clearFilters} type="button">Clear filters</button>}
+                <p>{searchTerm || category || fileType ? 'Try a different search or clear the filters.' : 'Have a model in mind?'}</p>
+                <Link className="button button-outline" to="/imports#add">{user.role === 'operator' ? 'Add a project' : 'Request from a link'}</Link>
               </div>
             )}
             {!catalogError && catalog && catalog.items.length > 0 && (
               <>
                 <div className="project-grid">
                   {catalog.items.map((project, index) => (
-                    <ProjectCard key={project.id} project={project} index={index} onOpen={() => navigate(`/projects/${project.id}`)}
+                    <ProjectCard key={project.id} project={project} index={index} onOpen={() => rememberProject(project.id)}
                       onTag={tag => filter({ searchTerm: tag })} />
                   ))}
                 </div>
