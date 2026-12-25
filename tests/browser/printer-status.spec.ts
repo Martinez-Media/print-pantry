@@ -164,4 +164,9 @@ test('copying a Studio name and observing a match never drives the printer or fi
     await expect(card).toBeVisible();
   } finally { release(); }
   await expect(card).toHaveCount(0);
+  // The following household journeys share this database and exercise unassigned attempts.
+  const removed = await operator.request.delete(`/api/printers/${printerId}`, {
+    data: { expectedRevision: (await settings()).revision },
+  });
+  expect(removed.status()).toBe(200);
 });
