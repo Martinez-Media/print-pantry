@@ -12,8 +12,8 @@ Start the app with `npm run dev`. Startup applies the versioned migrations.
 Use the existing operator account, and create a requester with the documented
 account-provisioning command if you do not already have one.
 
-For a new project you already downloaded, choose **Add to library**, paste the
-link, and select files or ZIPs. **Review files** checks for matches, saves the
+For a new project you already downloaded, choose **Add to library**, optionally
+paste the link, and select files or ZIPs. **Review files** checks for matches, saves the
 originals, and suggests a layout. It does not publish. If the link already
 exists, no files are uploaded. For a link without files, use **Check source**.
 
@@ -23,16 +23,16 @@ exists, no files are uploaded. For a link without files, use **Check source**.
    explicitly submit or join the existing import.
 4. Open **Model links** and reload. The request and notes should remain.
 5. As an operator, open **Model links**. Open the source website in a new tab.
-6. Accept the request and confirm **Awaiting files**, then prepare its intake.
-7. Download a small model from the website yourself. Upload its ZIP or individual
-   files through the operator workspace. Start with synthetic/test files.
-8. Enter the project title and metadata, then process the files. Inspect the
+6. Download a small model yourself, then choose **Accept and add files**.
+7. Select the ZIP or individual files and choose **Review files**. Storage
+   preparation, uploading and organization run together. Start with test files.
+8. Check the suggested project title and metadata. Inspect the
    proposed paths, warnings, and duplicate matches. Adjust paths or exclude
    independent files as needed and save the plan. At least one model/CAD/print file must
    remain selected. Files cannot change extension during organization.
-9. Publish; explicitly acknowledge duplicates if present. Open the linked
-   project, inspect its metadata and previews, download a model, and submit a
-   normal print request. The two queues must remain distinct.
+9. Choose **Publish to library**; explicitly acknowledge duplicates if present.
+   If someone requested a print, use **Choose print files** to continue that
+   request in Queue. Confirming files does not approve or start the print.
 10. Reload during intake and confirm uploads, metadata, plan, history, and
     originals survive. Removed uploads stop participating in the plan but
     remain downloadable by operators as retained originals.
@@ -102,6 +102,12 @@ For a managed project without a suitable option, `POST /api/fulfillments`
 with `projectId`, UUID `submissionKey`, `quantity`, `preference`, optional
 `variantNote` and `notes`. No URL is needed. Reuse the same key for retries
 of identical content only.
+
+`GET /api/fulfillments/:submissionId/receipt` follows one submission before
+and after publication and confirmation. Only the owner or an operator can
+read it. `POST /api/fulfillments/:submissionId/withdraw` with `{}` withdraws
+the caller's pending print, never the shared import. It invalidates earlier
+shared decisions. After file confirmation use the print's cancellation action.
 
 `GET /api/fulfillments` lists unconfirmed print submissions with a linked
 project (own only for requesters). Publication makes them ready without
@@ -186,7 +192,7 @@ recovery copies, or managed copies are automatically purged.
 ### Review published projects
 
 Operators can open **Library → Review names** or start with a
-project's **Review with AI** link. Select up to 20 managed projects (250 files)
+project's **Manage project → Review names** link. Select up to 20 managed projects (250 files)
 across searches. **Compare locally** saves a private review, not a catalog edit.
 It compares recorded hashes, normalizes obvious spacing and encoded separators,
 and verifies up to 128 MiB of binary STL files (32 MiB each) before comparing
@@ -225,8 +231,8 @@ actions. Without a usable configured default, **Configure AI** links directly to
 settings on load but never starts inference automatically. Already prepared
 sessions remain immutable; start another import to try a different organization.
 
-1. Add an OpenAI or GitHub Copilot SDK provider profile. Save its credential,
-   refresh account models, select and save a model, then choose the site default.
+1. Add an OpenAI or GitHub Copilot SDK provider profile. Enter the credential,
+   choose **Connect and load models**, select a model and choose **Save as default**.
    Multiple profiles are supported (up to eight). All settings are operator-only
    and site-wide. Saved credentials are never returned to the browser.
 2. Set per-request input-character and output-token limits. Account discovery
@@ -494,7 +500,7 @@ managed library, originals, and legacy library together as described in
 ## Managed project edits
 
 To customize a plate, download the exact file and edit a separate copy in your
-slicer. As an operator, open the managed project, choose **Add or manage files**,
+slicer. As an operator, open the managed project, choose **Manage project → Add or manage files**,
 select the saved 3MF or an extra STL, and choose **Save private draft**.
 Review the proposed name and download the draft to check it before choosing
 **Publish** and **Confirm publication**. Publishing permanently blocks restoring
@@ -611,6 +617,7 @@ All endpoints require the existing session cookie and mutation-origin checks.
 | --- | --- |
 | `POST /api/imports/check` | Validate/recognize a URL and look up existing projects and an active import |
 | `POST /api/imports` | Submit URL/title/notes with a UUID `submissionKey`; create or join an active import |
+| `POST /api/imports/local` | Operator-only file intake with `X-Expected-Operator`, `title`, `submissionKey` and optional `notes`; no URL or published source association |
 | `GET /api/imports?page=1&pageSize=20` | Paginated queue; requesters see their imports, operators see all |
 | `GET /api/imports/:id` | Read an accessible import and its submissions/status history |
 | `PATCH /api/imports/:id` | Operator `accept`, `decline`, or `cancel` with `expectedRevision`; decline and cancel also require `expectedMembershipVersion` and a reason in `note` |
@@ -641,7 +648,7 @@ approves their source associations as described below.
 
 ## Existing-project source recovery
 
-As an operator, open a project and choose **Manage sources**, then **Discover
+As an operator, open a project and choose **Manage project → Manage sources**, then **Discover
 existing sources**. This inspects the existing catalog source URL and indexed
 `.webloc`, `.url`, `project.json`, `metadata.json`, and `agentic-plan.json`
 assets belonging to that project. Nested variants use catalog ownership, not
@@ -686,7 +693,7 @@ Bulk-library discovery and automatic approval are not implemented.
 
 ## Library management: read-only reorganization preview
 
-Operators can open **Settings → Library → Advanced**. The paginated
+Operators can open **Settings → Library → Advanced → Selected projects**. The paginated
 inventory distinguishes legacy and managed projects, shows catalog availability,
 classification, file counts, and indexed bytes, and links to project metadata
 and source recovery. Opening the screen does not scan the filesystem.
@@ -869,7 +876,7 @@ must remain running; the utility is not an offline database/filesystem importer.
    and app-generated IDs form the initial catalog; review uncertain boundaries
    and recover/approve sources where appropriate. This workflow does not guess
    new boundaries or automatically approve discovered URLs.
-3. Open **Settings → Library → Advanced → Initialize or adopt an existing library → Plan
+3. Open **Settings → Library → Advanced → Whole library → Plan
    existing library**. No manual 25-project selection is required.
 4. Review the source and destination boxes, space estimate, totals, blocked/failed
    filters, and saved per-project previews. The run URL is bookmarkable as
@@ -953,7 +960,7 @@ writable host/NAS destination and `LEGACY_LIBRARY_HOST_PATH` only for an old
 read-only source. Leave legacy unset for a new installation. Normal catalog
 and file endpoints never serve legacy content.
 
-Index a configured legacy source explicitly from **Settings → Library → Advanced → Index
+Index a configured legacy source explicitly from **Settings → Library → Advanced → Storage & recovery → Index
 legacy library for migration** or the authenticated CLI command `index --wait`
 before planning. Indexing does not run on startup or a timer. Its operator-only
 status and trigger endpoint is `/api/library/legacy-scan`. Legacy boundary

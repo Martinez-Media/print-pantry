@@ -24,6 +24,8 @@ test('a sign-up cannot sign in until an operator approves it and starts without 
   await page.getByRole('button', { name: 'Send request' }).click();
   await expect(page.getByRole('heading', { name: 'Request received' })).toBeVisible();
   expect((await page.request.post('/api/auth/login', { data: { username: name, password } })).status()).toBe(401);
+  await operator.reload();
+  await expect(operator.getByRole('link', { name: 'Settings', exact: true })).toHaveAccessibleDescription(/pending access/);
   await operator.getByRole('link', { name: 'Settings', exact: true }).click();
   await operator.getByRole('link', { name: 'Users', exact: true }).click();
   const pending = operator.getByRole('form', { name: `Request from ${name}` });
@@ -35,6 +37,7 @@ test('a sign-up cannot sign in until an operator approves it and starts without 
   }
   await pending.getByRole('button', { name: 'Approve' }).click();
   await expect(operator.getByText(`Approved ${name}.`)).toBeVisible();
+  await expect(operator.getByRole('link', { name: 'Settings', exact: true })).not.toHaveAccessibleDescription(/pending access/);
   await page.getByRole('button', { name: 'Back to sign in' }).click();
   expect(await signIn(page, name, password)).toMatchObject({ username: name, role: 'requester', canAccessSourceFiles: false });
   await page.goto('/settings/users');
@@ -53,6 +56,9 @@ test('a trusted account uses its private setup link once, then signs in normally
   const link = await operator.getByLabel('Setup link', { exact: true }).inputValue();
   expect(new URL(link).origin).toBe(new URL(operator.url()).origin);
   expect(new URL(link).search).toBe('');
+  await operator.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await operator.getByRole('button', { name: 'Copy link' }).click();
+  await expect(operator.getByText('Setup link copied.')).toBeVisible();
   await operator.getByRole('button', { name: 'Done' }).click();
   await expect(operator.getByRole('group', { name: `Invitation for ${name}` })).toBeVisible();
   await page.goto(link);

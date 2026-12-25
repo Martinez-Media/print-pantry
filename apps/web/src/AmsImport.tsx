@@ -18,7 +18,8 @@ function suggestedName(hex: string) {
 }
 
 function choices(report: PrinterStatus, settings: PrintSettings) {
-  const seen = new Map(settings.swatches.map(s => [`${s.material}:${s.hex}`.toLowerCase(), 'Already saved']));
+  const seen = new Map(settings.swatches.map(s => [`${s.material}:${s.hex}`.toLowerCase(),
+    `Already saved as ${s.material} · ${s.color} · ${s.hex} (${s.available ? 'offered' : 'hidden'})`]));
   const names = new Set(settings.swatches.map(s => `${s.material}:${s.color}`.toLowerCase()));
   return report.slots.map(({ unit, slot, material, color: hex, state }) => {
     const label = `AMS ${unit} · Slot ${slot}`;
@@ -88,12 +89,12 @@ export function AmsImport({ printers, reports, report, settings, select, close, 
         <option value="" disabled>Choose a printer</option>
         {reports.map(p => <option key={p.printerId} value={p.printerId}>{printers.find(t => t.id === p.printerId)?.name ?? 'Unknown printer'}</option>)}
       </select></label>}
-    {report && !live && <p role="status">No current AMS report. Check the printer connection.</p>}
+    {report && !live && <p role="status">No current AMS report. Check the printer connection or add a swatch manually below.</p>}
     {live && !available.length && <p>No new colors to import.</p>}
     {rows.some(r => !r.swatch) && <details><summary>Skipped slots ({rows.length - available.length})</summary>
       <ul>{rows.map(r => !r.swatch && <li key={r.label}>{r.label}: {r.reason}</li>)}</ul></details>}
     {available.length > 0 && <form onSubmit={e => { e.preventDefault(); void save(); }}>
-      <p>Color names are estimates. Choose the swatches to save and which ones people can request.</p>
+      <p>Color names are estimates. Save the loaded colors you want to keep. New colors stay hidden unless you offer them for requests.</p>
       <div className="settings-actions">
         <button type="button" className="button button-outline" disabled={busy} onClick={() => update(selected.length === available.length
           ? [] : available.map(s => selected.find(t => t.unit === s.unit && t.slot === s.slot) ?? s))}>
@@ -110,7 +111,7 @@ export function AmsImport({ printers, reports, report, settings, select, close, 
           <label><input type="checkbox" checked={!!choice} disabled={busy} onChange={() =>
             update(choice ? selected.filter(s => s !== choice) : [...selected, swatch])} />
             <span className="swatch-dot" style={{ backgroundColor: swatch.hex }} />
-            <span>{swatch.material} · {swatch.hex}<small>{label}</small></span>
+            <span>{swatch.material} · {choice?.color || swatch.color} · {swatch.hex}<small>{label}</small></span>
           </label>
           <label><span className="sr-only">Color name for {label}</span>
             <input type="text" required pattern=".*\S.*" maxLength={100} disabled={busy || !choice}

@@ -140,7 +140,7 @@ export function registerAccounts(server: FastifyInstance, pool: Pool, auth: Retu
       } satisfies AccountDirectory;
     }, true));
 
-    routes.post('/accounts/invite', operator, async (request, reply) => {
+    routes.post('/accounts/invite', { ...operator, onRequest: auth.recentOperator }, async (request, reply) => {
       const body = fields(request.body, 'username', 'access');
       const username = usernameFor(body.username);
       const access = accessFor(body.access);
@@ -150,7 +150,7 @@ export function registerAccounts(server: FastifyInstance, pool: Pool, auth: Retu
       return reply.code(201).send({ token, expiresAt: expiresAt.toISOString() });
     });
 
-    routes.post<{ Params: { id: string } }>('/accounts/:id/approve', decision, async (request, reply) => {
+    routes.post<{ Params: { id: string } }>('/accounts/:id/approve', { ...decision, onRequest: auth.recentOperator }, async (request, reply) => {
       const access = accessFor(fields(request.body, 'access').access);
       await change(request, async client => {
         const { rows: [pending] } = await client.query<{ username: string; password_hash: string }>(

@@ -7,7 +7,7 @@ import type { SessionUser } from '@print-pantry/contracts';
 
 const scrypt = promisify(scryptCallback);
 const cookieName = 'pantry_session';
-const sessionLifetimeMs = 14 * 24 * 60 * 60 * 1000;
+const day = 24 * 60 * 60 * 1000;
 const attemptWindowMs = 5 * 60 * 1000;
 const dummyPasswordHash = 'scrypt$9ca703e5f83d84dbb8f03d85ed2a9967$c420a9cda08680492fe28590083c99620db4dd437dbffae543da4ac6e4eeaddd';
 
@@ -53,8 +53,8 @@ function readSessionCookie(request: FastifyRequest): string | null {
   return /^[A-Za-z0-9_-]{43}$/.test(token) ? token : null;
 }
 
-function sessionCookie(token: string, secure: boolean): string {
-  return `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionLifetimeMs / 1000}${secure ? '; Secure' : ''}`;
+function sessionCookie(token: string, secure: boolean, lifetime: number): string {
+  return `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${lifetime / 1000}${secure ? '; Secure' : ''}`;
 }
 
 export function createAttemptLimit(message: string) {
@@ -83,8 +83,8 @@ export async function lockAccountChanges(client: PoolClient) {
 }
 
 async function sessionUser(db: Pick<Pool, 'query'>, token: string) {
-  const result = await db.query<User>(
-    `SELECT u.id, u.username, u.role,
+  const result = await db.query<User & { recent: boolean }>(
+    `SELECT u.id, u.username, u.role, s.created_at > statement_timestamp() - interval '15 minutes' AS recent,
        (u.role = 'operator' OR u.can_access_source_files) AS "canAccessSourceFiles" FROM sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.expires_at > statement_timestamp() AND u.disabled_at IS NULL`,
@@ -95,6 +95,7 @@ async function sessionUser(db: Pick<Pool, 'query'>, token: string) {
 
 export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: boolean) {
   const loggedIn = new WeakMap<FastifyRequest, User>();
+  const recent = new WeakSet<FastifyRequest>();
   const loginAttempts = createAttemptLimit('Too many sign-in attempts; try again later');
 
   async function stillOperator(client: PoolClient, request: FastifyRequest) {
@@ -108,13 +109,26 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
       await reply.code(401).send({ error: 'Sign in to continue' });
       return;
     }
-    const user = await sessionUser(pool, token);
-    if (!user) {
+    const session = await sessionUser(pool, token);
+    if (!session) {
       await reply.code(401).send({ error: 'Session expired; sign in again' });
       return;
     }
+    if (request.headers['x-expected-user'] !== undefined && request.headers['x-expected-user'] !== session.id) {
+      await reply.code(401).send({ error: 'A different account is signed in.', code: 'account_changed' });
+      return;
+    }
+    const { recent: fresh, ...user } = session;
+    if (fresh) recent.add(request);
     loggedIn.set(request, user);
     reply.header('Cache-Control', 'private, no-store');
+  }
+
+  async function recentOperator(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+    await operatorOnly(request, reply);
+    if (!reply.sent && !recent.has(request)) {
+      await reply.code(403).send({ error: 'Sign in again before changing access or provider credentials.', code: 'reauthenticate' });
+    }
   }
 
   function currentUser(request: FastifyRequest): User {
@@ -137,12 +151,20 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
     }
   }
 
-  server.post<{ Body: { username: string; password: string } }>('/auth/login', {
+  async function sessionInfo(user: User) {
+    if (user.role !== 'operator') return { user };
+    const { rows: [row] } = await pool.query<{ pending: number }>(
+      'SELECT count(*)::int AS pending FROM pending_accounts WHERE password_hash IS NOT NULL');
+    return { user, pendingAccounts: row.pending };
+  }
+
+  server.post<{ Body: { username: string; password: string; remember?: boolean; resumeUserId?: string } }>('/auth/login', {
     preHandler: loginAttempts.check,
     schema: {
       body: {
         type: 'object', additionalProperties: false, required: ['username', 'password'],
-        properties: { username: { type: 'string', minLength: 3, maxLength: 32 }, password: { type: 'string', minLength: 1, maxLength: 1024 } },
+        properties: { username: { type: 'string', minLength: 3, maxLength: 32 }, password: { type: 'string', minLength: 1, maxLength: 1024 },
+          remember: { type: 'boolean' }, resumeUserId: { type: 'string', format: 'uuid' } },
       },
     },
   }, async (request, reply) => {
@@ -154,26 +176,29 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
     );
     const account = result.rows[0];
     const valid = await verifyPassword(request.body.password, account?.password_hash ?? dummyPasswordHash);
-    if (!account || !valid) {
+    if (!account || !valid || (request.body.resumeUserId && request.body.resumeUserId !== account.id)) {
       return reply.code(401).send({ error: 'Invalid username or password' });
     }
     const token = randomBytes(32).toString('base64url');
+    const lifetime = request.body.remember && account.role === 'requester' && !account.canAccessSourceFiles ? 30 * day : 14 * day;
     // Serialize issuance against CLI revocation without holding a row lock during scrypt.
     const session = await pool.query(
       `INSERT INTO sessions (id, token_hash, user_id, expires_at)
        SELECT $1, $2, id, $3 FROM users
        WHERE id = $4 AND session_epoch = $5 AND disabled_at IS NULL FOR UPDATE`,
-      [randomUUID(), tokenHash(token), new Date(Date.now() + sessionLifetimeMs), account.id, account.session_epoch],
+      [randomUUID(), tokenHash(token), new Date(Date.now() + lifetime), account.id, account.session_epoch],
     );
     if (session.rowCount !== 1) return reply.code(401).send({ error: 'Invalid username or password' });
+    const previous = readSessionCookie(request);
+    if (previous) await pool.query('DELETE FROM sessions WHERE token_hash=$1 AND user_id=$2', [tokenHash(previous), account.id]);
     loginAttempts.reset(request.ip);
-    reply.header('Cache-Control', 'private, no-store').header('Set-Cookie', sessionCookie(token, secureCookie));
-    return { user: {
+    reply.header('Cache-Control', 'private, no-store').header('Set-Cookie', sessionCookie(token, secureCookie, lifetime));
+    return sessionInfo({
       id: account.id, username: account.username, role: account.role, canAccessSourceFiles: account.canAccessSourceFiles,
-    } };
+    });
   });
 
-  server.get('/auth/me', { preHandler: authenticate }, async (request) => ({ user: currentUser(request) }));
+  server.get('/auth/me', { preHandler: authenticate }, async (request) => sessionInfo(currentUser(request)));
   server.post('/auth/logout', { preHandler: authenticate }, async (request, reply) => {
     const token = readSessionCookie(request);
     if (token) await pool.query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash(token)]);
@@ -181,5 +206,5 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
     return reply.code(204).send();
   });
 
-  return { authenticate, operatorOnly, sourceFilesOnly, currentUser, stillOperator };
+  return { authenticate, operatorOnly, recentOperator, sourceFilesOnly, currentUser, stillOperator };
 }

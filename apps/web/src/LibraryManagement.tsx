@@ -204,6 +204,8 @@ function ProjectPreview({ project, blockedByPlan }: { project: LibraryReorganiza
 export function LibraryManagement({ request }: { request: Request }) {
   const [params, setParams] = useSearchParams();
   const planId = params.get('plan');
+  const task = planId ? 'preview' : params.get('adoption') ? 'batch' : params.get('advanced');
+  const showMenu = !planId && task !== 'storage' && task !== 'batch' && task !== 'projects';
   const [data, setData] = useState<LibraryManagementResponse | null>(null);
   const [plan, setPlan] = useState<LibraryReorganizationPlan | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -265,23 +267,48 @@ export function LibraryManagement({ request }: { request: Request }) {
       <h2>Library</h2>
       <button className="button button-outline" type="button" disabled={busy || loading || planLoading} onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
     </section>
-    <section className="legacy-management-entry"><div><h3>Add a project</h3><p className="quiet">Start with a model link and its files.</p></div>
+    {showMenu && <><section className="legacy-management-entry"><div><h3>Add a project</h3><p className="quiet">Start with a model link or files from your device.</p></div>
       <Link className="button button-primary" to="/imports#add">Add to library</Link></section>
-    <section className="legacy-management-entry"><div><h2>Review published projects</h2>
-      <p className="quiet">Compare model files and review suggestions for clearer catalog names.</p></div>
-      <Link className="button button-outline" to="/library-review"><ListChecks size={18} /> AI library review</Link></section>
-    <details className="legacy-advanced" open={Boolean(planId || params.get('adoption') || params.has('advanced')) || undefined}><summary>Advanced</summary>
-    <section className="legacy-management-entry"><div><h3>Import existing folders</h3><p className="quiet">Organize multiple projects from a folder on the server.</p></div>
-      <Link className="button button-outline" to="/import-library"><FolderInput size={18} /> Bulk import</Link></section>
-    <p className="notice">Generating a dry run saves a database snapshot only. No files are copied, renamed, deleted, or activated by a preview. Migration requires separate approval, copying, verification, and activation.</p>
-    <LegacyLibraryScan request={request} refresh={refresh} onIndexed={refreshInventory} />
-    <LibraryAdoption request={request} legacyCount={data?.summary.legacy} refresh={refresh} onStorageChanged={refreshInventory} />
+    <section className="legacy-management-entry"><div><h3>Published projects</h3>
+      <p className="quiet">Compare files locally and choose clearer names. AI suggestions are optional.</p></div>
+      <Link className="button button-outline" to="/library-review"><ListChecks size={18} /> Review names</Link></section></>}
+    <details className="legacy-advanced" open={!showMenu || params.has('advanced') || undefined}><summary>Advanced</summary>
+    {!showMenu && <Link className="back-link" to="?advanced">Back to library tasks</Link>}
+    {showMenu && <div className="library-tasks">
+      <section className="legacy-management-entry"><div><h3>Import existing folders</h3><p className="quiet">Organize projects from a server folder without changing the originals.</p></div>
+        <Link className="button button-outline" to="/import-library"><FolderInput size={18} /> Bulk import</Link></section>
+      <section><h3><Link to="?advanced=storage">Storage &amp; recovery</Link></h3>
+        <p className="quiet">Index an old library, verify copies or restore original locations.</p></section>
+      <section><h3>Migration</h3><p className="quiet">Copy indexed projects into managed storage. Preview and approve before copying.</p>
+        <div className="library-management-actions">
+          <Link className="button button-outline" to="?advanced=batch">Whole library</Link>
+          <Link className="button button-outline" to="?advanced=projects">Selected projects</Link>
+        </div>
+      </section>
+    </div>}
+    {(showMenu || task === 'storage') && <>
+      <h3>{showMenu ? 'Resume saved work' : 'Storage & recovery'}</h3>
+      {task === 'storage' && <p>Open the original import or migration to verify copies or restore locations. Restoration removes the affected projects from the live library and retains both copies.</p>}
+      <div className="library-management-actions">
+        <Link to="/import-library?resume">Resume a bulk import</Link>
+        <Link to="?advanced=batch">Review batch runs</Link>
+      </div>
+      {!!data?.plans.length && <details className="library-adoption-history"><summary>Recent saved dry runs ({data.plans.length})</summary>
+        <ul>{data.plans.map(item => <li key={item.id}>
+          <Link to={`?plan=${encodeURIComponent(item.id)}`}>Resume dry run · {item.projectCount} projects · {new Date(item.createdAt).toLocaleString()}</Link>
+        </li>)}</ul>
+      </details>}
+    </>}
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     {loading && <p role="status">Loading library inventory...</p>}
-    {data && <>
-      <p className="library-management-summary">{data.summary.legacy} legacy projects · {data.summary.managed} managed projects · {data.summary.missing} catalog projects marked missing</p>
+    {data && !planId && <p className="library-management-summary">{data.summary.legacy} legacy projects · {data.summary.managed} managed projects · {data.summary.missing} catalog projects marked missing</p>}
+    {task === 'storage' && <LegacyLibraryScan request={request} refresh={refresh} onIndexed={refreshInventory} />}
+    {task === 'batch' && <LibraryAdoption request={request} legacyCount={data?.summary.legacy} refresh={refresh} onStorageChanged={refreshInventory} />}
+    {task === 'projects' && data && <>
+      <p className="notice">A dry run saves a preview. No files are copied, renamed, deleted, or activated by a preview. Migration requires separate approval, copying, verification, and activation.</p>
       <section className="queue-panel" aria-labelledby="library-selection-heading">
         <h2 id="library-selection-heading">Reorganization dry run</h2>
+        {!data.summary.legacy && <p>No old projects indexed. <Link to="?advanced=storage">Index the old library</Link> before starting a migration.</p>}
         <p className="small-note">Select up to 25 legacy projects and 1,000 indexed files. Inspections are bounded to 2,000 filesystem entries and 12 relative-path components. Internal names/layout are preserved, not automatically reorganized by file type.</p>
         <form className="filter-bar" onSubmit={(event) => { event.preventDefault(); setPage(1); setSearch(searchText.trim()); }}>
           <label className="search-field"><span className="sr-only">Search library management</span>
@@ -313,15 +340,11 @@ export function LibraryManagement({ request }: { request: Request }) {
           <button className="button button-outline" disabled={loading || busy || data.page * data.pageSize >= data.total} type="button" onClick={() => setPage((value) => value + 1)}>Next</button>
         </div>
       </section>
-      {data.plans.length > 0 && <section className="queue-panel" aria-labelledby="saved-plans-heading">
-        <h2 id="saved-plans-heading">Recent saved dry runs</h2><ul>{data.plans.map((item) => <li key={item.id}>
-          <Link to={`?plan=${encodeURIComponent(item.id)}`}>Dry run {new Date(item.createdAt).toLocaleString()} · {item.projectCount} projects</Link>
-        </li>)}</ul>
-      </section>}
     </>}
     {planError && <p className="notice notice-error" role="alert">{planError}</p>}
     {planLoading && <p role="status">Loading saved dry run...</p>}
-    {plan && <section className="queue-panel" aria-labelledby="dry-run-heading">
+    {plan && planId === plan.id && <section className="queue-panel" aria-labelledby="dry-run-heading">
+      <Link to="?advanced=projects">Return to project selection</Link>
       <div className="library-plan-project-heading"><h2 id="dry-run-heading">Saved reorganization preview</h2>
         <span className="library-preview-status">{plan.migration ? 'Saved preview · Migration recorded' : 'Preview only · No files moved'}</span></div>
       <p className="small-note">Snapshot from {new Date(plan.createdAt).toLocaleString()}; it can become stale. Folder comparisons below describe this saved snapshot, not live migration status.</p>

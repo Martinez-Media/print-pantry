@@ -25,6 +25,7 @@ test('private saves, publication and discard preserve the original and earlier f
     .setInputFiles({ name, buffer, mimeType: 'application/octet-stream' });
   const save = button('Save private draft');
   const source = (user: Page) => user.getByRole('region', { name: 'Request this print' });
+  await operator.getByRole('button', { name: 'Manage project' }).click();
   await operator.getByRole('button', { name: 'Edit metadata' }).click();
   await operator.getByLabel('Designer', { exact: true }).fill('Unsaved designer');
   await source(operator).getByLabel('Print option', { exact: true }).selectOption('files');

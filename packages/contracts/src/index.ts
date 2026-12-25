@@ -488,6 +488,8 @@ export interface RequesterWork {
   active: PrintRequestSummary[];
   history: PrintRequestPage;
   pending: PendingFulfillment[];
+  waiting?: PrintReceipt[];
+  closed?: PrintReceipt[];
 }
 
 export interface PrintRequestQueue {
@@ -558,13 +560,14 @@ export interface ImportSource {
   url: string;
   canonicalUrl: string;
   key: string;
-  provider: 'makerworld' | 'thingiverse' | 'printables' | 'thangs' | 'other';
+  provider: 'makerworld' | 'thingiverse' | 'printables' | 'thangs' | 'other' | 'local';
   modelId: string | null;
   profileId: string | null;
 }
 
 export interface ImportSubmission {
   id: string;
+  withdrawnAt?: string | null;
   requester: HouseholdUser;
   sourceUrl: string;
   intent?: 'save' | 'print';
@@ -585,6 +588,21 @@ export interface PendingFulfillment extends Omit<ImportSubmission, 'sourceUrl' |
   print: PrintIntent & { swatch: PrintSwatch | null };
 }
 
+export interface PrintReceipt {
+  id: string;
+  importId: string | null;
+  projectId: string | null;
+  projectName: string;
+  createdAt: string;
+  print: PendingFulfillment['print'];
+  requester: HouseholdUser;
+  notes: string | null;
+  importStatus: ImportStatus | null;
+  withdrawnAt: string | null;
+  printRequestId: string | null;
+  profileId: string | null;
+}
+
 export interface SubmitFulfillment extends PrintIntent {
   projectId: string;
   submissionKey: string;
@@ -602,6 +620,7 @@ export interface ConfirmFulfillment {
 
 export interface ImportRequest {
   id: string;
+  pendingPrintCount?: number;
   source: ImportSource;
   title: string | null;
   status: ImportStatus;

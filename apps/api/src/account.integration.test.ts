@@ -48,7 +48,26 @@ it('administers account lifecycle without retaining valid sessions or disabling 
     expect(operatorLogin.headers['set-cookie']).toMatch(/HttpOnly; SameSite=Strict; Max-Age=\d+; Secure$/);
     expect(operatorLogin.json().user.canAccessSourceFiles).toBe(true);
     expect((await signIn(trusted)).json().user.canAccessSourceFiles).toBe(true);
+    const remembered = (username: string) => server.inject({ method: 'POST', url: '/auth/login',
+      payload: { username, password: initial, remember: true } });
+    for (const username of [operator, trusted]) {
+      expect((await remembered(username)).headers['set-cookie']).toContain('Max-Age=1209600;');
+    }
+    const personal = await remembered(restricted);
+    expect(personal.headers['set-cookie']).toContain('Max-Age=2592000;');
+    const lifetime = await pool.query(`SELECT round(extract(epoch FROM (expires_at-created_at))/86400)::int AS days
+      FROM sessions WHERE user_id=$1`, [personal.json().user.id]);
+    expect(lifetime.rows).toEqual([{ days: 30 }]);
+    const wrongAccount = await server.inject({ method: 'POST', url: '/auth/login',
+      payload: { username: operator, password: initial, resumeUserId: personal.json().user.id } });
+    expect(wrongAccount.statusCode).toBe(401);
+    expect(wrongAccount.headers['set-cookie']).toBeUndefined();
+    const otherSession = await server.inject({ url: '/auth/me', headers: {
+      cookie: cookieFrom(operatorLogin), 'x-expected-user': personal.json().user.id,
+    } });
+    expect(otherSession.json().code).toBe('account_changed');
     const guest = await signIn(restricted);
+    expect(guest.headers['set-cookie']).toContain('Max-Age=1209600;');
     expect(guest.json().user.canAccessSourceFiles).toBe(false);
     const firstCookie = cookieFrom(guest);
     const secondCookie = cookieFrom(await signIn(restricted));
@@ -256,6 +275,26 @@ describe('account requests and setup links', () => {
     expect((await setup(second.token)).body).toBe(expired.body);
     expect((await setup(third.token)).statusCode).toBe(201);
     expect((await login(username)).json().user).toMatchObject({ role: 'requester', canAccessSourceFiles: false });
+  });
+
+  it('requires a recent operator sign-in to grant access, not just a valid session or a recent poll', async () => {
+    const session = await login(owner, other);
+    const stale = String(session.headers['set-cookie']).split(';')[0];
+    await pool.query("UPDATE sessions SET created_at=now()-interval '1 hour' WHERE token_hash=$1",
+      [createHash('sha256').update(stale.slice(stale.indexOf('=') + 1)).digest('hex')]);
+    expect((await server.inject({ url: '/accounts', headers: { cookie: stale } })).statusCode).toBe(200);
+    const user = name('recent');
+    await signup(user);
+    const { id } = (await directory()).pending.find(row => row.username === user)!;
+    for (const response of [
+      await post(`/accounts/${id}/approve`, { access: 'operator' }, stale),
+      await post('/accounts/invite', { username: name('stale'), access: 'operator' }, stale),
+    ]) {
+      expect(response.statusCode).toBe(403);
+      expect(response.json().code).toBe('reauthenticate');
+    }
+    expect((await directory()).pending.some(row => row.id === id)).toBe(true);
+    expect((await decide(id, 'decline')).statusCode).toBe(204);
   });
 
   it('lets CLI recovery supersede signup and invitation without leaving a usable decision or link', async () => {

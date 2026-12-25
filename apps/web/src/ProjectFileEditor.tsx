@@ -63,7 +63,9 @@ function Editor({ project, operatorId, onFilesChanged }: Props) {
       if (action === 'upload') clearFile();
       setMessage(success);
     }, reason => {
-      if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
+      if (reason instanceof ApiError && reason.status === 401 && reason.code !== 'account_changed' && action === 'upload') {
+        setError('Sign in again, then retry the selected file.');
+      } else if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
         accessLost(errorMessage(reason));
       } else if (reason instanceof ApiError && [404, 409].includes(reason.status)) {
         setEdits(undefined);
@@ -101,7 +103,7 @@ function Editor({ project, operatorId, onFilesChanged }: Props) {
         method: 'POST', signal, body: file,
         headers: { 'Content-Type': 'application/octet-stream', 'X-Expected-Operator': operatorId },
       });
-    }, 'File saved.');
+    }, 'Private draft saved. Review the proposed name before publishing.');
   }
 
   function confirm({ edit, action }: Decision) {

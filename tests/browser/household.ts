@@ -57,7 +57,7 @@ export async function openProject(page: Page, name = 'Desk Tray') {
   await page.getByRole('link', { name: 'Library', exact: true }).click();
   await page.getByRole('textbox', { name: 'Search projects' }).fill(name);
   await page.getByRole('button', { name: 'Search', exact: true }).click();
-  await page.getByRole('button', { name: `Open ${name}`, exact: true }).click();
+  await page.getByRole('link', { name: `Open ${name} · Available`, exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Request this print' })).toBeVisible();
 }
 

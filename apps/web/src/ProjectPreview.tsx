@@ -131,13 +131,17 @@ export function FilePreview({ file }: { file: CatalogFile }) {
   </div>;
 }
 
-export function ProjectPreview({ project, sourceAccess }: { project: CatalogProjectDetail; sourceAccess: boolean }) {
+export function ProjectPreview({ project, sourceAccess, chosen, onUsePart, busy, optionName }: {
+  project: CatalogProjectDetail; sourceAccess: boolean; chosen?: ReadonlyMap<string, string>;
+  onUsePart?: (file: CatalogFile) => void; busy?: boolean; optionName?: string;
+}) {
   const [selected, setSelected] = useState('');
   const [open, setOpen] = useState(false);
   const models = sourceAccess ? project.files.filter(modelUrl) : [];
   const model = models.find(file => file.id === selected) ?? models[0];
   const url = model && modelUrl(model);
   const part = (open || selected) && model;
+  const included = model && chosen?.get(model.id) === model.versionId;
   const poster = <div className="detail-preview">
     <Poster url={part ? part.previewUrl : project.previewUrl} alt={`Preview of ${part ? part.name : project.name}`} priority />
   </div>;
@@ -156,6 +160,13 @@ export function ProjectPreview({ project, sourceAccess }: { project: CatalogProj
           : <span title={model.name}>{model.name}</span>}
       </>}
       <ExpandPreview />
+    </div>}
+    {url && onUsePart && model.versionId && project.available && <div className="preview-selection">
+      <p>{included ? `${model.name} is in your request.` : optionName
+        ? `Use ${model.name} instead of “${optionName}”?`
+        : 'Previewing a model doesn’t select it for printing.'}</p>
+      <button className="button button-outline" type="button" disabled={included || busy}
+        onClick={() => onUsePart(model)}>Use this part</button>
     </div>}
   </section>;
 }

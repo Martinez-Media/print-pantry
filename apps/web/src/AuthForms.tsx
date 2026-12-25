@@ -37,6 +37,16 @@ function Signup({ back }: { back: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [code, setCode] = useState('');
+  const [copyMessage, setCopyMessage] = useState('');
+
+  async function copyCode() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopyMessage('Request code copied.');
+    } catch {
+      setCopyMessage('Select the code above and copy it manually.');
+    }
+  }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -53,8 +63,12 @@ function Signup({ back }: { back: () => void }) {
   }
 
   return <AuthCard title={code ? 'Request received' : 'Request access'}>
-    {code ? <p role="status">For operator approval, share your username and this request code privately: <strong>{code}</strong>.
-      If the code doesn’t match, ask for a setup link.</p> : <>
+    {code ? <>
+      <p role="status">For operator approval, share your username and this request code privately:
+        <strong className="signup-code">{code}</strong>{copyMessage}</p>
+      <button className="button button-primary button-wide login-note" onClick={copyCode}>Copy code</button>
+      <p className="signup-recovery">Save the code before leaving. If you lose it or it doesn’t match, ask your operator for a private setup link with a new username.</p>
+    </> : <>
       <p>Choose your sign-in details. A household operator must approve your request before you can sign in.</p>
       <form className="login-form" onSubmit={submit}>
         <NewUsername />
@@ -68,7 +82,7 @@ function Signup({ back }: { back: () => void }) {
 }
 
 export function LoginForm({ onLogin, busy, error, clearError }: {
-  onLogin: (username: string, password: string) => Promise<void>;
+  onLogin: (username: string, password: string, remember: boolean) => Promise<void>;
   busy: boolean;
   error: string;
   clearError: () => void;
@@ -80,15 +94,25 @@ export function LoginForm({ onLogin, busy, error, clearError }: {
     <form className="login-form" onSubmit={event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
-      void onLogin(String(form.get('username')).trim(), String(form.get('password')));
+      void onLogin(String(form.get('username')).trim(), String(form.get('password')), form.has('remember'));
     }}>
       <label>Username<input autoComplete="username" name="username" required /></label>
       <label>Password<input autoComplete="current-password" name="password" required type="password" /></label>
+      <div className="account-field">
+        <label className="remember-device"><input type="checkbox" name="remember" aria-describedby="remember-help" />
+          Remember this personal device</label>
+        <small id="remember-help">Stay signed in for up to 30 days on request-only accounts. Leave unchecked on shared devices.</small>
+      </div>
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       <button className="button button-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
     </form>
     <button className="button button-quiet button-wide login-note" disabled={busy}
       onClick={() => { clearError(); setSignup(true); }}>Request access</button>
+    <details className="login-recovery">
+      <summary>Lost your request code or password?</summary>
+      <p>For a lost code, ask your operator for a private setup link with a new username. Requesting access again won’t recover your code.</p>
+      <p>For a forgotten password, ask the server administrator to reset it.</p>
+    </details>
   </AuthCard>;
 }
 
@@ -142,7 +166,7 @@ function SetupForm({ token, clearToken }: { token: string | null; clearToken: ()
         <p>This link works once. Choose a password to finish setting up your account.</p>
         <form className="login-form" onSubmit={submit}>
           <NewPassword />
-          {error && <p className="notice notice-error" role="alert">{error}</p>}
+          {error && <p className="notice notice-error" role="alert">{error} If the link expired or was already used, contact your operator.</p>}
           <button className="button button-primary" disabled={busy}>{busy ? 'Saving…' : 'Set password'}</button>
         </form>
       </>}

@@ -26,7 +26,7 @@ export function LibraryAdoption({ request, legacyCount, refresh, onStorageChange
 }) {
   const [params, setParams] = useSearchParams();
   const id = params.get('adoption');
-  const [runs, setRuns] = useState<LibraryAdoptionRun[]>([]);
+  const [runs, setRuns] = useState<LibraryAdoptionRun[]>();
   const [run, setRun] = useState<LibraryAdoptionRun | null>(null);
   const [items, setItems] = useState<LibraryAdoptionItems | null>(null);
   const [filter, setFilter] = useState('');
@@ -106,22 +106,25 @@ export function LibraryAdoption({ request, legacyCount, refresh, onStorageChange
   }
   const active = Boolean(run && working.includes(run.state));
   return <section className="queue-panel library-adoption" aria-labelledby="bulk-adoption-heading">
-    <div className="library-plan-project-heading"><h2 id="bulk-adoption-heading">Initialize or adopt an existing library</h2>
+    <div className="library-plan-project-heading"><h2 id="bulk-adoption-heading">Migrate the whole library</h2>
       <button type="button" className="button button-outline" disabled={busy} onClick={() => setReload((value) => value + 1)}>Refresh adoption</button></div>
-    <p>Plan all currently indexed legacy projects, then approve copying and activation in two batches. No individual project clicks are required.
+    {!id && <><p>Plan all currently indexed legacy projects, then approve copying and activation in two batches. No individual project clicks are required.
       Index a new library first; confirm permanent managed storage and independent backups before copying.</p>
     <p className="small-note">Planning does not copy files. Legacy scans are deferred while a run is active or awaiting review.
       New projects are not silently added; blocked and failed projects remain explicitly listed.</p>
     <button type="button" className="button button-primary" disabled={busy || !legacyCount}
       onClick={() => void plan()}>Plan existing library ({legacyCount ?? 0})</button>
+    {legacyCount === 0 && <p className="small-note"><Link to="?advanced=storage">Index the old library</Link> first, or open a saved run to check its progress.</p>}</>}
+    {id && <Link to="?advanced=batch">Back to batch migration</Link>}
     {listError && <p className="notice notice-error" role="alert">{listError}</p>}
-    {runs.length > 0 && <details className="library-adoption-history"><summary>Recent adoption runs ({runs.length})</summary>
+    {runs && runs.length > 0 && <details className="library-adoption-history" open={!id}><summary>Recent adoption runs ({runs.length})</summary>
       <ul>{runs.map((saved) => <li key={saved.id}><Link to={`?adoption=${encodeURIComponent(saved.id)}`}>
-        {new Date(saved.createdAt).toLocaleString()} · {saved.total} projects · {labels[saved.state]}
+        {terminal.includes(saved.state) ? 'Review' : 'Resume'} · {labels[saved.state]} · {saved.total} projects · {new Date(saved.createdAt).toLocaleString()}
       </Link></li>)}</ul></details>}
-    {loadError && <p className="notice notice-error" role="alert">{loadError}</p>}
+    {!id && runs?.length === 0 && !listError && <p className="quiet">No saved batch runs to resume.</p>}
+    {loadError && <p className="notice notice-error" role="alert">{loadError} Refresh adoption before retrying.</p>}
     {id && !run && !loadError && <p role="status">Loading adoption progress...</p>}
-    {run && <>
+    {run && run.id === id && <>
       <h3>{labels[run.state]}</h3>
       <dl className="library-folder-comparison">
         <div><dt>Source library <span>Read-only originals</span></dt><dd><code>{run.legacyRoot}</code></dd></div>

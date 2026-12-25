@@ -9,11 +9,13 @@ test('an operator can edit a separate working copy and see the automatic private
   const { fixture } = await syntheticStorage();
   await openProject(operator, 'Boundary 09');
   const id = new URL(operator.url()).pathname.split('/').at(-1)!;
+  await operator.getByRole('button', { name: 'Manage project' }).click();
   await operator.getByRole('button', { name: 'Add or manage files' }).click();
   const panel = operator.getByRole('region', { name: 'Bambu Studio working folder' });
   const click = (name: string) => panel.getByRole('button', { name, exact: true }).click();
   await click('Enable working folder');
   await click('Copy to folder');
+  await expect(panel).toContainText('It doesn’t launch Studio');
   const path = panel.getByLabel('sample.stl path', { exact: true });
   await expect(path).toHaveValue(new RegExp(`^/Volumes/Synthetic Work/project-${id}-[a-f0-9-]+/sample\\.stl$`));
   const folder = basename(await panel.getByLabel('working folder path', { exact: true }).inputValue());

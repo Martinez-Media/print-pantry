@@ -13,6 +13,56 @@ const session: LegacyImportSession = { id: 'import-id', revision: 3, state: 'pla
   tree: { path: '', name: '', kind: 'directory', fileCount: 0, modelCount: 0, sizeBytes: 0, suggested: false, evidence: [], children: [] },
   selectedRoots: [], layout: 'standardize', projects: [], issues: [], lastError: null };
 
+it('connects, loads models and saves an explicit default using each new revision', async () => {
+  const calls = vi.fn().mockResolvedValueOnce({ ...settings, providers: [], revision: 0 })
+    .mockResolvedValueOnce({ ...settings, providers: [{ ...profile, models: [] }], revision: 1 })
+    .mockResolvedValueOnce(settings)
+    .mockResolvedValueOnce({ ...settings, providers: [{ ...profile, model: 'account-model' }], revision: 3 })
+    .mockResolvedValueOnce({ ...settings, providers: [{ ...profile, model: 'account-model' }], revision: 4, defaultProviderId: profile.id });
+  render(<MemoryRouter><AiSettings request={calls} /></MemoryRouter>);
+  fireEvent.change(await screen.findByLabelText('OpenAI API key'), { target: { value: 'test-only' } });
+  expect(screen.getByText('Advanced limits').closest('details')?.open).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Connect and load models' }));
+  await screen.findByRole('option', { name: 'Account model' });
+  expect(calls.mock.calls[2][0]).toBe(`${calls.mock.calls[1][0]}/models`);
+  expect(JSON.parse(calls.mock.calls[2][1].body)).toEqual({ expectedRevision: 1 });
+  expect(screen.getByLabelText('OpenAI API key')).toHaveProperty('value', '');
+  fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'account-model' } });
+  expect(screen.getByLabelText('Allow optional render sharing')).toHaveProperty('checked', false);
+  fireEvent.click(screen.getByRole('button', { name: 'Save as default' }));
+  await screen.findByText('Default provider and model saved.');
+  expect(JSON.parse(calls.mock.calls[3][1].body)).toMatchObject({ expectedRevision: 2, model: 'account-model', allowImages: false });
+  expect(calls.mock.calls[4][0]).toBe('/api/admin/ai/default');
+  expect(JSON.parse(calls.mock.calls[4][1].body)).toEqual({ expectedRevision: 3, providerId: profile.id });
+});
+
+it('does not start model discovery after leaving a pending provider save', async () => {
+  let finish!: (result: SiteAiSettings) => void;
+  const save = new Promise<SiteAiSettings>(resolve => { finish = resolve; });
+  const calls = vi.fn().mockResolvedValueOnce({ ...settings, providers: [] }).mockReturnValueOnce(save);
+  const view = render(<MemoryRouter><AiSettings request={calls} /></MemoryRouter>);
+  fireEvent.change(await screen.findByLabelText('OpenAI API key'), { target: { value: 'test-only' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect and load models' }));
+  expect(calls).toHaveBeenCalledTimes(2);
+  view.unmount();
+  finish(settings);
+  await save;
+  expect(calls.mock.calls[1][1].signal.aborted).toBe(true);
+  expect(calls).toHaveBeenCalledTimes(2);
+});
+
+it('recovers from failed model discovery without asking for the saved credential again', async () => {
+  const calls = vi.fn().mockResolvedValueOnce({ ...settings, providers: [] })
+    .mockResolvedValueOnce({ ...settings, providers: [{ ...profile, models: [] }], revision: 3 })
+    .mockRejectedValueOnce(new Error('Connection failed')).mockResolvedValueOnce({ ...settings, revision: 4 });
+  render(<MemoryRouter><AiSettings request={calls} /></MemoryRouter>);
+  fireEvent.change(await screen.findByLabelText('OpenAI API key'), { target: { value: 'test-only' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect and load models' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Credential saved');
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh account models' }));
+  await screen.findByRole('option', { name: 'Account model' });
+  expect(JSON.parse(calls.mock.calls[3][1].body)).toEqual({ expectedRevision: 3 });
+});
 it('saves only editable provider fields, never retrieves or resends the saved credential', async () => {
   const calls = vi.fn(async (_path: string, init?: RequestInit) => init?.method ? { ...settings, revision: 3 } : settings);
   async function request<Result>(path: string, init?: RequestInit) { return await calls(path, init) as Result; }

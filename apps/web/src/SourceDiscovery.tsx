@@ -25,9 +25,9 @@ export function SourceDiscovery({ projectId, request }: { projectId: string; req
     <button className="button button-outline" type="button" disabled={busy} aria-expanded={open} onClick={() => {
       setOpen(!open);
       if (!open) void run(async () => apply((await request<{ preview: SourceDiscoveryPreview | null }>(base)).preview));
-    }}>{open ? 'Hide source discovery' : 'Manage sources'}</button>
+    }}>{open ? 'Hide source links' : 'Manage sources'}</button>
     {open && <>
-      <p className="small-note">Find links in the catalog URL, shortcuts and metadata without opening websites or changing files. Approve links for duplicate detection only. Project details and print requests stay unchanged.</p>
+      <p className="small-note">Check this project’s details and shortcuts for model links without visiting websites. Approved links help spot duplicates. Files, project details and print requests stay unchanged.</p>
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {busy && <p role="status">Working on source discovery…</p>}
       <button className="button button-outline" disabled={busy} type="button" onClick={() => void run(async () =>
@@ -35,13 +35,13 @@ export function SourceDiscovery({ projectId, request }: { projectId: string; req
         {preview ? 'Discover again' : 'Discover existing sources'}
       </button>
       {preview && <>
-        {preview.appliedAt && <p className="notice notice-success" role="status">Approved source associations saved. Existing display metadata was not changed.</p>}
+        {preview.appliedAt && <p className="notice notice-success" role="status">Source links saved for duplicate checks. Project details are unchanged.</p>}
         {preview.issues.length > 0 && <div className="notice" role="status"><strong>Discovery issues ({preview.issues.length})</strong>
           <ul>{preview.issues.map((issue, index) => <li key={index}>
             {issue.relativePath ? `${issue.relativePath}: ` : ''}{issue.message}
           </li>)}</ul>
         </div>}
-        {preview.candidates.length === 0 ? <p>No source candidates were found. Check the discovery issues and catalog indexing before retrying.</p> :
+        {preview.candidates.length === 0 ? <p>No model links found. Add a source URL in Edit metadata, then check again.</p> :
           <ul className="source-candidates">{preview.candidates.map((candidate) => <li key={candidate.id}>
             <label className="source-candidate-choice">
               <input type="checkbox" checked={candidate.alreadyAssociated || selected.includes(candidate.id)}
@@ -49,11 +49,12 @@ export function SourceDiscovery({ projectId, request }: { projectId: string; req
                 onChange={(event) => setSelected((previous) => event.target.checked ? [...previous, candidate.id] : previous.filter((id) => id !== candidate.id))} />
               <span>{candidate.source.canonicalUrl}</span>
             </label>
-            <p className="small-note"><a href={candidate.source.url} target="_blank" rel="noreferrer">Open source</a>
+            <p className="small-note"><a href={candidate.source.url} target="_blank" rel="noreferrer"
+              aria-label={`Open source ${candidate.source.canonicalUrl} in a new tab`}>Open source</a>
               {candidate.source.modelId && ` · ${candidate.source.provider} model ${candidate.source.modelId}`}
-              {candidate.alreadyAssociated && ' · Already associated'}
+              {candidate.alreadyAssociated && ' · Already linked'}
             </p>
-            {candidate.conflicting && <p className="notice notice-error">Conflicting model identities were found for this provider. Review this association carefully; nothing is merged automatically.</p>}
+            {candidate.conflicting && <p className="notice notice-error">These links point to different models on the same site. Check each link before approving. Nothing is merged automatically.</p>}
             <ul className="small-note quiet">{candidate.evidence.map((evidence, index) => <li key={index}>
               {evidence.relativePath ?? 'Existing catalog source URL'}{evidence.profileId && ` · profile ${evidence.profileId}`}
               <span className="source-evidence-url">{evidence.url}</span>
@@ -63,7 +64,7 @@ export function SourceDiscovery({ projectId, request }: { projectId: string; req
           disabled={busy || selected.length === 0} onClick={() => void run(async () => apply(await request<SourceDiscoveryPreview>(
             `${base}/${encodeURIComponent(preview.id)}/apply`, { method: 'POST', body: JSON.stringify({ candidateIds: selected }) },
           )))}>
-          Approve selected associations ({selected.length})
+          Approve selected links ({selected.length})
         </button>}
       </>}
     </>}

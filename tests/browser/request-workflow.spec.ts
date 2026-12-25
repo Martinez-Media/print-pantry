@@ -7,6 +7,64 @@ import { baseURL, chooseFiles as openProject, signIn, syntheticStorage, test } f
 test.describe.configure({ mode: 'serial' });
 test.setTimeout(90_000);
 
+test('keyboard return, a full palette and a lost session preserve the exact personal request', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, 'syntheticguest');
+  const search = page.getByLabel('Search projects');
+  await search.fill('Desk Tray');
+  await search.press('Enter');
+  const tray = page.getByRole('link', { name: 'Open Desk Tray · Available', exact: true });
+  await expect(page).toHaveURL(/q=Desk\+Tray/);
+  await tray.focus();
+  await tray.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Desk Tray', exact: true })).toBeFocused();
+  await page.getByRole('button', { name: 'All projects' }).click();
+  await expect(tray).toBeFocused();
+  await expect(search).toHaveValue('Desk Tray');
+  const palette = Array.from({ length: 16 }, (_, i) => ({
+    id: `sample-${i}`, material: 'PLA', color: `Ocean ${i}`, available: true, version: 'preview', hex: '#135796',
+  }));
+  await page.route('**/api/print-settings', route => route.fulfill({ json: { revision: 1, printers: [], swatches: palette } }));
+  await tray.click();
+  const show = page.getByRole('button', { name: 'Show all 16 colors' });
+  await expect(show).toBeVisible();
+  const submit = page.getByRole('button', { name: 'Submit print request' });
+  for (const width of [320, 390, 1365]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.getByRole('button', { name: 'Jump to request' }).click();
+    expect(await page.locator('.print-choices .choice-list').evaluate(el => el.getBoundingClientRect().height)).toBeLessThan(180);
+    await expect(submit).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  await show.click();
+  await page.getByRole('radio', { name: /Ocean 15/ }).check();
+  await expect(page.getByRole('group', { name: 'Request summary' })).toContainText('Ocean 15');
+  await page.getByRole('radio', { name: 'Operator choice' }).check();
+  const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
+  await notes.fill('The tall version');
+  expect((await page.request.post('/api/auth/logout')).status()).toBe(204);
+  let attempts = 0;
+  page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/api/fulfillments')) attempts++; });
+  await submit.click();
+  await expect(page.getByRole('heading', { name: 'Sign in again' })).toBeVisible();
+  await page.getByLabel('Password', { exact: true }).fill(process.env.PANTRY_E2E_PASSWORD!);
+  await page.getByRole('button', { name: 'Resume my work' }).click();
+  await expect(notes).toHaveValue('The tall version');
+  expect(attempts).toBe(1);
+  await submit.click();
+  const track = page.getByRole('link', { name: 'Track this print' });
+  await expect(track).toHaveAttribute('href', /^\/requests#submission-/);
+  await track.click();
+  const receipt = page.locator('article[data-linked]');
+  await expect(receipt).toBeFocused();
+  await expect(receipt).toContainText('The tall version');
+  await receipt.getByRole('button', { name: 'Withdraw request' }).click();
+  await receipt.getByRole('button', { name: 'Confirm withdrawal' }).click();
+  await expect(receipt).toContainText('Withdrawn');
+  await page.reload();
+  await expect(receipt).toContainText('Withdrawn');
+});
+
 test('keeps print controls separated when special requests expand', async ({ operator }) => {
   await openProject(operator);
   for (const width of [390, 1365]) {
@@ -15,12 +73,8 @@ test('keeps print controls separated when special requests expand', async ({ ope
     await form.getByLabel('Special request').check();
     const option = form.getByLabel('Print option', { exact: true });
     expect(await option.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(40);
-    const gap = await form.evaluate(card => {
-      const submit = card.querySelector('.request-form > button[type=submit]')!;
-      const editor = card.querySelector('.operation-panel')!;
-      return editor.getBoundingClientRect().top - submit.getBoundingClientRect().bottom;
-    });
-    expect(gap).toBeGreaterThanOrEqual(12);
+    await expect(operator.getByText('Manage print options')).toBeHidden();
+    await expect(form.getByRole('group', { name: 'Request summary' })).toBeVisible();
     await expectMaterialField(form);
   }
   await operator.getByRole('link', { name: 'Model links', exact: true }).click();
@@ -56,7 +110,7 @@ async function submit(page: Page, fileName: string, note: string) {
   const result = await response;
   expect(result.status()).toBe(201);
   const body = await result.json() as { request: { id: string } };
-  await expect(page.getByText(`Request ${body.request.id} submitted`, { exact: false })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Track this print' })).toHaveAttribute('href', `/requests#request-${body.request.id}`);
   return body.request.id;
 }
 
@@ -131,7 +185,7 @@ for (const mobile of [false, true]) {
 
       const first = await submit(page, 'part 01.stl', `queue first ${suffix}`);
       await page.getByRole('link', { name: 'Requests', exact: true }).click();
-      await expect(page.locator('.request-card').filter({ hasText: `Request ${first}` })).toBeVisible();
+      await expect(page.locator(`#request-${first}`)).toBeVisible();
       await openProject(page);
       const second = await submit(page, 'part 02.stl', `queue second ${suffix}`);
       await openProject(page);
@@ -139,7 +193,7 @@ for (const mobile of [false, true]) {
       await openProject(page);
       const canceled = await submit(page, 'part 02.stl', `cancel ${suffix}`);
       await page.getByRole('link', { name: 'Requests', exact: true }).click();
-      const canceledCard = page.locator('.request-card').filter({ hasText: `Request ${canceled}` });
+      const canceledCard = page.locator(`#request-${canceled}`);
       await canceledCard.getByRole('button', { name: 'Cancel request' }).click();
       await canceledCard.getByRole('button', { name: 'Confirm cancel' }).click();
       await expect(canceledCard.getByText('Canceled', { exact: true })).toBeVisible();
@@ -147,9 +201,10 @@ for (const mobile of [false, true]) {
       const operatorPage = await operator.newPage();
       await signIn(operatorPage, 'syntheticoperator');
       await operatorPage.getByRole('link', { name: 'Queue', exact: true }).click();
-      const firstCard = operatorPage.locator('.request-card').filter({ hasText: `Request ${first}` });
-      const secondCard = operatorPage.locator('.request-card').filter({ hasText: `Request ${second}` });
-      const declinedCard = operatorPage.locator('.request-card').filter({ hasText: `Request ${declined}` });
+      const firstCard = operatorPage.locator(`#request-${first}`);
+      const secondCard = operatorPage.locator(`#request-${second}`);
+      const declinedCard = operatorPage.locator(`#request-${declined}`);
+      await firstCard.getByText('Details and files', { exact: true }).click();
       await firstCard.getByLabel('Operator note').fill('Ready for slicing');
       await firstCard.getByRole('button', { name: 'Approve and queue' }).click();
       await expect(firstCard.getByText('Queued', { exact: true })).toBeVisible();
@@ -161,7 +216,8 @@ for (const mobile of [false, true]) {
       await expect(declinedCard.getByText('Declined', { exact: true })).toBeVisible();
       await operatorPage.getByRole('button', { name: 'Active work' }).click();
 
-      await operatorPage.getByRole('button', { name: `Move ${second} earlier` }).click();
+      await secondCard.getByRole('button', { name: `Move Desk Tray ${second.slice(0, 8)} earlier` }).click();
+      await expect(secondCard.getByRole('button', { name: 'Choose next' })).toBeDisabled();
       await operatorPage.getByRole('button', { name: 'Save queue order' }).click();
       await expect(operatorPage.getByText('Queue order saved.')).toBeVisible();
       const order = await operator.request.get(new URL('/api/requests/queue', baseURL).href);
@@ -179,7 +235,7 @@ for (const mobile of [false, true]) {
       await secondCard.getByLabel('Operator note').fill('Fixture filament ran out');
       await secondCard.getByRole('button', { name: 'Record failure' }).click();
       await secondCard.getByRole('button', { name: 'Confirm fail' }).click();
-      await expect(operatorPage.getByRole('region', { name: 'Blocked' }).getByRole('article', { name: `Desk Tray · Request ${second}` })).toBeVisible();
+      await expect(operatorPage.getByRole('region', { name: 'Needs attention' }).locator(`#request-${second}`)).toBeVisible();
       await secondCard.getByRole('button', { name: 'Retry print' }).click();
       await secondCard.getByRole('button', { name: 'Choose next' }).click();
       await secondCard.getByRole('button', { name: 'Mark printing' }).click();
@@ -189,8 +245,9 @@ for (const mobile of [false, true]) {
       await expect(secondCard.getByText('Completed', { exact: true })).toBeVisible();
 
       await page.getByRole('button', { name: 'Refresh' }).click();
-      const finishedCard = page.locator('.request-card').filter({ hasText: `Request ${second}` });
+      const finishedCard = page.locator(`#request-${second}`);
       await expect(finishedCard.getByText('Completed', { exact: true })).toBeVisible();
+      await finishedCard.getByText('Details and files', { exact: true }).click();
       const selectedDownload = finishedCard.getByRole('link', { name: 'Download version' });
       await expect(selectedDownload).toHaveAttribute('href', /versionId=/);
       const exactHref = await selectedDownload.getAttribute('href');
@@ -201,7 +258,7 @@ for (const mobile of [false, true]) {
       await expect(finishedCard.getByText(/failed · Unassigned.*Fixture filament ran out/)).toBeVisible();
       await expect(finishedCard.getByText(/completed · Unassigned/)).toBeVisible();
       await expect(finishedCard.getByText('by syntheticoperator').last()).toBeVisible();
-      await expect(page.locator('.request-card').filter({ hasText: `Request ${declined}` })
+      await expect(page.locator(`#request-${declined}`)
         .getByText('Declined', { exact: true })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       expect(await operatorPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -248,7 +305,8 @@ test('missing managed bytes fail exact download without substituting a file', as
     await rename(original, staged);
     moved = true;
     await page.getByRole('link', { name: 'Requests', exact: true }).click();
-    const card = page.locator('.request-card').filter({ hasText: `Request ${id}` });
+    const card = page.locator(`#request-${id}`);
+    await card.getByText('Details and files', { exact: true }).click();
     const link = card.getByRole('link', { name: 'Download version' });
     await expect(link).toHaveAttribute('href', `/api/catalog/assets/${selected.assetId}/download?versionId=${selected.versionId}`);
     const version = (await link.getAttribute('href'))!;

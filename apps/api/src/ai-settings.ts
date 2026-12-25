@@ -132,13 +132,13 @@ export function registerAiSettings(server: FastifyInstance, service: AiSettingsS
     try { return await action(); } catch (error) { return reply.code(error instanceof AiError ? error.status : 503).send({ error: error instanceof AiError ? error.message : 'AI settings could not be updated. Try again.' }); }
   }
   server.put<{ Params: { id: string }; Body: AiProviderUpdate & { expectedRevision: number } }>('/admin/ai/providers/:id', {
-    ...options, bodyLimit: 16384, schema: { params, body: update },
+    preHandler: auth.recentOperator, bodyLimit: 16384, schema: { params, body: update },
   }, (request, reply) => respond(reply, () => service.save(request.body.expectedRevision, request.params.id, request.body)));
   server.post<{ Params: { id: string }; Body: { expectedRevision: number } }>('/admin/ai/providers/:id/models', {
     ...options, schema: { params, body: { type: 'object', additionalProperties: false, required: ['expectedRevision'], properties: { expectedRevision: revision } } },
   }, (request, reply) => respond(reply, () => service.refreshModels(request.body.expectedRevision, request.params.id)));
   server.delete<{ Params: { id: string }; Body: { expectedRevision: number } }>('/admin/ai/providers/:id', {
-    ...options, schema: { params, body: { type: 'object', additionalProperties: false, required: ['expectedRevision'], properties: { expectedRevision: revision } } },
+    preHandler: auth.recentOperator, schema: { params, body: { type: 'object', additionalProperties: false, required: ['expectedRevision'], properties: { expectedRevision: revision } } },
   }, (request, reply) => respond(reply, () => service.remove(request.body.expectedRevision, request.params.id)));
   server.put<{ Body: { expectedRevision: number; providerId: string | null } }>('/admin/ai/default', {
     ...options, schema: { body: { type: 'object', additionalProperties: false, required: ['expectedRevision', 'providerId'], properties: { expectedRevision: revision, providerId: { anyOf: [identifier, { type: 'null' }] } } } },

@@ -1,0 +1,1 @@
+ALTER TABLE "import_submissions" ADD COLUMN "withdrawn_at" timestamp with time zone;

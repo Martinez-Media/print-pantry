@@ -91,7 +91,8 @@ it('loads lazily and truthfully blocks unconfigured storage', async () => {
   const { fetchMock } = setup({ configured: false });
   expect(fetchMock).not.toHaveBeenCalled();
   await open();
-  expect(screen.getByText(/Set IMPORT_STORAGE_ROOT and MANAGED_LIBRARY_ROOT/)).toBeTruthy();
+  expect(screen.getByText(/Ask the host to configure upload and library folders/)).toBeTruthy();
+  expect(screen.queryByText(/IMPORT_STORAGE_ROOT|MANAGED_LIBRARY_ROOT/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Prepare import' })).toBeNull();
 });
 
@@ -114,32 +115,46 @@ it('prepares, uploads ZIP and regular files sequentially, then explicitly proces
   expect(headers.get('Content-Type')).toBe('application/octet-stream');
   expect(headers.get('X-Expected-Operator')).toBe('operator-1');
   expect(calls.some((call) => call.path.endsWith('/plan'))).toBe(false);
-  expect((screen.getByRole('button', { name: 'Process files' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByLabelText('Project title')).toHaveProperty('value', 'assembly');
   fireEvent.change(screen.getByLabelText('Project title'), { target: { value: 'My assembly' } });
   fireEvent.change(screen.getByLabelText('Category (optional)'), { target: { value: 'Workshop/Tools' } });
   fireEvent.change(screen.getByLabelText('Tags (comma-separated)'), { target: { value: 'useful, workshop' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Process files' }));
-  await screen.findByRole('button', { name: 'Publish to managed library' });
+  fireEvent.click(screen.getByRole('button', { name: 'Review files' }));
+  await screen.findByRole('button', { name: 'Publish to library' });
   expect(calls.find((call) => call.path.endsWith('/plan'))?.body).toMatchObject({
     expectedRevision: 4, metadata: { name: 'My assembly', category: 'Workshop/Tools', tags: ['useful', 'workshop'] },
   });
   expect(screen.getByText('Keep assembly dependencies together.')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Publish to managed library' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Publish to library' }));
   expect((await screen.findByRole('link', { name: 'View library project' })).getAttribute('href')).toBe('/projects/123');
   expect(calls.find((call) => call.path.endsWith('/publish'))?.body).toEqual({ expectedRevision: 5, confirmDuplicates: false });
 });
 
-it('retains upload keys and remaining selections for a failed upload retry', async () => {
+it('retains upload keys and remaining selections for a failed quick review retry', async () => {
   const { calls } = setup({ prepared: true, failUpload: true });
   await open();
   fireEvent.change(screen.getByLabelText('Files or ZIP archives'), { target: { files: [new File(['mesh'], 'tray.stl')] } });
-  fireEvent.click(screen.getByRole('button', { name: 'Upload selected files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review files' }));
   await screen.findByText('Upload connection lost');
-  fireEvent.click(screen.getByRole('button', { name: 'Upload selected files' }));
-  await screen.findByText('tray.stl · 1 files · 10 bytes');
+  fireEvent.click(screen.getByRole('button', { name: 'Review files' }));
+  await screen.findByRole('button', { name: 'Publish to library' });
+  expect(calls.find(c => c.path.endsWith('/plan'))?.body).toMatchObject({ metadata: { name: 'tray' } });
   const uploads = calls.filter((call) => call.path.includes('/files?'));
   expect(uploads).toHaveLength(2);
   expect(uploads[0].path).toBe(uploads[1].path);
+});
+
+it('keeps the file selection and retry key when the session ends during review', async () => {
+  const { fetchMock, onChanged } = setup({ prepared: true });
+  await open();
+  fetchMock.mockResolvedValueOnce(response({ error: 'Sign in again' }, 401));
+  fireEvent.change(screen.getByLabelText('Files or ZIP archives'), { target: { files: [new File(['mesh'], 'tray.stl')] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Review files' }));
+  await screen.findByText('Sign in again');
+  expect(onChanged).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Review files' }));
+  await screen.findByRole('button', { name: 'Publish to library' });
+  expect(fetchMock.mock.calls[1][0]).toBe(fetchMock.mock.calls[2][0]);
 });
 
 it('continues after a confirmed replay at the refreshed revision but stops on unrelated changes', async () => {
@@ -198,7 +213,7 @@ it.each([400, 413, 502])('reports the HTTP status instead of a browser JSON pars
   fireEvent.change(screen.getByLabelText('Files or ZIP archives'), { target: { files: [new File(['zip'], 'Holder | Kobalt & More.zip')] } });
   fireEvent.click(screen.getByRole('button', { name: 'Upload selected files' }));
   expect((await screen.findByRole('alert')).textContent).toContain(`HTTP ${status}`);
-  expect(screen.getByRole('alert').textContent).toContain('API/proxy logs and upload limits');
+  expect(screen.getByRole('alert').textContent).not.toMatch(/API\/proxy|JSON/);
   expect(screen.getByText('Holder | Kobalt & More.zip (3 bytes)')).toBeTruthy();
 });
 
@@ -228,7 +243,7 @@ it('requires saving every edit and explicitly confirming duplicates before publi
   await open();
   expect(screen.queryByRole('link', { name: 'Other tray' })).toBeNull();
   expect(screen.getByText(/Other tray.*migration required/)).toBeTruthy();
-  const publish = () => screen.getByRole('button', { name: 'Publish to managed library' }) as HTMLButtonElement;
+  const publish = () => screen.getByRole('button', { name: 'Publish to library' }) as HTMLButtonElement;
   expect(publish().disabled).toBe(true);
   fireEvent.click(screen.getByRole('checkbox', { name: /I reviewed the duplicates/ }));
   expect(publish().disabled).toBe(false);
@@ -255,7 +270,7 @@ it('removes an active upload and invalidates its plan while explaining original 
   fireEvent.click(screen.getByRole('button', { name: 'Remove tray.stl' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Save plan' })).toBeNull());
   expect(calls.find((call) => call.init?.method === 'DELETE')?.body).toEqual({ expectedRevision: 1 });
-  expect(screen.queryByRole('button', { name: 'Publish to managed library' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Publish to library' })).toBeNull();
   expect(screen.getByText(/Originals are retained for recovery/)).toBeTruthy();
 });
 
@@ -298,7 +313,7 @@ it('keeps destination-conflict plans editable and saves the corrected paths', as
   await open();
   expect(screen.getByText('Resolve destination conflicts before publishing: models/tray.stl')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Proposed path for tray.stl'), { target: { value: 'models/renamed-tray.stl' } });
-  expect((screen.getByRole('button', { name: 'Publish to managed library' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Publish to library' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Save plan' }));
   await waitFor(() => expect(calls.find((call) => call.path.endsWith('/plan'))?.body?.files).toEqual([{ id: 'file-1', path: 'models/renamed-tray.stl', include: true }]));
 });
@@ -314,6 +329,7 @@ const groupedPlan: ImportPlan = {
 it('groups editable selections and moves files between sections without losing saved selection edits', async () => {
   const { calls } = setup({ prepared: true, plan: groupedPlan });
   await open();
+  expect(screen.getByText(/1 included · 1 excluded · 1 warning/)).toBeTruthy();
   const included = () => screen.getByRole('region', { name: 'Included files' });
   const excluded = () => screen.getByRole('region', { name: 'Excluded files' });
   expect(within(included()).getByRole('heading', { name: 'Included (1)' })).toBeTruthy();
@@ -332,6 +348,16 @@ it('groups editable selections and moves files between sections without losing s
   expect(within(excluded()).getByRole('heading', { name: 'Excluded (1)' })).toBeTruthy();
   expect(within(excluded()).getByRole('checkbox', { name: 'Include __MACOSX/._tray.stl' })).toHaveProperty('checked', false);
   expect(screen.getByText('Unsaved changes. Save plan before publishing.')).toBeTruthy();
+});
+
+it('keeps an existing layout intact until the operator chooses to change the uploads', async () => {
+  const { calls } = setup({ prepared: true, plan: groupedPlan });
+  await open();
+  expect(screen.queryByRole('button', { name: 'Review files' })).toBeNull();
+  fireEvent.change(screen.getByLabelText('Project title'), { target: { value: 'New title' } });
+  expect(screen.getByLabelText('Files or ZIP archives').matches(':disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Remove tray.stl' })).toHaveProperty('disabled', true);
+  expect(calls.filter(call => call.init?.method)).toHaveLength(0);
 });
 
 it('separates included and excluded files in the read-only published plan without per-file status descriptors', async () => {

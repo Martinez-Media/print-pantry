@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
-import { createPreviewWorker } from './preview-worker.js';
+import { createPreviewWorker, previewQueue } from './preview-worker.js';
 import { createPool, runMigrations } from '@print-pantry/db';
 import type { ImportIntakeResult, ImportMetadata, ImportRequest } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
@@ -283,6 +283,34 @@ function storageRecoveryTests() {
 }
 
 describe('operator manual import lifecycle', () => {
+  it('publishes local files without a public source, retaining content duplicate checks and safe replay', async () => {
+    const start = async () => {
+      const created = await server.inject({
+        method: 'POST', url: '/imports/local', headers: { ...headers(), 'x-expected-operator': users[0].id },
+        payload: { title: metadata.name, submissionKey: randomUUID() },
+      });
+      expect(created.statusCode).toBe(201);
+      const id = created.json().request.id;
+      requestIds.push(id);
+      await prepare(id);
+      const bytes = Buffer.concat([stl, Buffer.from(token)]);
+      expect((await upload(id, 'local.stl', bytes)).statusCode).toBe(200);
+      return id;
+    };
+    const id = await start();
+    expect((await plan(id)).json().intake.plan.duplicates).toEqual([]);
+    const published = (await publish(id, false)).json<ImportIntakeResult>();
+    expect(published.projectId).toBeTruthy();
+    expect((await publish(id, false)).json().projectId).toBe(published.projectId);
+    const manifest = await readFile(join(managedRoot, published.intake.publishedPath!, 'project.json'), 'utf8');
+    expect(JSON.parse(manifest).source).toBeNull();
+    expect((await pool.query('SELECT source_url FROM projects WHERE id=$1', [published.projectId])).rows).toEqual([{ source_url: null }]);
+    expect((await pool.query('SELECT 1 FROM project_sources WHERE project_id=$1', [published.projectId])).rowCount).toBe(0);
+    const second = await start();
+    expect((await plan(second)).json().intake.plan.duplicates).toMatchObject([{ projectId: published.projectId, matchingFiles: 1 }]);
+    expect((await publish(second, false)).statusCode).toBe(409);
+  });
+
   it('refuses a batch continuation for a different operator before storing any bytes', async () => {
     const id = await accepted();
     await prepare(id);
@@ -298,7 +326,8 @@ describe('operator manual import lifecycle', () => {
   });
 
   it('prepares both poster variants after commit without waiting for a browser, then reuses them on restart', async () => {
-    const previews = createPreviewWorker(pool);
+    // Only publication should populate this cache. The restart below scans the full catalog.
+    const previews = previewQueue(async () => []);
     const enqueue = vi.spyOn(previews, 'enqueue');
     const config = { ...options, importStorage: { intakeRoot, managedRoot } };
     const app = buildServer(pool, { ...config, previews });

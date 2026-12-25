@@ -5,6 +5,11 @@ expand **Printer status and filament**. Reports alone never change printer avail
 request status, print attempts or queue order. There is no discovery, cloud
 login, command topic, snapshot request or printer control.
 
+**Queue → Workshop status** (`/workshop`) is a read-only display for a signed-in
+operator. It shows report freshness, progress and AMS slots without print controls.
+It is not a public kiosk or a separate permission level. Do not leave an
+operator session unattended on a shared device.
+
 Monitoring is **off by default**. Only the API process reads configuration.
 `GET /api/printer-status` is operator-only and not cacheable. It returns
 `{ "printers": [] }` when disabled. When enabled, observations are keyed by
@@ -18,7 +23,9 @@ choose **Settings → Materials & colors → Import from AMS** and select a prin
 Select the colors to save. Edit the suggested names if needed: the printer
 reports RGB values, not the manufacturer's color names. Mark individual
 colors **Available for requests** or choose **Offer all selected colors**.
-Otherwise, only operators see them. Importing does not keep swatches in sync
+Otherwise, only operators see them. Saved, offered and currently loaded are
+separate: a disconnected printer cannot confirm which colors are loaded.
+Importing does not keep swatches in sync
 with later spool changes.
 
 Repeated material/RGB pairs, existing swatches and incomplete readings are

@@ -129,11 +129,11 @@ function ProjectOrganization({ project, busy, readOnly, preserve, onSave, onDirt
 export function LibraryImport({ request }: { request: Request }) {
   const [params, setParams] = useSearchParams();
   const id = params.get('session');
-  return <ImportWorkspace key={id ?? ''} id={id} request={request} onStart={(session) => setParams({ session })} />;
+  return <ImportWorkspace key={id ?? ''} id={id} resume={params.has('resume')} request={request} onStart={(session) => setParams({ session })} />;
 }
 
-function ImportWorkspace({ id, request, onStart }: {
-  id: string | null; request: Request; onStart: (id: string) => void;
+function ImportWorkspace({ id, resume, request, onStart }: {
+  id: string | null; resume: boolean; request: Request; onStart: (id: string) => void;
 }) {
   const [session, setSession] = useState<LegacyImportSession | null>(null);
   const [recent, setRecent] = useState<LegacyImportSessions | null>(null);
@@ -273,15 +273,23 @@ function ImportWorkspace({ id, request, onStart }: {
       aria-current={(selecting || !session ? 0 : organized ? 2 : 1) === index ? 'step' : undefined}><span>{index + 1}</span>{label}</li>)}</ol>
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     {loading ? <p role="status">Loading import…</p> : !session && id ? <button type="button" className="button button-outline" onClick={() => setLoadRevision((value) => value + 1)}><RefreshCw size={16} /> Retry loading import</button> : !session ? <>
+      {resume && recent && !recent.sessions.length && <p role="status">No saved imports. Browse folders below to start one.</p>}
+      {Boolean(recent?.sessions.length) && <details className="legacy-recent" open={resume}>
+        <summary>Resume an import ({recent?.sessions.length})</summary>
+        <p className="small-note quiet">Open a saved import to continue, verify published copies or restore original locations.</p>
+        <ul>{recent?.sessions.map(item => <li key={item.id}>
+          <Link to={`?session=${encodeURIComponent(item.id)}`}>{labels[item.state]} · {item.projectCount} {item.projectCount === 1 ? 'project' : 'projects'} · {new Date(item.updatedAt).toLocaleString()}</Link>
+        </li>)}</ul>
+      </details>}
+      {!recent && error && <button type="button" className="button button-outline" onClick={() => setLoadRevision(value => value + 1)}>Retry saved imports</button>}
       <div className="legacy-start"><FolderOpen size={36} /><h2>Choose from your legacy folders</h2>
         <label className="legacy-scope">Start in a folder (optional)<input value={scope} onChange={(event) => setScope(event.target.value)}
           disabled={busy} maxLength={4096} placeholder="e.g. Home/Workshop" aria-describedby="legacy-scope-help" /></label>
         <p id="legacy-scope-help" className="small-note quiet">Enter a path relative to the legacy library, or leave blank to browse all folders.</p>
         <button className="button button-primary" type="button" disabled={busy || recent?.configured === false} onClick={() => void start()}><FolderOpen size={18} /> {busy ? 'Reading folders…' : 'Browse folders'}</button>
         <p className="small-note quiet">Original files stay unchanged.</p>
-        {recent?.configured === false && <p role="status">Legacy library storage is not configured.</p>}
+        {recent?.configured === false && <p role="status">Ask your server administrator to connect the old library folder before browsing.</p>}
       </div>
-      {Boolean(recent?.sessions.length) && <section className="legacy-recent"><h2>Recent imports</h2><ul>{recent?.sessions.map((item) => <li key={item.id}><Link to={`?session=${item.id}`}>{new Date(item.updatedAt).toLocaleString()}</Link><span>{labels[item.state]} · {item.projectCount} projects</span></li>)}</ul></section>}
     </> : selecting ? <>
       <div className="legacy-selection"><div className="legacy-browser"><div className="legacy-tree-toolbar">
         <label className="legacy-search"><Search size={18} /><input type="search" aria-label="Find folders or files" placeholder="Find folders or files" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
@@ -311,7 +319,11 @@ function ImportWorkspace({ id, request, onStart }: {
         <h3>{publicationState === 'published' ? 'Published to the managed library' : publicationState === 'rolled_back' ? 'Original locations restored' : 'Managed publication'}</h3>
         <p className="small-note">{publicationState === 'publishing' ? `Publishing ${progress?.published ?? session.publication?.projects.length ?? 0} of ${session.projects.length} projects…`
           : publicationState === 'rolling_back' ? 'Verifying originals and restoring catalog locations…'
-          : publicationState === 'rolled_back' ? 'Managed and recovery copies remain on disk.' : 'Publication verifies the prepared copies before switching catalog locations. Original files stay untouched.'}</p>
+          : publicationState === 'rolled_back' ? 'Managed and recovery copies remain on disk.'
+          : publicationState === 'published' ? 'Verify the copies here. To remove these projects from the managed library, restore their original locations.'
+          : publicationState === 'publication_failed' ? 'Check the error below. Verify any published copies before you resume publication or restore original locations.'
+          : publicationState === 'rollback_failed' ? 'Restoration stopped. Check the error and the remaining published projects before retrying the restore.'
+          : 'Publication verifies the prepared copies before switching catalog locations. Original files stay untouched.'}</p>
         {session.publication?.error && <p className="notice notice-error" role="alert">{session.publication.error}</p>}
         <div className="library-management-actions">
           {(!publicationState || publicationState === 'publication_failed') && <button className="button button-primary" type="button" disabled={busy} onClick={() => void command('publish')}>
@@ -329,6 +341,8 @@ function ImportWorkspace({ id, request, onStart }: {
           <ul>{report.projects.filter((item) => !item.verified).map((item) => <li key={item.key}>{item.sourcePath}: {item.issue}</li>)}</ul></div>}
       </section>}
       {dirtyKeys.size > 0 && <p className="small-note" role="status">Save project changes before preparing files.</p>}
+      {blocked && !organized && <p className="small-note" role="status">Resolve any blockers and review ambiguous file matches below before preparing files.</p>}
+      {selectedCount > 0 && <p className="small-note" role="status">Apply selected changes or keep all current names before preparing files.</p>}
       {session.state === 'planned' && <AiOrganization session={session} request={request} disabled={busy || dirtyKeys.size > 0} onSession={updateSession} onBusyChange={setAiBusy} actions={<>
         <button className="button button-outline" type="button" disabled={aiDisabled || !proposal || !changedFiles.length && !changedMetadata.length} onClick={() => { if (proposal) setSelectedAi({ requestId: proposal.requestId, fileIds: changedFiles, metadataKeys: changedMetadata }); }}><ListChecks size={16} /> Select all AI changes</button>
         <button className="button button-quiet" type="button" disabled={aiDisabled || !selectedCount} onClick={() => { if (proposal) setSelectedAi({ requestId: proposal.requestId, fileIds: [], metadataKeys: [] }); }}><RotateCcw size={16} /> Keep all current</button>

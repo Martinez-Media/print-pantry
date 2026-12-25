@@ -236,17 +236,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const galleryLink = (name: string) => screen.findByRole('link', { name: `Open ${name} · Available` });
+
+async function openDesk() {
+  fireEvent.click(await galleryLink('Desk Organizer'));
+  await screen.findByRole('heading', { name: 'Desk Organizer' });
+}
+
+async function manageDesk() {
+  await openDesk();
+  fireEvent.click(screen.getByRole('button', { name: 'Manage project' }));
+}
+
+function chooseFiles() {
+  fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'files' } });
+}
+
 it('signs in and shows the authenticated image-first catalog', async () => {
   const { calls } = await signIn();
-  expect(await screen.findByRole('button', { name: 'Open Desk Organizer' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Open Ceramic Vase' })).toBeTruthy();
+  expect((await galleryLink('Desk Organizer')).getAttribute('href')).toBe('/projects/desk-organizer');
+  expect(await galleryLink('Ceramic Vase')).toBeTruthy();
   expect(screen.getByText('13 projects')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
   const initialQuery = new URL(calls.find(({ path }) => path.startsWith('/api/catalog/projects?'))!.path, 'http://localhost').searchParams;
   expect(initialQuery.has('category')).toBe(false);
   expect(initialQuery.has('fileType')).toBe(false);
   fireEvent.click(screen.getAllByRole('button', {name: 'Search for tag organizer'})[0]);
-  await screen.findByRole('button', {name: 'Open Search result'});
+  await galleryLink('Search result');
   expect(calls.some(({path}) => path.includes('q=organizer'))).toBe(true);
 });
 
@@ -305,7 +321,7 @@ it('searches, filters, and appends more projects without replacing the grid', as
   const { calls } = await signIn();
   fireEvent.change(screen.getByRole('textbox', { name: 'Search projects' }), { target: { value: 'basket' } });
   fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-  expect(await screen.findByRole('button', { name: 'Open Search result' })).toBeTruthy();
+  expect(await galleryLink('Search result')).toBeTruthy();
   await waitFor(() => expect(calls.some(({ path }) => new URL(path, 'http://localhost').searchParams.get('q') === 'basket')).toBe(true));
 
   fireEvent.change(screen.getByRole('combobox', { name: 'Filter by category' }), { target: { value: 'Home' } });
@@ -314,19 +330,41 @@ it('searches, filters, and appends more projects without replacing the grid', as
   await waitFor(() => expect(calls.some(({ path }) => new URL(path, 'http://localhost').searchParams.get('fileType') === 'mesh')).toBe(true));
 
   fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-  expect(await screen.findByRole('button', { name: 'Open Desk Organizer' })).toBeTruthy();
+  expect(await galleryLink('Desk Organizer')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
-  expect(await screen.findByRole('button', { name: 'Open Reading Lamp' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Open Desk Organizer' })).toBeTruthy();
+  expect(await galleryLink('Reading Lamp')).toBeTruthy();
+  expect(await galleryLink('Desk Organizer')).toBeTruthy();
   expect(screen.getByText('All 13 projects loaded')).toBeTruthy();
   expect(screen.queryByRole('navigation', { name: 'Project pages' })).toBeNull();
   expect(calls.some(({ path }) => new URL(path, 'http://localhost').searchParams.get('page') === '2')).toBe(true);
 });
 
+it('restores applied URL filters, gallery focus and scroll on return from a project', async () => {
+  window.history.replaceState({}, '', '/?q=desk&category=Home&fileType=mesh');
+  const { calls } = await signIn();
+  const link = await galleryLink('Search result');
+  expect(screen.getByLabelText('Search projects')).toHaveProperty('value', 'desk');
+  expect(calls.some(c => c.path.includes('q=desk&page=1&pageSize=12&category=Home&fileType=mesh'))).toBe(true);
+  vi.stubGlobal('scrollY', 530);
+  const scroll = vi.fn();
+  vi.stubGlobal('scrollTo', scroll);
+  link.focus();
+  fireEvent.click(link);
+  await waitFor(() => expect(document.activeElement?.id).toBe('detail-title'));
+  vi.stubGlobal('scrollY', 0);
+  fireEvent.click(screen.getByRole('button', { name: 'All projects' }));
+  expect(await galleryLink('Search result')).toBe(document.activeElement);
+  expect(window.location.search).toBe('?q=desk&category=Home&fileType=mesh');
+  expect(scroll).toHaveBeenLastCalledWith(0, 530);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+  await galleryLink('Desk Organizer');
+  expect(window.location.search).toBe('');
+});
+
 it('shows a naturally ordered project detail with file paths and download actions', async () => {
   await signIn();
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
-  expect(await screen.findByRole('heading', { name: 'Desk Organizer' })).toBeTruthy();
+  await openDesk();
+  fireEvent.click(screen.getByText('Source files and downloads'));
   const requestSection = screen.getByRole('region', { name: 'Request this print' });
   const fileTexts = within(requestSection).getAllByText(/^Parts\/part-/).map((element) => element.textContent);
   expect(fileTexts).toEqual(['Parts/part-2.stl', 'Parts/part-10.stl']);
@@ -408,8 +446,8 @@ it('opens the detail model on demand, cancels stale work, and keeps the selected
 it('keeps file-level exploration available and warns before showing a sampled preview', async () => {
   const workers = mockWorker();
   await signIn();
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
-  await screen.findByRole('heading', { name: 'Desk Organizer' });
+  await openDesk();
+  fireEvent.click(screen.getByText('Source files and downloads'));
   expect(workers).toHaveLength(0);
   expect(screen.getByRole('button', { name: 'View in 3D' })).toBeTruthy();
   const exploreButton = await screen.findByRole('button', { name: 'Explore 3D preview for part-2.stl' });
@@ -425,11 +463,12 @@ it('copies project and file paths when clipboard access succeeds', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   await signIn();
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  await openDesk();
+  fireEvent.click(screen.getByText('Source files and downloads'));
   fireEvent.click(await screen.findByRole('button', { name: 'Copy project path' }));
-  expect(await screen.findByText('project path copied.')).toBeTruthy();
+  expect(await screen.findByText(/project path copied/)).toBeTruthy();
   fireEvent.click(screen.getAllByRole('button', { name: 'Copy file path' })[0]);
-  expect(await screen.findByText('file path copied.')).toBeTruthy();
+  expect(await screen.findByText(/file path copied/)).toBeTruthy();
   expect(writeText).toHaveBeenCalledWith('/print-library/Home/Desk Organizer');
   expect(writeText).toHaveBeenCalledWith('/print-library/Home/Desk Organizer/Parts/part-2.stl');
 });
@@ -440,7 +479,7 @@ it('shows a selectable manual fallback when clipboard writing is rejected', asyn
     value: { writeText: vi.fn().mockRejectedValue(new Error('permission denied')) },
   });
   await signIn();
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  await openDesk();
   fireEvent.click(await screen.findByRole('button', { name: 'Copy project path' }));
   expect((await screen.findByRole('status')).textContent).toContain('Clipboard access was blocked');
   expect((screen.getByRole('textbox', { name: 'Local path to copy manually' }) as HTMLInputElement).value)
@@ -451,8 +490,8 @@ it('sends only changed metadata against the original snapshot and reloads from p
   const { calls, fetchMock } = await signIn('operator');
   expect(screen.queryByRole('button', { name: '↻ Rescan library' })).toBeNull();
   fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
-  await screen.findByRole('button', { name: 'Open Reading Lamp' });
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  await galleryLink('Reading Lamp');
+  await manageDesk();
   fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
   expect((screen.getByRole('button', { name: 'Save metadata' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'New Designer' } });
@@ -465,15 +504,15 @@ it('sends only changed metadata against the original snapshot and reloads from p
   expect(calls.some(({ path }) => path === '/api/catalog/rescan' || path === '/api/catalog/boundaries')).toBe(false);
   fetchMock.mockResolvedValueOnce(jsonResponse(listResponse(1, [{ ...project, name: 'Updated title' }])));
   fireEvent.click(screen.getByRole('link', { name: 'Library' }));
-  await screen.findByRole('button', { name: 'Open Updated title' });
+  await galleryLink('Updated title');
   expect(String(fetchMock.mock.calls.at(-1)?.[0])).toBe('/api/catalog/projects?q=&page=1&pageSize=12');
-  expect(screen.queryByRole('button', { name: 'Open Reading Lamp' })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Open Desk Organizer' })).toBeNull();
+  expect(screen.queryByRole('link', { name: /Open Reading Lamp/ })).toBeNull();
+  expect(screen.queryByRole('link', { name: /Open Desk Organizer/ })).toBeNull();
 });
 
 it('keeps a conflicting draft visible but requires explicit reload before another edit', async () => {
   const { fetchMock } = await signIn('operator');
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  await manageDesk();
   fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
   fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'My draft' } });
   fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Project metadata changed.' }, 409));
@@ -496,8 +535,8 @@ it('keeps a conflicting draft visible but requires explicit reload before anothe
 it('does not expose operator actions to household members', async () => {
   await signIn('requester', { storageKind: 'managed' });
   expect(screen.queryByRole('button', { name: '↻ Rescan library' })).toBeNull();
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
-  expect(await screen.findByRole('heading', { name: 'Desk Organizer' })).toBeTruthy();
+  await openDesk();
+  expect(screen.queryByRole('button', { name: 'Manage project' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Edit metadata' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Add or manage files' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Set project boundary' })).toBeNull();
@@ -505,8 +544,9 @@ it('does not expose operator actions to household members', async () => {
 
 it.each([false, true])('hides boundary actions for managed projects with isBoundary=%s while keeping metadata editing', async (isBoundary) => {
   const { calls } = await signIn('operator', { storageKind: 'managed', isBoundary });
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
-  await screen.findByRole('heading', { name: 'Desk Organizer' });
+  await openDesk();
+  expect(screen.queryByRole('button', { name: 'Edit metadata' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Manage project' }));
   expect(screen.getByRole('button', { name: 'Edit metadata' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Add or manage files' })).toBeTruthy();
   expect(calls.some(({ path }) => path.endsWith('/edits'))).toBe(false);
@@ -517,15 +557,14 @@ it.each([false, true])('hides boundary actions for managed projects with isBound
 
 it('does not expose legacy boundary controls even if an outdated detail response reports legacy storage', async () => {
   await signIn('operator', { storageKind: 'legacy', isBoundary: true });
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
-  await screen.findByRole('heading', { name: 'Desk Organizer' });
+  await manageDesk();
   expect(screen.queryByRole('button', { name: 'Add or manage files' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Remove boundary override' })).toBeNull();
 });
 
 it('keeps both selections when the editor gets a stale file list after a metadata refresh', async () => {
   const { calls, fetchMock } = await signIn('operator', { storageKind: 'managed' });
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  await manageDesk();
   fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
   fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'New designer' } });
   const variant = { ...detail.files[0], id: 'variant', versionId: 'saved', name: 'variant.stl' };
@@ -543,11 +582,12 @@ it('keeps both selections when the editor gets a stale file list after a metadat
   await waitFor(() => expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/catalog/projects/desk-organizer'));
   fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }));
   await screen.findByText('Project metadata saved.');
+  chooseFiles();
   fireEvent.click(screen.getByRole('checkbox', { name: /part-2\.stl.*Small/i }));
   fireEvent.click(screen.getByRole('checkbox', { name: /another\.stl/ }));
   await act(async () => finish(response([variant])));
   fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
-  await screen.findByText(/Request request-1 submitted/);
+  expect((await screen.findByRole('link', { name: 'Track this print' })).getAttribute('href')).toBe('/queue#request-request-1');
   const submit = calls.find(({ path, init }) => path === '/api/requests' && init?.method === 'POST');
   expect(JSON.parse(String(submit?.init?.body)).selected).toEqual([
     { assetId: 'asset-2', versionId: 'version-2' }, { assetId: 'other', versionId: 'new' },
@@ -556,13 +596,14 @@ it('keeps both selections when the editor gets a stale file list after a metadat
 
 it('requires explicit file-version selection and submits a bounded print request', async () => {
   const { calls } = await signIn('requester');
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
-  await screen.findByRole('heading', { name: 'Request this print' });
+  await openDesk();
+  chooseFiles();
   fireEvent.click(screen.getByRole('checkbox', { name: /part-2\.stl.*Small/i }));
   fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '3' } });
   fireEvent.click(await screen.findByLabelText('PETG · Sage'));
   fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
-  expect(await screen.findByText(/Request request-1 submitted/)).toBeTruthy();
+  expect((await screen.findByRole('link', { name: 'Track this print' })).getAttribute('href')).toBe('/requests#request-request-1');
+  expect(screen.getByRole('status').textContent).toContain('3 copies · Parts/part-2.stl · Material: PETG · Sage');
   const submit = calls.find(({ path, init }) => path === '/api/requests' && init?.method === 'POST');
   expect(JSON.parse(String(submit?.init?.body))).toEqual({
     projectId: 'desk-organizer',
@@ -571,6 +612,79 @@ it('requires explicit file-version selection and submits a bounded print request
     quantity: 3,
     preference: { kind: 'swatch', swatchId: 'sage', swatchVersion: 'sage-v1' },
   });
+});
+
+it('refreshes a rejected version without silently selecting the replacement or losing notes', async () => {
+  const { fetchMock, calls } = await signIn();
+  await openDesk();
+  chooseFiles();
+  const file = () => screen.getByRole('checkbox', { name: /part-2\.stl/ });
+  const submit = screen.getByRole('button', { name: 'Submit print request' });
+  fireEvent.click(file());
+  fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'For my desk' } });
+  const fallback = fetchMock.getMockImplementation()!;
+  fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Version unavailable', code: 'file_unavailable' }, 410))
+    .mockImplementation(async (url, init) => {
+      if (url === `/api/catalog/projects/${project.id}`) return jsonResponse({ project: { ...detail,
+        files: detail.files.map(f => f.id === 'asset-2' ? { ...f, versionId: 'version-new' } : f) } });
+      return fallback(url, init);
+    });
+  fireEvent.click(submit);
+  await screen.findByText(/A selected file changed/);
+  expect(submit).toHaveProperty('disabled', true);
+  expect(file()).toHaveProperty('checked', false);
+  expect(screen.getByLabelText('Notes')).toHaveProperty('value', 'For my desk');
+  fireEvent.click(file());
+  fireEvent.click(submit);
+  await screen.findByRole('link', { name: 'Track this print' });
+  const last = calls.find(c => c.path === '/api/requests');
+  expect(JSON.parse(String(last?.init?.body)).selected).toEqual([{ assetId: 'asset-2', versionId: 'version-new' }]);
+});
+
+it('inspects a model separately, adds it explicitly, then clears exact files on switching modes', async () => {
+  const { calls } = await signIn('operator');
+  await openDesk();
+  const summary = screen.getByRole('group', { name: 'Request summary' });
+  fireEvent.change(screen.getByLabelText('3D model'), { target: { value: 'asset-10' } });
+  expect(summary.textContent).toContain('Operator chooses files');
+  expect(screen.queryByRole('checkbox', { name: /part-10/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Use this part' }));
+  expect(document.activeElement?.id).toBe('request-heading');
+  expect(screen.getByRole('checkbox', { name: /part-10/ })).toHaveProperty('checked', true);
+  expect(summary.textContent).toContain('Parts/part-10.stl');
+  expect(summary.textContent).not.toContain('part-2.stl');
+  fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'operator' } });
+  chooseFiles();
+  expect(screen.getByRole('checkbox', { name: /part-10/ })).toHaveProperty('checked', false);
+  expect(screen.getByRole('button', { name: 'Submit print request' })).toHaveProperty('disabled', true);
+  fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'operator' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+  expect((await screen.findByRole('link', { name: 'Track this print' })).getAttribute('href')).toBe('/queue#submission-pending-1');
+  expect(calls.some(c => c.path === '/api/requests')).toBe(false);
+});
+
+it('keeps the selected swatch visible when collapsing 16 colors and pins it to the submitted version', async () => {
+  const { fetchMock, calls } = await signIn();
+  const fallback = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === '/api/print-settings') return jsonResponse({ revision: 4, printers: [],
+      swatches: Array.from({ length: 16 }, (_, index) => ({ id: `swatch-${index}`, version: `v${index}`,
+        color: `Blue ${index}`, hex: '#336699', available: true, material: 'PLA' })) });
+    return fallback(url, init);
+  });
+  await openDesk();
+  const toggle = await screen.findByRole('button', { name: 'Show all 16 colors' });
+  expect(screen.getAllByRole('radio')).toHaveLength(2);
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('radio', { name: /PLA · Blue 15/ }));
+  fireEvent.click(toggle);
+  expect(screen.getAllByRole('radio')).toHaveLength(3);
+  expect(screen.getByRole('radio', { name: /PLA · Blue 15/ })).toHaveProperty('checked', true);
+  expect(screen.getByRole('group', { name: 'Request summary' }).textContent).toContain('PLA · Blue 15');
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+  await screen.findByRole('link', { name: 'Track this print' });
+  const write = calls.find(c => c.path === '/api/fulfillments');
+  expect(JSON.parse(String(write?.init?.body)).preference).toEqual({ kind: 'swatch', swatchId: 'swatch-15', swatchVersion: 'v15' });
 });
 
 it('pages completed requests without dropping active work or fetching the unbounded list', async () => {
@@ -590,19 +704,18 @@ it('pages completed requests without dropping active work or fetching the unboun
   expect(fetchMock.mock.calls.some(([url]) => url === '/api/requests')).toBe(false);
 });
 
-it('opens an owned import link even when the finished print is outside the current history page', async () => {
+it('opens an owned receipt link even when the finished print is outside the current history page', async () => {
   const { fetchMock } = await signIn('requester');
   const fallback = fetchMock.getMockImplementation()!;
   const id = 'cf48e2ae-f235-4501-8e02-c72b01fbd45c';
   fetchMock.mockImplementation(async (url, init) => {
-    if (String(url).startsWith('/api/imports?')) return jsonResponse({ page: 1, pageSize: 12, total: 1, items: [
-      { id: 'import', title: 'Linked print', status: 'imported', submissions: [{ id: 'submission', intent: 'print', printRequestId: id }] },
-    ] });
     if (url === `/api/requests/${id}`) return jsonResponse({ request: { ...printRequestDetail, id, status: 'completed' } });
     return fallback(url, init);
   });
-  fireEvent.click(screen.getByRole('link', { name: 'Requests' }));
-  fireEvent.click(await screen.findByRole('link', { name: `Request ${id}` }));
+  act(() => {
+    window.history.pushState({}, '', `/requests#request-${id}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
   const linked = await screen.findByRole('region', { name: 'Linked request' });
   expect(await within(linked).findByText('Completed')).toBeTruthy();
   expect(within(linked).queryByRole('button', { name: 'Cancel request' })).toBeNull();
@@ -612,6 +725,7 @@ it('shows requester history and permits cancellation before printing', async () 
   const { calls } = await signIn('requester');
   fireEvent.click(screen.getByRole('link', { name: 'Requests' }));
   expect(await screen.findByRole('heading', { name: 'Your requests' })).toBeTruthy();
+  fireEvent.click(screen.getByText('Details and files'));
   expect(screen.getByText('Parts/part-2.stl')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel request' }));
   expect(calls.some(({ init }) => init?.method === 'PATCH')).toBe(false);
@@ -624,7 +738,7 @@ it('shows requester history and permits cancellation before printing', async () 
 
   it('lets a restricted requester submit a recommended set without source paths or versions', async () => {
     const { calls } = await signIn('requester', { restricted: true, recommended: true });
-    fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+    await openDesk();
     await screen.findByRole('option', { name: 'Complete set (recommended)' });
     expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
     expect(screen.queryByText('Parts/part-2.stl')).toBeNull();
@@ -632,7 +746,7 @@ it('shows requester history and permits cancellation before printing', async () 
     expect(screen.queryByRole('button', { name: /3D/ })).toBeNull();
     expect(screen.queryByRole('combobox', { name: '3D model' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
-    await screen.findByText(/Request request-1 submitted/);
+    await screen.findByText('Print request submitted');
     expect(JSON.parse(String(calls.find(c => c.path === '/api/requests' && c.init?.method === 'POST')?.init?.body))).toEqual({
       projectId: project.id, optionId: 'kit', optionVersion: 'kit-v1', quantity: 1, preference: { kind: 'operator' }, submissionKey: expect.any(String),
     });
@@ -647,7 +761,7 @@ it('shows requester history and permits cancellation before printing', async () 
       if (url === `/api/projects/${project.id}/print-options`) await pendingOptions;
       return fallback(url, init);
     });
-    fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+    await openDesk();
     fireEvent.click(await screen.findByLabelText('Special request'));
     fireEvent.change(screen.getByLabelText('Describe your material or color'), { target: { value: 'Flexible blue' } });
     const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Submit print request' });
@@ -655,7 +769,8 @@ it('shows requester history and permits cancellation before printing', async () 
     releaseOptions();
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
-    await screen.findByText(/Submitted for file selection/);
+    expect((await screen.findByRole('link', { name: 'Track this print' })).getAttribute('href')).toBe('/requests#submission-pending-1');
+    expect(screen.getByRole('status').textContent).toContain('An operator will choose the files and review your print.');
     const fulfillments = calls.filter(c => c.path === '/api/fulfillments' && c.init?.method === 'POST');
     expect(fulfillments).toHaveLength(1);
     expect(JSON.parse(String(fulfillments[0].init?.body))).toEqual({
@@ -686,7 +801,7 @@ it('loads detail-only request history when its disclosure opens', async () => {
 it('offers a confirmed decline rather than starting an unprintable legacy queue entry', async () => {
   const { calls } = await signIn('operator', { legacyQueue: true });
   fireEvent.click(screen.getByRole('link', { name: 'Queue' }));
-  const blocked = within(await screen.findByRole('region', {name: 'Blocked'}));
+  const blocked = within(await screen.findByRole('region', {name: 'Queue order'}));
   expect(blocked.queryByRole('button', {name: 'Mark printing'})).toBeNull();
   fireEvent.click(blocked.getByRole('button', {name: 'Decline'}));
   fireEvent.click(blocked.getByRole('button', {name: 'Confirm decline'}));
@@ -703,13 +818,12 @@ it('preserves an unsaved queue draft until it is saved', async () => {
   await screen.findByRole('heading', { name: 'Browse projects' });
   fireEvent.click(screen.getByRole('link', { name: 'Queue' }));
   await screen.findByRole('heading', { name: 'Print queue' });
-  fireEvent.click(screen.getByRole('button', { name: 'Move queue-2 earlier' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Choose next' }));
-  expect(await screen.findByText('Save queue order before choosing the next print.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Move Reading Lamp queue-2 earlier' }));
+  expect(screen.getByRole('button', { name: 'Choose next' })).toHaveProperty('disabled', true);
+  expect(await screen.findByText('Save or discard the new order to update prints.')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Save queue order' })).toBeTruthy();
   expect(api.calls.some(({ path }) => path === '/api/requests/queue/next')).toBe(false);
-  fireEvent.click(screen.getByRole('button', { name: 'Approve and queue' }));
-  expect(await screen.findByText('Save queue order before updating requests.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Approve and queue' })).toHaveProperty('disabled', true);
   expect(api.calls.some(({ path, init }) => path === '/api/requests/request-1' && init?.method === 'PATCH')).toBe(false);
 });
 
@@ -723,7 +837,7 @@ it('refreshes an operator queue after a stale reorder conflict', async () => {
   await screen.findByRole('heading', { name: 'Browse projects' });
   fireEvent.click(screen.getByRole('link', { name: 'Queue' }));
   expect(await screen.findByRole('heading', { name: 'Print queue' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Move queue-2 earlier' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Move Reading Lamp queue-2 earlier' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save queue order' }));
   expect(await screen.findByText('The queue changed elsewhere, so the latest queue has been loaded.')).toBeTruthy();
   const reorder = api.calls.find(({ path, init }) => path === '/api/requests/queue' && init?.method === 'PUT');
@@ -732,7 +846,7 @@ it('refreshes an operator queue after a stale reorder conflict', async () => {
 
 it('requires explicit review when a recommended set changes during submission', async () => {
   const { fetchMock } = await signIn('requester', { restricted: true, recommended: true });
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  await openDesk();
   await screen.findByRole('option', { name: 'Complete set (recommended)' });
   fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Print option changed' }, 409))
     .mockResolvedValueOnce(jsonResponse({ revision: 5, items: [
@@ -744,14 +858,14 @@ it('requires explicit review when a recommended set changes during submission', 
   expect(submit.hasAttribute('disabled')).toBe(true);
   fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'kit' } });
   fireEvent.click(submit);
-  await screen.findByText(/Request request-1 submitted/);
+  await screen.findByText('Print request submitted');
   const writes = fetchMock.mock.calls.filter(([path]) => path === '/api/requests');
   expect(writes.map(([, init]) => JSON.parse(String(init?.body)).optionVersion)).toEqual(['kit-v1', 'kit-v2']);
 });
 
 it('keeps the direct print key after an uncertain response and starts a new intent after success', async () => {
   const { fetchMock } = await signIn('requester', { recommended: true });
-  fireEvent.click(await screen.findByRole('button', { name: 'Open Desk Organizer' }));
+  await openDesk();
   await screen.findByRole('option', { name: 'Complete set (recommended)' });
   const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
   const keys = () => fetchMock.mock.calls.filter(([url]) => url === '/api/requests')
@@ -760,8 +874,9 @@ it('keeps the direct print key after an uncertain response and starts a new inte
   submit();
   await screen.findByText(/Lost response/);
   submit();
-  await screen.findByText(/Request request-1 submitted/);
+  await screen.findByText('Print request submitted');
   expect(keys()).toEqual([expect.any(String), keys()[0]]);
+  fireEvent.click(screen.getByRole('button', { name: 'Request another print' }));
   submit();
   await waitFor(() => expect(keys()).toHaveLength(3));
   expect(keys()[2]).not.toBe(keys()[0]);
@@ -795,16 +910,16 @@ it('discards confirmation and notes if a refresh replaces the running attempt', 
 
 it.each(['filters', 'page'])('starts with a clean catalog when switching accounts after changing %s', async mode => {
   const { calls, fetchMock } = await signIn('operator');
-  await screen.findByRole('button', { name: 'Open Desk Organizer' });
+  await galleryLink('Desk Organizer');
   if (mode === 'filters') {
     fireEvent.change(screen.getByLabelText('Filter by category'), { target: { value: 'Home' } });
     fireEvent.change(screen.getByLabelText('Filter by file type'), { target: { value: 'mesh' } });
     fireEvent.change(screen.getByRole('textbox', { name: 'Search projects' }), { target: { value: 'basket' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-    await screen.findByRole('button', { name: 'Open Search result' });
+    await galleryLink('Search result');
   } else {
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
-    await screen.findByRole('button', { name: 'Open Reading Lamp' });
+    await galleryLink('Reading Lamp');
   }
   fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
   await screen.findByRole('heading', { name: 'Welcome to the pantry' });
@@ -813,10 +928,10 @@ it.each(['filters', 'page'])('starts with a clean catalog when switching account
   fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'member' } });
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test passphrase' } });
   fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-  await screen.findByRole('button', { name: 'Open Desk Organizer' });
+  await galleryLink('Desk Organizer');
   expect(calls.find(c => c.path.startsWith('/api/catalog/projects?'))?.path).toBe('/api/catalog/projects?q=&page=1&pageSize=12');
   expect((screen.getByRole('textbox', { name: 'Search projects' }) as HTMLInputElement).value).toBe('');
-  expect(screen.queryByRole('button', { name: 'Open Reading Lamp' })).toBeNull();
+  expect(screen.queryByRole('link', { name: /Open Reading Lamp/ })).toBeNull();
 });
 
 it('logs out through the household session endpoint', async () => {
