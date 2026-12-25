@@ -3,7 +3,7 @@ import { lstat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
-import { isProjectId, projectIdPattern, isOsMetadata, isExplicitBackup, type ProjectWorkspaceStatus } from '@print-pantry/contracts';
+import { isProjectId, projectIdPattern, type ProjectWorkspaceStatus } from '@print-pantry/contracts';
 import { inTransaction, withLockedClient } from '@print-pantry/db';
 import { Invalid3mfError } from '@print-pantry/indexer';
 import type { createAuth } from './auth.js';
@@ -15,7 +15,7 @@ import { createPreviewLimiter } from './preview-limit.js';
 import { idSchema, revisionSchema } from './print-core.js';
 import { checkRevision, history, ingestProjectEdit, project } from './project-edits.js';
 import { checkFolder, checkName, copyVerified, createFolder, entries, fingerprint, folderName, readStableFile,
-  withFolder, withSubfolder, workspacePrefix, type FolderStorage, type WorkspaceOptions } from './workspace-storage.js';
+  ignoredWorkspaceEntry, withFolder, withSubfolder, workspacePrefix, type FolderStorage, type WorkspaceOptions } from './workspace-storage.js';
 
 type Observation = {
   name: string; stamp: string; since: number; pending: boolean; error: string | null;
@@ -52,10 +52,39 @@ async function status(client: PoolClient, options: WorkspaceOptions, projectId: 
   } : null };
 }
 
+// Resolve collisions against the whole project so separate copies and batch retries agree.
+async function flatNames(client: PoolClient, projectId: string) {
+  const { rows } = await client.query<{ id: string; name: string; project_relative_path: string }>(
+    `SELECT id,name,project_relative_path FROM assets WHERE project_id=$1 AND storage_kind='managed'
+      AND kind IN ('mesh','source') ORDER BY project_relative_path,id`, [projectId]);
+  const used = new Set<string>(), duplicates = new Set<string>();
+  for (const file of rows) {
+    const key = pathKey(file.name);
+    if (used.has(key)) duplicates.add(key);
+    used.add(key);
+  }
+  const names = new Map<string, string>();
+  for (const file of rows) {
+    if (!duplicates.has(pathKey(file.name))) continue;
+    const ext = extname(file.name);
+    const variant = fileVariant(file.project_relative_path)?.replaceAll('/', ' - ');
+    const stem = file.name.slice(0, -ext.length);
+    let name: string, index = 1;
+    do {
+      const label = variant ? `${variant}${index > 1 ? ` ${index}` : ''}` : index;
+      name = `${stem} (${label})${ext}`;
+      index++;
+    } while (used.has(pathKey(name)));
+    used.add(pathKey(name));
+    names.set(file.id, name);
+  }
+  return names;
+}
+
 async function copyPlan(client: PoolClient, projectId: string, sources: Source[], tree: boolean) {
   const { rows } = await client.query<{
-    name: string; project_relative_path: string; relative_path: string; size_bytes: string; mtime_ms: string; content_hash: string;
-  }>(`SELECT a.name,a.project_relative_path,a.relative_path,a.size_bytes,a.mtime_ms,v.content_hash FROM assets a
+    id: string; name: string; project_relative_path: string; relative_path: string; size_bytes: string; mtime_ms: string; content_hash: string;
+  }>(`SELECT a.id,a.name,a.project_relative_path,a.relative_path,a.size_bytes,a.mtime_ms,v.content_hash FROM assets a
     JOIN asset_versions v ON v.id=a.current_version_id AND v.asset_id=a.id
     JOIN unnest($2::uuid[], $3::uuid[]) AS s(asset_id,version_id) ON a.id=s.asset_id AND v.id=s.version_id
     WHERE a.project_id=$1 AND a.storage_kind='managed' AND a.kind IN ('mesh','source')
@@ -65,26 +94,14 @@ async function copyPlan(client: PoolClient, projectId: string, sources: Source[]
   if (rows.length !== sources.length || new Set(sources.map(s => s.assetId.toLowerCase())).size !== sources.length) {
     throw new IntakeError('File version changed or unavailable. Reload the project.', 409);
   }
-  const used = new Set<string>();
+  const names = tree ? undefined : await flatNames(client, projectId);
   const plan = rows.map(file => {
     const size = Number(file.size_bytes);
     if (size <= 0 || size > importLimits.uploadBytes) throw new IntakeError('Choose nonempty models up to 256 MiB each.', 413);
-    const original = file.name;
-    let name = original;
-    if (!tree && rows.filter(other => pathKey(other.name) === pathKey(original)).length > 1) {
-      const ext = extname(original);
-      const variant = fileVariant(file.project_relative_path)?.replaceAll('/', ' - ');
-      const stem = original.slice(0, -ext.length);
-      let index = 1;
-      do {
-        name = `${stem} (${variant ? variant + (index > 1 ? ` ${index}` : '') : index})${ext}`;
-        index++;
-      } while (used.has(pathKey(name)) || rows.some(other => pathKey(other.name) === pathKey(name)));
-    }
-    used.add(pathKey(name));
+    const name = names?.get(file.id) ?? file.name;
     checkName(name);
     const dest = tree ? portablePath(file.project_relative_path) : name;
-    if (basename(dest) !== name || isOsMetadata(dest) || isExplicitBackup(dest) || dest.split('/').some(part => /^[.~$]/.test(part))) {
+    if (basename(dest) !== name || dest.split('/').some(ignoredWorkspaceEntry)) {
       throw new IntakeError('Unsupported workspace path. Choose one folder instead.', 422);
     }
     return { file, size, path: dest, include: true };

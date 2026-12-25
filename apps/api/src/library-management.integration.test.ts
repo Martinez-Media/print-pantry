@@ -423,6 +423,9 @@ describe('read-only library management and saved migration dry runs', () => {
         const command = { expectedRevision: 0, folderId: folder.id };
         for (const file of [original, small, large, cad]) expect(await readFile(join(directory, file.path))).toEqual(file.bytes);
         await writeFile(join(directory, cad.path), 'cube(7);');
+        await mkdir(join(directory, 'models', 'autosave'));
+        await writeFile(join(directory, 'models', 'autosave', 'backup-copy.3mf'), model('ignored'));
+        await writeFile(join(directory, 'models', 'autosave', 'plate.3mf'), model('temporary'));
         await writeFile(join(directory, original.path), model('working changes'));
         await rm(join(directory, small.path));
         expect((await post('copy-files', { ...command, sources })).json().copied).toBe(1);
@@ -439,10 +442,15 @@ describe('read-only library management and saved migration dry runs', () => {
         expect(await readdir(workspaceRoot)).toEqual([folder.relativePath]);
         await symlink(managedRoot, join(directory, 'models', 'link'));
         expect((await post('refresh', { ...command, expectedRevision: 1 })).statusCode).toBe(422);
-        const result = await post('reset', reset);
+        const result = await post('reset', { ...reset, sources: [sources[1]] });
         expect(result.statusCode, result.body).toBe(200);
         const next = result.json().folder;
         expect(next.id).not.toBe(folder.id);
+        const target = { expectedRevision: 1, folderId: next.id };
+        expect(await readFile(join(workspaceRoot, next.relativePath, 'base (Small).stl'))).toEqual(small.bytes);
+        expect((await post('copy', { ...target, ...sources[2] })).statusCode).toBe(200);
+        expect(await readFile(join(workspaceRoot, next.relativePath, 'base (Large).stl'))).toEqual(large.bytes);
+        expect((await post('copy-files', { ...target, sources })).json().copied).toBe(2);
         expect((await readdir(join(workspaceRoot, next.relativePath))).sort()).toEqual([
           'Test plate.3mf', 'base (Large).stl', 'base (Small).stl', 'plate.scad',
         ]);

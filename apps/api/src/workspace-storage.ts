@@ -110,9 +110,13 @@ export async function withFolder<T>(storage: FolderStorage, work: (path: string,
   finally { await directory.close(); }
 }
 
+export function ignoredWorkspaceEntry(name: string) {
+  return isOsMetadata(name) || isExplicitBackup(name) ||
+    /^[.~$]|\.part\.|(?:^|[._ -])(?:tmp|temp|bak|partial|crdownload|autosave)(?:[._ -]|$)/i.test(name);
+}
+
 function candidate(name: string) {
-  return ['mesh', 'source'].includes(classifyLibraryExtension(extname(name))) && !isOsMetadata(name) && !isExplicitBackup(name) &&
-    !/^[.~$]|\.part\.|(?:^|[._ -])(?:tmp|temp|bak|partial|crdownload|autosave)(?:[._ -]|$)/i.test(name);
+  return ['mesh', 'source'].includes(classifyLibraryExtension(extname(name))) && !ignoredWorkspaceEntry(name);
 }
 
 export function checkName(name: string) {
@@ -126,7 +130,7 @@ export function checkName(name: string) {
 export async function withSubfolder<T>(storage: FolderStorage, parent: FileHandle, parts: string[], create: boolean,
   work: (directory: string, handle: FileHandle, verify: () => Promise<void>) => Promise<T>): Promise<T> {
   if (parts.length) {
-    if (storage.layout !== 'tree' || parts.some(part => /^[.~$]/.test(part) || isOsMetadata(part) || isExplicitBackup(part))) {
+    if (storage.layout !== 'tree' || parts.some(ignoredWorkspaceEntry)) {
       throw new IntakeError('Choose one folder for hidden or backup source directories.', 422);
     }
     portablePath(parts.join('/'));
@@ -171,8 +175,8 @@ export async function entries(storage: FolderStorage, root: FileHandle) {
         if (entry.isSymbolicLink()) throw new IntakeError('Remove links from the working folder.', 422);
         if (isOsMetadata(entry.name)) continue;
         if (entry.isDirectory() && storage.layout === 'tree') {
+          if (ignoredWorkspaceEntry(entry.name)) continue;
           portablePath(name);
-          if (/^[.~$]/.test(entry.name) || isExplicitBackup(name)) continue;
           folders.add(key);
           await visit([...parts, entry.name]);
         } else if (!entry.isFile()) {
