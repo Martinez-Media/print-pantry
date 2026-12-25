@@ -71,6 +71,14 @@ describe('MCP requests', () => {
       expect(submitSchema.structuredContent.operation.inputSchema.properties.body.required).toContain('projectId');
       const workspace = await execute('workspace.get', { params: { id: projectId } });
       expect(workspace.structuredContent.status).toBe(200);
+      const reset = await call('discover', { operation: 'workspace.reset' });
+      expect(reset.structuredContent.operation.inputSchema.properties.body).toMatchObject({
+        required: ['expectedRevision', 'folderId'], properties: { layout: { enum: ['flat', 'tree'] } },
+      });
+      const staleCopy = await execute('workspace.copy_files', { params: { id: projectId }, body: {
+        expectedRevision: workspace.structuredContent.data.revision, folderId: randomUUID(), sources: [{ assetId, versionId }],
+      } });
+      expect(staleCopy).toMatchObject({ isError: true, structuredContent: { status: 409 } });
       const denied = await execute('prints.get', { params: { id: 'queue' } });
       expect(denied).toMatchObject({ isError: true, structuredContent: { status: 400 } });
       const search = await execute('catalog.search', { query: { q: 'Desk Lamp' } });
@@ -99,6 +107,7 @@ describe('MCP requests', () => {
     const { mcp, headers, rpc, execute } = mcpFixture(requester.id);
     try {
       expect(await execute('prints.queue')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
+      expect(await execute('workspace.reset')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect((await execute('prints.list')).structuredContent.status).toBe(200);
       expect((await mcp.inject({ url: '/requests', headers })).statusCode).toBe(401);
       expect((await server.inject({ method: 'POST', url: '/mcp', headers, payload: {} })).statusCode).toBe(404);
