@@ -492,6 +492,10 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
         const position = action === 'assign' ? row.queue_position
           : transition.to === 'queued' ? (await queued(client)).length + 1 : null;
         let printer = row.printer;
+        if (action === 'approve' && !printer) {
+          const { rows } = await client.query<Printer>('SELECT * FROM printers WHERE available LIMIT 2');
+          if (rows.length === 1) printer = rows[0];
+        }
         if (action === 'retry' && printer) {
           const existing = await client.query('SELECT 1 FROM printers WHERE id=$1', [printer.id]);
           if (!existing.rowCount) printer = null;
@@ -528,6 +532,9 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
         }
         await history(client, request.params.id, user.id, action, row.status, transition.to,
           row.queue_position, position, action === 'assign' ? printer?.name ?? 'Unassigned' : note);
+        if (action === 'approve' && !row.printer && printer) {
+          await history(client, request.params.id, user.id, 'assign', 'queued', 'queued', position, position, printer.name);
+        }
         return detail(client, user, request.params.id);
       });
       return { request: value, revision };

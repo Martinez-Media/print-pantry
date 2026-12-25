@@ -20,8 +20,8 @@ function renderSettings(connection: PrinterStatus['connection']) {
   };
   vi.stubGlobal('fetch', vi.fn(async (path: string) => Response.json(path === '/api/print-settings' ? settings : { printers: [report] })));
   render(<MemoryRouter initialEntries={['/settings/printers']}><Routes>
-    <Route path="/settings/printers" element={<SettingsPage section="printers" pendingCount={3} />} />
-    <Route path="/settings/materials" element={<SettingsPage section="materials" />} />
+    <Route path="/settings/printers" element={<SettingsPage section="printers" operatorId="op" pendingCount={3} />} />
+    <Route path="/settings/materials" element={<SettingsPage section="materials" operatorId="op" />} />
   </Routes></MemoryRouter>);
 }
 

@@ -40,11 +40,13 @@
   border-block: 1px solid var(--line);
 }
 #project-management .operator-actions { justify-content: start; }
-#project-management :is(.project-file-editor, .source-discovery, .operation-panel) {
+#project-files .project-file-editor,
+#project-management :is(.source-discovery, .operation-panel) {
   margin: .75rem 0 0;
   padding: 0;
   border: none;
 }
+#project-files .project-file-editor { margin-bottom: 1rem; }
 .project-detail .preview-actions { flex-wrap: wrap; }
 .preview-selection {
   justify-content: space-between;

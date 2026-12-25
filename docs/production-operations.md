@@ -518,7 +518,9 @@ To opt in, add `-f compose.workspace.yml` after the production Compose
 file(s) for configuration and startup. Set `PROJECT_WORKSPACE_HOST_PATH`
 to an existing dedicated absolute directory and
 `PROJECT_WORKSPACE_CLIENT_MOUNT_PREFIX` to its separate Mac mount (for
-example `/Volumes/Pantry Work`). Check the host paths are distinct and
+example `/Volumes/Pantry Work`). Operators can override that client path in
+**Settings → Library** for their account in each browser. This does not mount
+the share, move data or change the API's root. Check the host paths are distinct and
 non-nested, including bind aliases. Do not expose legacy, managed or intake
 storage to external writers. Only trusted operators should have access.
 Map the share writer to the API process's effective UID and GID, which
@@ -533,7 +535,8 @@ restore the original mapping or disconnect, enable a fresh folder and move
 verified working copies there manually. Never repoint database identities.
 Disconnect before removing the override; removing it alone pauses polling.
 Interrupted copies may leave hidden temporary files or unregistered folders;
-inspect them offline. The app never purges working folders.
+inspect them offline. The app never purges working folders. Reset starts a
+new folder and retains the old one, so include disconnected folders in backups.
 
 ## Backup and restore verification
 

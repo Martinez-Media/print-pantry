@@ -405,6 +405,54 @@ describe('read-only library management and saved migration dry runs', () => {
       } finally { clock.mockRestore(); await fixture.close(); }
     });
 
+    it('copies pinned 3D sources, tracks nested saves and resets without replacing working files or drafts', async () => {
+      const fixture = await workingFolder();
+      const { owner, original, workspaceRoot, post, status, tick } = fixture;
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        const small = await asset(owner, 'models/Small/base.stl', managedRoot, stl);
+        const large = await asset(owner, 'models/Large/base.stl', managedRoot, Buffer.from('second model'));
+        const cad = await asset(owner, 'models/plate.scad', managedRoot, Buffer.from('cube(5);'));
+        await pool.query("UPDATE assets SET kind='source' WHERE id=$1", [cad.id]);
+        const sources = [original, small, large, cad].map(({ id, versionId }) => ({ assetId: id, versionId }));
+        const start = await post('enable', { expectedRevision: 0, sources, layout: 'tree' });
+        expect(start.statusCode, start.body).toBe(200);
+        const { folder, copied } = start.json();
+        expect(copied).toBe(4);
+        const directory = join(workspaceRoot, folder.relativePath);
+        const command = { expectedRevision: 0, folderId: folder.id };
+        for (const file of [original, small, large, cad]) expect(await readFile(join(directory, file.path))).toEqual(file.bytes);
+        await writeFile(join(directory, cad.path), 'cube(7);');
+        await writeFile(join(directory, original.path), model('working changes'));
+        await rm(join(directory, small.path));
+        expect((await post('copy-files', { ...command, sources })).json().copied).toBe(1);
+        expect(await readFile(join(directory, small.path))).toEqual(stl);
+        expect(await readFile(join(directory, cad.path), 'utf8')).toBe('cube(7);');
+        await tick();
+        clock.mockReturnValue(Date.now() + 11_000);
+        await tick();
+        expect((await list(owner.id)).edits.map(edit => edit.name)).toEqual(['Test plate.3mf']);
+        expect((await post('reset', { ...command, sources })).statusCode).toBe(409);
+        const reset = { ...command, expectedRevision: 1, sources, layout: 'flat' };
+        expect((await post('reset', { ...reset, sources: [{ ...sources[0], versionId: randomUUID() }] })).statusCode).toBe(409);
+        expect((await status()).folder?.id).toBe(folder.id);
+        expect(await readdir(workspaceRoot)).toEqual([folder.relativePath]);
+        await symlink(managedRoot, join(directory, 'models', 'link'));
+        expect((await post('refresh', { ...command, expectedRevision: 1 })).statusCode).toBe(422);
+        const result = await post('reset', reset);
+        expect(result.statusCode, result.body).toBe(200);
+        const next = result.json().folder;
+        expect(next.id).not.toBe(folder.id);
+        expect((await readdir(join(workspaceRoot, next.relativePath))).sort()).toEqual([
+          'Test plate.3mf', 'base (Large).stl', 'base (Small).stl', 'plate.scad',
+        ]);
+        expect((await post('reset', reset)).statusCode).toBe(409);
+        expect(await readFile(join(directory, original.path))).toEqual(model('working changes'));
+        expect(await readFile(original.absolute)).toEqual(original.bytes);
+        expect((await list(owner.id)).revision).toBe(1);
+      } finally { clock.mockRestore(); await fixture.close(); }
+    });
+
     it('rejects overlapping roots, stale file contents, links, nested saves, folder swaps and revoked operators', async () => {
       const fixture = await workingFolder();
       const { workspaceRoot, options, owner, original, post, tick, status } = fixture;

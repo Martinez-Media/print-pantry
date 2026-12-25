@@ -102,9 +102,13 @@ test('copying a Studio name and observing a match never drives the printer or fi
   await operator.getByRole('link', { name: 'Queue', exact: true }).click();
   const card = operator.locator(`#request-${request.id}`);
   const click = (name: string) => card.getByRole('button', { name, exact: true }).click();
+  await expect(card.getByText(`On approval: ${name}`)).toBeVisible();
   await click('Approve and queue');
-  await card.getByLabel('Printer', { exact: true }).selectOption(printerId);
-  await click('Assign printer');
+  await expect(card.getByText(name, { exact: true })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Choose next' })).toBeEnabled();
+  await click('Unassign printer');
+  await expect(card.getByText('Unassigned', { exact: true })).toBeVisible();
+  await click(`Assign to ${name}`);
   await expect(card.getByText(name, { exact: true }).filter({ visible: true })).toBeVisible();
   await click('Choose next');
   await click('Mark printing');

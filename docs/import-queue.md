@@ -563,35 +563,52 @@ to a dedicated existing directory outside legacy, managed and intake storage.
 absolute Mac path, for example `/Volumes/Pantry Work`. See the
 [production setup](production-operations.md#working-folders-upgrade-0021).
 
-1. Open a managed project's file editor and choose **Enable working folder**.
+1. Choose **Workspace** on a managed project. Under **Settings → Library → Workspace
+   path**, optionally enter the absolute path of the mounted share, not a project
+   directory. This browser stores the override separately per operator; clear it
+   to use the server default. It changes displayed and copied paths only.
    Give write access to trusted operators only. All saves in this folder
    are attributed to the operator who enabled it, not to a share username.
-2. Choose a starting file and **Copy to folder**. This verifies the exact
-   current version and refuses to overwrite an existing file. Copy the file
+2. Choose all available models and CAD sources, just STL and 3MF, a single
+   file, or an empty folder. **One folder** distinguishes duplicate names
+   by variant or number. **Keep project subfolders** preserves managed paths,
+   not necessarily the original download layout. Choose **Create workspace**.
+   **Copy missing files** skips existing paths, including edited files. Copies
+   verify pinned current versions. They exclude documents, scripts such as
+   `build.py`, and printer output. CAD sources such as STEP and OpenSCAD are
+   copy-only; nothing is executed and companion assets may be needed. Copy the file
    path, then in Bambu Studio choose **File > Open**, press Shift+Command+G
    and paste. If the clipboard is blocked, select the path manually. Without
    a Mac mount, download the original and upload the saved file instead.
-3. Save changes or drop an additional STL or 3MF directly in the folder.
-   Only registered project folders are checked. No recursion, links, backup
+3. Save changes or add an STL or 3MF. Only registered project folders are
+   checked, including nested saves in the subfolder layout. No links, backup
    or temporary names. Use a temporary extension until a long transfer finishes.
    A file must be unchanged across two checks at least ten seconds apart.
    **Check folder now** uses the same stability rule; a pending save is not
    an error. Every 15 seconds the API checks up to four least recently checked
    folders, up to four changed files and 256 MiB of candidates per folder.
-   Keep each folder to 50 models and 150 entries including hidden files.
+   Keep each workspace to 50 models and 150 entries including directories
+   and hidden files. Copy at most 1 GiB at a time, 256 MiB per file.
 4. Review the private drafts before publishing. Duplicate project bytes,
    including discarded drafts, are not imported again, even after a restart.
    To intentionally resubmit identical bytes, use a manual upload. Deleting
-   a working file never removes drafts or published versions. **Disconnect
-   and keep files** stops checks without removing any files; enabling again
-   creates a new, empty folder. Disconnect before restoring an import.
+   a working file never removes drafts or published versions.
+5. **Reset workspace** lets the owner choose a new layout and starting files.
+   **Disconnect and keep files** stops checks without starting over. Confirm
+   only after saving and checking for pending changes: both keep the old
+   directory and drafts, but later saves there are no longer imported. On
+   reset, reopen files from the new path. Disconnect before restoring an import.
 
 Operator API: `GET /api/catalog/projects/:id/workspace` returns availability,
 edit revision, folder identity, mapped paths and check results. `POST` to
-`/enable`, `/copy`, `/refresh` or `/disconnect` under that endpoint with
+`/enable`, `/reset`, `/copy`, `/copy-files`, `/refresh` or `/disconnect` with
 `X-Expected-Operator` and JSON `expectedRevision`. Except for enable, send
-the current `folderId`; copy also requires `assetId` and `versionId`. Only
-the enabling operator can copy or manually check. A disabled operator stops
+the current `folderId`; copy also requires `assetId` and `versionId`. Enable
+and reset take an optional `layout` (`flat` by default or `tree`) and optional
+`sources` array of `{assetId, versionId}`. Copy-files requires `sources`, uses
+the current layout and reports `copied`. An interrupted batch may leave
+verified copies in place; check the folder and retry missing files. Only
+the enabling operator can copy, reset or manually check. A disabled operator stops
 intake; another operator can disconnect and start a fresh folder.
 
 ## Project IDs

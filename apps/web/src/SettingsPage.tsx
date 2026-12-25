@@ -19,8 +19,8 @@ const sections = {
   users: { name: 'Users', path: '/settings/users', icon: Users },
 };
 
-export function SettingsPage({ section, pendingCount, onPendingChange }: {
-  section: keyof typeof sections; pendingCount?: number; onPendingChange?: (count: number) => void;
+export function SettingsPage({ section, operatorId, pendingCount, onPendingChange }: {
+  section: keyof typeof sections; operatorId: string; pendingCount?: number; onPendingChange?: (count: number) => void;
 }) {
   const [localCount, setLocalCount] = useState(0);
   const count = pendingCount ?? localCount;
@@ -43,7 +43,7 @@ export function SettingsPage({ section, pendingCount, onPendingChange }: {
       <div className="settings-content">
         {section === 'users' ? <UserSettings onPendingChange={updateCount} /> :
           section === 'ai-settings' ? <AiSettings request={apiRequest} /> :
-          section === 'management' ? <LibraryManagement request={apiRequest} /> : <PrintConfiguration section={section} />}
+          section === 'management' ? <LibraryManagement request={apiRequest} operatorId={operatorId} /> : <PrintConfiguration section={section} />}
       </div>
     </div>
   </main>;

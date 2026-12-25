@@ -31,6 +31,12 @@
 .settings-content .legacy-management-entry { padding-block: 1rem; margin: 0; }
 .settings-content .legacy-management-entry h3, .library-tasks h3 { margin: 0; font-size: 1.05rem; }
 .settings-content .legacy-management-entry .button { flex-shrink: 0; }
+.workspace-mount > div { width: 100%; }
+.workspace-mount input {
+  flex: 1 1 16rem; min-width: 0; min-height: 44px; padding: .6rem;
+  color: var(--ink); background: var(--cream); border: 1px solid var(--control-line); border-radius: .45rem;
+}
+.workspace-mount small { margin-top: .5rem; }
 .settings-content .legacy-advanced > summary { padding-block: 1.1rem; color: var(--green-dark); font-weight: 600; font-size: 1rem; }
 .library-tasks > section { padding-block: 1rem; border-bottom: 1px solid var(--line); }
 .library-tasks p { margin: .5rem 0; }

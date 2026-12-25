@@ -424,6 +424,33 @@ describe('request submission and ownership', () => {
     }
   });
 
+  it('assigns only the sole available printer on approval and preserves the operator note', async () => {
+    const names = [`${prefix}-one`, `${prefix}-two`];
+    try {
+      const { rows: [printer] } = await pool.query(
+        'INSERT INTO printers (name,available) VALUES ($1,false),($2,false) RETURNING id,name', names);
+      const approve = async () => {
+        const { request } = (await submit()).json();
+        const revision = (await queue()).revision;
+        const result = await action(request.id, 'approve', operatorCookie, { expectedRevision: revision, note: 'Ready' });
+        expect(result.json()).toMatchObject({ revision: revision + 1, request: { status: 'queued', activeAttemptId: null } });
+        return result.json().request;
+      };
+      expect((await approve()).printer).toBeNull();
+      await pool.query('UPDATE printers SET available=true WHERE id=$1', [printer.id]);
+      const assigned = await approve();
+      expect(assigned).toMatchObject({
+        printer: { ...printer, available: true },
+        history: [{ action: 'submit' }, { action: 'approve', note: 'Ready' }, { action: 'assign', note: printer.name }],
+      });
+      await pool.query('UPDATE printers SET available=true WHERE name=ANY($1)', [names]);
+      expect((await approve()).printer).toBeNull();
+      expect((await queue()).items.map((item: { printer: unknown }) => item.printer)).toEqual([null, assigned.printer, null]);
+    } finally {
+      await pool.query('DELETE FROM printers WHERE name=ANY($1)', [names]);
+    }
+  });
+
   it('serializes named printer occupancy, preserves failed attempts and separates history', async () => {
     const config = { name: prefix, available: true, expectedRevision: (await queue()).revision };
     expect((await post('/printers', config, requesterCookie)).statusCode).toBe(403);

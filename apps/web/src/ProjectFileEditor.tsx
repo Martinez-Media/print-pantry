@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { CatalogProjectDetail, ProjectEdit, ProjectEdits } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl } from './api.js';
 import { LibraryFileSize } from './LibraryFileSize.js';
@@ -10,6 +10,7 @@ import './project-file-editor.css';
 type Props = {
   project: CatalogProjectDetail;
   operatorId: string;
+  workspaceOpen?: boolean;
   onFilesChanged: (signal: AbortSignal) => Promise<void>;
 };
 type Decision = { edit: ProjectEdit; action: 'publish' | 'discard' };
@@ -18,7 +19,7 @@ export function ProjectFileEditor(props: Props) {
   return <Editor key={`${props.operatorId}:${props.project.id}`} {...props} />;
 }
 
-function Editor({ project, operatorId, onFilesChanged }: Props) {
+function Editor({ project, operatorId, onFilesChanged, workspaceOpen = false }: Props) {
   const base = `/api/catalog/projects/${encodeURIComponent(project.id)}/edits`;
   const [open, setOpen] = useState(false);
   const [edits, setEdits] = useState<ProjectEdits>();
@@ -86,6 +87,11 @@ function Editor({ project, operatorId, onFilesChanged }: Props) {
     update('refresh', signal => apiRequest<ProjectEdits>(base, { signal }));
   }
 
+  const loadWorkspace = useEffectEvent(() => { if (!busy && !open) reloadEdits(); });
+  useEffect(() => {
+    if (workspaceOpen) loadWorkspace();
+  }, [workspaceOpen]);
+
   function clearFile() {
     upload.clear();
     setFile(undefined);
@@ -151,12 +157,21 @@ function Editor({ project, operatorId, onFilesChanged }: Props) {
   }
 
   return <section className="project-file-editor" aria-label="Project file editor">
+    {(workspaceOpen || open) && <>
+      {busy && <p role="status">Updating files…</p>}
+      {message && <p className="notice notice-success" role="status">{message}</p>}
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      {edits && <ProjectWorkspace project={project} operatorId={operatorId} revision={edits.revision} editorBusy={busy}
+        direct={workspaceOpen}
+        onEditsChanged={() => update('refresh', signal => apiRequest<ProjectEdits>(base, { signal }))}
+        onAccessLost={() => accessLost('Operator access changed. Reload the page.')} />}
+    </>}
     <div className="edit-line">
       <button className="button button-outline" type="button" aria-expanded={open} disabled={busy} onClick={() => {
-        if (!open) reloadEdits();
+        if (!open && !workspaceOpen) reloadEdits();
         setOpen(!open);
       }}>{open ? 'Close file editor' : 'Add or manage files'}</button>
-      {open && <button className="button button-quiet" type="button" disabled={busy} onClick={reloadEdits}>Refresh files</button>}
+      {(open || workspaceOpen) && <button className="button button-quiet" type="button" disabled={busy} onClick={reloadEdits}>Refresh files</button>}
     </div>
     <div hidden={!open}>
       <div className="edit-upload">
@@ -172,13 +187,9 @@ function Editor({ project, operatorId, onFilesChanged }: Props) {
         <button className="button button-primary" type="button" disabled={busy || !edits || !file} onClick={saveDraft}>Save private draft</button>
       </div>
       <p>Up to 256 MiB per file. Only operators can see drafts. Open drafts block restoring the original import.</p>
-      {busy && <p role="status">Updating files…</p>}
-      {message && <p className="notice notice-success" role="status">{message}</p>}
-      {error && <p className="notice notice-error" role="alert">{error}</p>}
+    </div>
+    <div hidden={!open && !workspaceOpen}>
       {edits && <>
-        {open && <ProjectWorkspace project={project} operatorId={operatorId} revision={edits.revision} editorBusy={busy}
-          onEditsChanged={() => update('refresh', signal => apiRequest<ProjectEdits>(base, { signal }))}
-          onAccessLost={() => accessLost('Operator access changed. Reload the page.')} />}
         {drafts.length > 0 && <>
           <h3>Private drafts ({drafts.length} of 50)</h3>
           <ul>{drafts.map(row)}</ul>
