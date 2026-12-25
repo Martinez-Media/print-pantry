@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest, InjectOptions } from 'fastify';
 import type { PoolClient } from 'pg';
 import type { createPool } from '@print-pantry/db';
 import type { SessionUser } from '@print-pantry/contracts';
@@ -96,7 +96,21 @@ async function sessionUser(db: Pick<Pool, 'query'>, token: string) {
 export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: boolean) {
   const loggedIn = new WeakMap<FastifyRequest, User>();
   const recent = new WeakSet<FastifyRequest>();
+  const mcpActors = new Map<string, { user: User; route: string }>();
   const loginAttempts = createAttemptLimit('Too many sign-in attempts; try again later');
+
+  async function injectAsMcpUser(user: User, route: string, options: InjectOptions) {
+    // A one-use local credential crosses the inject boundary, not a browser session.
+    const proof = randomBytes(32).toString('base64url');
+    mcpActors.set(proof, { user, route });
+    try {
+      return await server.inject({ ...options, headers: {
+        ...options.headers, 'x-pantry-mcp-proof': proof, 'x-expected-operator': user.id,
+      } });
+    } finally {
+      mcpActors.delete(proof);
+    }
+  }
 
   async function stillOperator(client: PoolClient, request: FastifyRequest) {
     const token = readSessionCookie(request);
@@ -104,6 +118,20 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
   }
 
   async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+    const proof = request.headers['x-pantry-mcp-proof'];
+    if (typeof proof === 'string') {
+      const actor = mcpActors.get(proof);
+      if (actor) {
+        mcpActors.delete(proof);
+        if (request.routeOptions.url !== actor.route) {
+          await reply.code(400).send({ error: 'Invalid operation parameters' });
+          return;
+        }
+        loggedIn.set(request, actor.user);
+        reply.header('Cache-Control', 'private, no-store');
+        return;
+      }
+    }
     const token = readSessionCookie(request);
     if (!token) {
       await reply.code(401).send({ error: 'Sign in to continue' });
@@ -206,5 +234,5 @@ export function createAuth(server: FastifyInstance, pool: Pool, secureCookie: bo
     return reply.code(204).send();
   });
 
-  return { authenticate, operatorOnly, recentOperator, sourceFilesOnly, currentUser, stillOperator };
+  return { authenticate, operatorOnly, recentOperator, sourceFilesOnly, currentUser, stillOperator, injectAsMcpUser };
 }
