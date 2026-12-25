@@ -21,10 +21,11 @@ import { registerLibraryReview } from './library-review.js';
 import { registerProjectEdits } from './project-edits.js';
 import { registerWorkspaces } from './project-workspaces.js';
 import type { WorkspaceOptions } from './workspace-storage.js';
+import { registerMcp, type McpKey } from './mcp.js';
 
 export function buildServer(
   pool: Pick<Pool, 'query'>,
-  catalog?: CatalogOptions & WorkspaceOptions & { secureCookie: boolean; ai?: Partial<AiSettingsOptions>; bambuConfigFile?: string },
+  catalog?: CatalogOptions & WorkspaceOptions & { secureCookie: boolean; ai?: Partial<AiSettingsOptions>; bambuConfigFile?: string; mcpKey?: McpKey },
   publicOrigin?: string,
 ) {
   const server = Fastify({ logger: true });
@@ -33,6 +34,7 @@ export function buildServer(
     const host = new URL(publicOrigin).host;
     server.addHook('onRequest', async (request, reply) => {
       if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return;
+      if (catalog?.mcpKey && request.routeOptions.url === '/mcp') return;
       if (request.headers.origin !== publicOrigin || request.headers.host !== host) {
         return reply.code(403).send({ error: 'Request origin or host is not allowed' });
       }
@@ -60,6 +62,7 @@ export function buildServer(
 
   if (catalog) {
     const auth = createAuth(server, catalog.pool, catalog.secureCookie);
+    if (catalog.mcpKey) registerMcp(server, catalog.pool, auth, catalog.mcpKey, publicOrigin);
     registerAccounts(server, catalog.pool, auth);
     if (catalog.importStorage) {
       const checkStorage = createStorageHealth(catalog.importStorage, catalog.root);
