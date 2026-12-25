@@ -20,9 +20,12 @@ export type ProjectEdits = {
 export type ProjectWorkspaceStatus = {
   configured: boolean;
   revision: number;
+  copied?: number;
   folder: {
     id: string;
     owner: boolean;
+    layout: 'flat' | 'tree';
+    relativePath: string | null;
     clientPath: string | null;
     checkedAt: string | null;
     error: string | null;

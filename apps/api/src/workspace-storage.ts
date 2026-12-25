@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
 import { link, lstat, mkdir, open, opendir, readFile, realpath, unlink, type FileHandle } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { extname, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isExplicitBackup, isOsMetadata } from '@print-pantry/contracts';
+import { classifyLibraryExtension } from '@print-pantry/indexer';
 import { importLimits, IntakeError, overlappingPaths, pathKey, portablePath, rootIdentity } from './import-storage.js';
 import { editStorage, type EditOptions } from './project-edit-storage.js';
 
@@ -62,7 +63,7 @@ async function workspaceRoot(options: WorkspaceOptions, projectPath: string) {
 }
 
 export const folderName = (projectId: string, id: string) => `project-${projectId}-${id}`;
-export type FolderStorage = Awaited<ReturnType<typeof createFolder>>;
+export type FolderStorage = Awaited<ReturnType<typeof createFolder>> & { layout?: 'flat' | 'tree' };
 
 export async function createFolder(options: WorkspaceOptions, projectPath: string, name: string) {
   const roots = await workspaceRoot(options, projectPath);
@@ -97,7 +98,8 @@ async function openDirectory(expected: Awaited<ReturnType<typeof rootIdentity>>)
 export async function checkFolder(options: WorkspaceOptions, projectPath: string, name: string, storage: FolderStorage) {
   const roots = await workspaceRoot(options, projectPath);
   const folder = await rootIdentity(join(roots.workspace.path, name));
-  if (!isDeepStrictEqual({ ...roots, folder }, storage)) {
+  const { layout, ...identity } = storage;
+  if ((layout && layout !== 'flat' && layout !== 'tree') || !isDeepStrictEqual({ ...roots, folder }, identity)) {
     throw new IntakeError('Working folder or project storage changed. Restore the original mounts.', 409);
   }
 }
@@ -108,33 +110,87 @@ export async function withFolder<T>(storage: FolderStorage, work: (path: string,
   finally { await directory.close(); }
 }
 
+export function ignoredWorkspaceEntry(name: string) {
+  return isOsMetadata(name) || isExplicitBackup(name) ||
+    /^[.~$]|\.part\.|(?:^|[._ -])(?:tmp|temp|bak|partial|crdownload|autosave)(?:[._ -]|$)/i.test(name);
+}
+
 function candidate(name: string) {
-  return /\.(stl|3mf)$/i.test(name) && !isOsMetadata(name) && !isExplicitBackup(name) &&
-    !/^[.~$]|\.part\.|(?:^|[._ -])(?:tmp|temp|bak|partial|crdownload|autosave)(?:[._ -]|$)/i.test(name);
+  return ['mesh', 'source'].includes(classifyLibraryExtension(extname(name))) && !ignoredWorkspaceEntry(name);
 }
 
 export function checkName(name: string) {
   if (!candidate(name) || name.includes('/') || Buffer.byteLength(name) > 170 || name.includes('\uFFFD')) {
-    throw new IntakeError('Use a final STL or 3MF filename of at most 170 bytes.', 422);
+    throw new IntakeError('Use a final model or CAD filename of at most 170 bytes.', 422);
   }
   portablePath(name);
 }
 
-export async function entries(directory: string, reserveCopy = false) {
-  const names = new Map<string, string>();
-  let count = reserveCopy ? 1 : 0;
-  for await (const entry of await opendir(directory)) {
-    if (++count > 150) throw new IntakeError('Keep at most 150 entries in the working folder.', 413);
-    if (entry.isSymbolicLink() || (!entry.isFile() && !isOsMetadata(entry.name))) {
-      throw new IntakeError('Remove links, subfolders and special files. Save models directly in the working folder.', 422);
+// Every component is opened relative to a pinned parent, never via a user-writable path string.
+export async function withSubfolder<T>(storage: FolderStorage, parent: FileHandle, parts: string[], create: boolean,
+  work: (directory: string, handle: FileHandle, verify: () => Promise<void>) => Promise<T>): Promise<T> {
+  if (parts.length) {
+    if (storage.layout !== 'tree' || parts.some(ignoredWorkspaceEntry)) {
+      throw new IntakeError('Choose one folder for hidden or backup source directories.', 422);
     }
-    if (!candidate(entry.name)) continue;
-    const key = pathKey(entry.name);
-    if (names.has(key)) throw new IntakeError('Rename files that differ only in case or Unicode spelling.', 409);
-    names.set(key, entry.name);
-    if (names.size > importLimits.uploads) throw new IntakeError('Keep at most 50 models in the working folder.', 413);
+    portablePath(parts.join('/'));
   }
-  return names;
+  let directory = parent;
+  const handles: FileHandle[] = [];
+  try {
+    let expected = storage.folder.path;
+    for (const part of parts) {
+      const path = join(descriptor(directory), part);
+      if (create) {
+        try { await mkdir(path, { mode: 0o700 }); await directory.sync(); }
+        catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error; }
+      }
+      directory = await open(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
+      handles.push(directory);
+      expected = join(expected, part);
+      if (await realpath(descriptor(directory)) !== expected || String((await directory.stat({ bigint: true })).dev) !== storage.folder.dev) {
+        throw new IntakeError('Workspace subfolder changed. Check the folder and retry.', 409);
+      }
+    }
+    const verify = async () => {
+      if (await realpath(descriptor(directory)) !== expected) throw new IntakeError('Workspace folder moved. Reload and retry.', 409);
+    };
+    await verify();
+    return await work(descriptor(directory), directory, verify);
+  } finally { await Promise.all(handles.map(handle => handle.close())); }
+}
+
+export async function entries(storage: FolderStorage, root: FileHandle) {
+  const names = new Map<string, string>();
+  const paths = new Map<string, string>();
+  const folders = new Set<string>();
+  async function visit(parts: string[]) {
+    await withSubfolder(storage, root, parts, false, async (directory, _, verify) => {
+      for await (const entry of await opendir(directory)) {
+        const name = [...parts, entry.name].join('/');
+        const key = pathKey(name);
+        if (paths.has(key)) throw new IntakeError('Rename entries that differ only in case or Unicode spelling.', 409);
+        paths.set(key, name);
+        if (paths.size > 150) throw new IntakeError('Keep at most 150 entries in the working folder.', 413);
+        if (entry.isSymbolicLink()) throw new IntakeError('Remove links from the working folder.', 422);
+        if (isOsMetadata(entry.name)) continue;
+        if (entry.isDirectory() && storage.layout === 'tree') {
+          if (ignoredWorkspaceEntry(entry.name)) continue;
+          portablePath(name);
+          folders.add(key);
+          await visit([...parts, entry.name]);
+        } else if (!entry.isFile()) {
+          throw new IntakeError('Remove special files or unsupported subfolders. Use the original folders layout for nested saves.', 422);
+        } else if (candidate(entry.name)) {
+          names.set(key, name);
+          if (names.size > importLimits.uploads) throw new IntakeError('Keep at most 50 models in the working folder.', 413);
+        }
+      }
+      await verify();
+    });
+  }
+  await visit([]);
+  return { names, paths, folders };
 }
 
 export function fingerprint(stats: BigIntStats) {
@@ -168,9 +224,6 @@ async function digest(file: FileHandle, size: number) {
 
 export async function copyVerified(directory: string, handle: FileHandle, name: string, source: FileHandle,
   size: number, expectedHash: string, recheck: () => Promise<void>) {
-  const names = await entries(directory, true);
-  if (names.has(pathKey(name))) throw new IntakeError('A working file with this name already exists. Nothing was replaced.', 409);
-  if (names.size >= importLimits.uploads) throw new IntakeError('Keep at most 50 models in the working folder.', 413);
   const temporary = join(directory, `.pantry-${randomUUID()}`);
   const destination = join(directory, name);
   const output = await open(temporary, 'wx+', 0o600);

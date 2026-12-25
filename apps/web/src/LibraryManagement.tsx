@@ -6,6 +6,7 @@ import { LibraryFileSize as FileSize, libraryByteLabel as byteLabel } from './Li
 import { LegacyLibraryScan } from './LegacyLibraryScan.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
 import { FolderInput, ListChecks } from 'lucide-react';
+import { WorkspaceMountSettings } from './WorkspaceMount.js';
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
 const errorMessage = (reason: unknown) => reason instanceof Error ? reason.message : 'Library management failed; retry shortly.';
@@ -201,7 +202,7 @@ function ProjectPreview({ project, blockedByPlan }: { project: LibraryReorganiza
   </article>;
 }
 
-export function LibraryManagement({ request }: { request: Request }) {
+export function LibraryManagement({ request, operatorId }: { request: Request; operatorId?: string }) {
   const [params, setParams] = useSearchParams();
   const planId = params.get('plan');
   const task = planId ? 'preview' : params.get('adoption') ? 'batch' : params.get('advanced');
@@ -272,6 +273,7 @@ export function LibraryManagement({ request }: { request: Request }) {
     <section className="legacy-management-entry"><div><h3>Published projects</h3>
       <p className="quiet">Compare files locally and choose clearer names. AI suggestions are optional.</p></div>
       <Link className="button button-outline" to="/library-review"><ListChecks size={18} /> Review names</Link></section></>}
+    {showMenu && operatorId && <WorkspaceMountSettings key={operatorId} operatorId={operatorId} />}
     <details className="legacy-advanced" open={!showMenu || params.has('advanced') || undefined}><summary>Advanced</summary>
     {!showMenu && <Link className="back-link" to="?advanced">Back to library tasks</Link>}
     {showMenu && <div className="library-tasks">

@@ -42,7 +42,10 @@ job unassigned. Neither action sends commands to the printer.
 
 ## Match a Studio job to an attempt
 
-1. Assign a monitored printer, choose the request as next and **Mark printing**
+1. Check the assigned printer. Approval assigns the only printer marked
+   **Available for jobs**, even if others are monitored. For an unassigned
+   job, use **Assign to** or select a printer and save the assignment.
+   Choose the request as next and **Mark printing**
    in Print Pantry. This starts manual tracking, not the physical printer.
 2. In **Printer status and filament**, check the printer and linked request.
    **Copy job name** and paste it unchanged as the Bambu Studio job name

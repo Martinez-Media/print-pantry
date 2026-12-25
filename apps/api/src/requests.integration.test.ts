@@ -71,6 +71,14 @@ describe('MCP requests', () => {
       expect(submitSchema.structuredContent.operation.inputSchema.properties.body.required).toContain('projectId');
       const workspace = await execute('workspace.get', { params: { id: projectId } });
       expect(workspace.structuredContent.status).toBe(200);
+      const reset = await call('discover', { operation: 'workspace.reset' });
+      expect(reset.structuredContent.operation.inputSchema.properties.body).toMatchObject({
+        required: ['expectedRevision', 'folderId'], properties: { layout: { enum: ['flat', 'tree'] } },
+      });
+      const staleCopy = await execute('workspace.copy_files', { params: { id: projectId }, body: {
+        expectedRevision: workspace.structuredContent.data.revision, folderId: randomUUID(), sources: [{ assetId, versionId }],
+      } });
+      expect(staleCopy).toMatchObject({ isError: true, structuredContent: { status: 409 } });
       const denied = await execute('prints.get', { params: { id: 'queue' } });
       expect(denied).toMatchObject({ isError: true, structuredContent: { status: 400 } });
       const search = await execute('catalog.search', { query: { q: 'Desk Lamp' } });
@@ -99,6 +107,7 @@ describe('MCP requests', () => {
     const { mcp, headers, rpc, execute } = mcpFixture(requester.id);
     try {
       expect(await execute('prints.queue')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
+      expect(await execute('workspace.reset')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect((await execute('prints.list')).structuredContent.status).toBe(200);
       expect((await mcp.inject({ url: '/requests', headers })).statusCode).toBe(401);
       expect((await server.inject({ method: 'POST', url: '/mcp', headers, payload: {} })).statusCode).toBe(404);
@@ -498,6 +507,33 @@ describe('request submission and ownership', () => {
     } finally {
       delayed.mockRestore();
       await pool.query("UPDATE assets SET relative_path=regexp_replace(relative_path, '[.]moved$', '') WHERE id=$1", [assetId]);
+    }
+  });
+
+  it('assigns only the sole available printer on approval and preserves the operator note', async () => {
+    const names = [`${prefix}-one`, `${prefix}-two`];
+    try {
+      const { rows: [printer] } = await pool.query(
+        'INSERT INTO printers (name,available) VALUES ($1,false),($2,false) RETURNING id,name', names);
+      const approve = async () => {
+        const { request } = (await submit()).json();
+        const revision = (await queue()).revision;
+        const result = await action(request.id, 'approve', operatorCookie, { expectedRevision: revision, note: 'Ready' });
+        expect(result.json()).toMatchObject({ revision: revision + 1, request: { status: 'queued', activeAttemptId: null } });
+        return result.json().request;
+      };
+      expect((await approve()).printer).toBeNull();
+      await pool.query('UPDATE printers SET available=true WHERE id=$1', [printer.id]);
+      const assigned = await approve();
+      expect(assigned).toMatchObject({
+        printer: { ...printer, available: true },
+        history: [{ action: 'submit' }, { action: 'approve', note: 'Ready' }, { action: 'assign', note: printer.name }],
+      });
+      await pool.query('UPDATE printers SET available=true WHERE name=ANY($1)', [names]);
+      expect((await approve()).printer).toBeNull();
+      expect((await queue()).items.map((item: { printer: unknown }) => item.printer)).toEqual([null, assigned.printer, null]);
+    } finally {
+      await pool.query('DELETE FROM printers WHERE name=ANY($1)', [names]);
     }
   });
 

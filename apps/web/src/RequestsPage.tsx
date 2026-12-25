@@ -123,6 +123,8 @@ function RequestCard({
   const printerId = (assignment?.revision === revision ? assignment?.id : undefined) ?? request.printer?.id ?? '';
   const changedPrinter = printerId !== (request.printer?.id ?? '');
   const printerUnavailable = request.printer && !printers.some(p => p.id === request.printer?.id && p.available);
+  const availablePrinters = printers.filter(p => p.available);
+  const onlyPrinter = availablePrinters.length === 1 ? availablePrinters[0] : undefined;
   const operatorNote = isOperator && active && <label className="operator-note">Operator note
     <input disabled={busy} maxLength={2000} onChange={(event) => setNote(event.target.value)} value={note} />
   </label>;
@@ -141,14 +143,14 @@ function RequestCard({
     }
   }
 
-  async function act(action: PrintRequestAction) {
+  async function act(action: PrintRequestAction, assignedPrinter?: string | null) {
     if (['cancel', 'decline', 'complete', 'fail'].includes(action) && confirm !== action) {
       setDecision({ action, revision });
       return;
     }
     setSaving(true);
     try {
-      if (await onAction(request, action, note.trim() || undefined, action === 'assign' ? printerId || null : undefined)) {
+      if (await onAction(request, action, note.trim() || undefined, assignedPrinter)) {
         setNote('');
         setAssignment(undefined);
         setHistoryRequest(null);
@@ -171,6 +173,7 @@ function RequestCard({
           {active && blocked && <strong className="source-warning">Blocked</strong>}
           {(request.printer || status === 'queued' || status === 'printing') &&
             <p>Printer: <span>{request.printer?.name || 'Unassigned'}</span></p>}
+          {canReview && onlyPrinter && !request.printer && <p>On approval: {onlyPrinter.name}</p>}
           {!isOperator && <p>{blocked && active ? 'An operator needs to check the files.' : nextStep[request.status]}</p>}
         </div>
       </JobHeader>
@@ -179,14 +182,20 @@ function RequestCard({
         {isOperator && !legacySelection && ' Restore the original files, then refresh.'}
       </div>}
       {canComplete && operatorNote}
-      {isOperator && status === 'queued' && !legacySelection && (printers.length > 0 || request.printer) && <div className="printer-assignment">
-        <label>Printer<select aria-label="Printer" disabled={busy} value={printerId} onChange={e => setAssignment({ id: e.target.value, revision })}>
-          <option value="">Unassigned</option>
-          {printers.filter(p => p.available || p.id === request.printer?.id).map(p => <option key={p.id} value={p.id} disabled={!p.available}>{p.name}</option>)}
-        </select></label>
-        <button className="button button-outline" disabled={busy || !changedPrinter} onClick={() => void act('assign')}>Assign printer</button>
-        {changedPrinter ? <small>Save the printer assignment before choosing or starting the print.</small>
-          : printerUnavailable && <small>Choose an available printer or clear the assignment.</small>}
+      {isOperator && status === 'queued' && !legacySelection && (availablePrinters.length > 0 || request.printer) && <div className="printer-assignment">
+        {onlyPrinter && !printerUnavailable
+          ? <button className="button button-quiet" disabled={busy} onClick={() => void act('assign', request.printer ? null : onlyPrinter.id)}>
+            {request.printer ? 'Unassign printer' : `Assign to ${onlyPrinter.name}`}
+          </button>
+          : <>
+            <label>Printer<select aria-label="Printer" disabled={busy} value={printerId} onChange={e => setAssignment({ id: e.target.value, revision })}>
+              <option value="">Unassigned</option>
+              {printers.filter(p => p.available || p.id === request.printer?.id).map(p => <option key={p.id} value={p.id} disabled={!p.available}>{p.name}</option>)}
+            </select></label>
+            <button className="button button-outline" disabled={busy || !changedPrinter} onClick={() => void act('assign', printerId || null)}>Assign printer</button>
+            {changedPrinter ? <small>Save the printer assignment before choosing or starting the print.</small>
+              : printerUnavailable && <small>Choose an available printer or clear the assignment.</small>}
+          </>}
       </div>}
       {confirm ? <div className="request-actions" role="group" aria-label="Confirm decision">
         <p>{confirm === 'fail' ? 'End this attempt and record the reason?' : `Confirm this decision for ${request.projectName}?`}</p>

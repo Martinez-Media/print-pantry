@@ -56,13 +56,19 @@ re-read the state and review the change before retrying. Use the same
 To queue work, find the project with `catalog.search`, get named options via
 `prints.options`, then call `prints.submit` (or `prints.submit_fulfillment`
 when the operator needs to pick files). The operator reviews pending requests
-via `prints.work` and approves with `prints.transition`. MCP changes the
+via `prints.work` and approves with `prints.transition`. Approval assigns
+the sole printer marked available for jobs, if there is exactly one. MCP changes the
 application queue; it does not send jobs or commands to the printer.
 
 To create a working folder, call `workspace.get`, then `workspace.enable`
 with the returned revision. The workspace must be enabled in the deployment.
-Use `workspace.copy` for an existing asset version or `workspace.upload`
-for a new draft. For an import, use `imports.check` and `imports.submit`
+Choose `layout` (`flat` or `tree`) and optionally include `sources` from
+`catalog.get` as `{assetId, versionId}` pairs. Use `workspace.copy_files`
+to add missing files, `workspace.copy` for one version or `workspace.upload`
+for a new draft. Before `workspace.reset` or `workspace.disconnect`, confirm
+that monitoring should stop: the old folder and drafts remain, but pending
+saves there will no longer be imported. Reset creates a fresh folder.
+For an import, use `imports.check` and `imports.submit`
 for a supported URL, or `imports.create_local` for local files. Use the
 intake, plan and publish operations to move reviewed files into the catalog.
 For MCP uploads, pass canonical padded base64 (up to 4 MiB decoded) in

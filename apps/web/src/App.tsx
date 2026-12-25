@@ -409,6 +409,7 @@ function ProjectDetail({
   const [actionBusy, setActionBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [managing, setManaging] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [conflict, setConflict] = useState(false);
   const isOperator = user.role === 'operator';
   const title = useRef<HTMLHeadingElement>(null);
@@ -500,6 +501,8 @@ function ProjectDetail({
   if (!project) return null;
 
   const sourceAccess = isOperator || user.canAccessSourceFiles;
+  const canEditFiles = isOperator && project.metadataVersion !== null && project.available &&
+    'storageKind' in project && project.storageKind === 'managed';
   const otherFiles = project.files.filter((file) => !requestableFileTypes.has(file.fileType.toLowerCase()));
   const sourceUrl = project.sourceUrl && /^https?:\/\//i.test(project.sourceUrl) ? project.sourceUrl : undefined;
 
@@ -512,10 +515,15 @@ function ProjectDetail({
         </div>
         <div className="project-shortcuts">
           {project.available && <button type="button" className="button button-outline" onClick={focusRequest}>Jump to request</button>}
+          {canEditFiles && <button type="button" className="button button-outline" aria-expanded={workspaceOpen}
+            aria-controls="project-files" onClick={() => setWorkspaceOpen(!workspaceOpen)}>Workspace</button>}
           {isOperator && <button type="button" className="button button-quiet" aria-expanded={managing}
             aria-controls="project-management" onClick={() => setManaging(!managing)}>Manage project</button>}
         </div>
       </div>
+      {canEditFiles && <div id="project-files" hidden={!managing && !workspaceOpen}>
+        <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={refreshFiles} workspaceOpen={workspaceOpen} />
+      </div>}
       <div className="detail-layout">
         <ProjectPrint project={project} sourceAccess={sourceAccess} operator={isOperator} managing={managing} refreshFiles={refreshFiles}>
           <div className="operator-actions">
@@ -537,9 +545,6 @@ function ProjectDetail({
               conflict={conflict} onCancel={() => setEditing(false)} />
           )}
           <SourceDiscovery key={project.id} projectId={project.id} request={apiRequest} />
-          {project.metadataVersion !== null && project.available && 'storageKind' in project && project.storageKind === 'managed' && (
-            <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={refreshFiles} />
-          )}
         </ProjectPrint>
         <div className="detail-main">
           {project.description && <p className="detail-description">{project.description}</p>}
@@ -745,7 +750,7 @@ function WorkspacePage({ view, user, ...pending }: { view: Exclude<View, 'librar
   if (view === 'workshop') return <Workshop />;
   if (view === 'library-review') return <LibraryReviewPage />;
   if (view === 'library-import') return <main className="content-wrap"><LibraryImport request={apiRequest} /></main>;
-  return <SettingsPage section={view} {...pending} />;
+  return <SettingsPage section={view} operatorId={user.id} {...pending} />;
 }
 
 function HouseholdWorkspace({ user, logout, authBusy, authError, pendingCount, onPendingChange }: {

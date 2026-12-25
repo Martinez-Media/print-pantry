@@ -92,8 +92,9 @@ and migration restore are blocked while a project has drafts, published edits
 or a connected working folder.
 
 With [working folders](docs/import-queue.md#bambu-studio-working-folders)
-configured, an operator can copy a model into a separate project folder,
-open it in Bambu Studio on a Mac and save adjustments or add an STL. Stable
+configured, choose **Workspace** on a managed project to copy one file,
+all models and CAD sources, or just STL and 3MF files. Keep the subfolders
+or use a flat folder. Set your local mount in **Settings → Library**. Stable STL and 3MF
 saves become **private drafts**, not publications. This is off by default;
 downloading and uploading a separate copy still works without a mounted share.
 
@@ -361,6 +362,10 @@ and closed submissions together; `history.items` and `closed` partition that pag
 The unscoped list is retained for older clients.
 Details include every attempt, including printer snapshots and failure reasons.
 One named printer can run only one attempt at a time. No printer is required.
+Approval automatically assigns the only printer marked **Available for jobs**.
+With none or several available, the job stays unassigned. Operators can change
+or clear assignments in the queue. Availability is a setting, not a live
+connection check; assignment does not reserve or start the printer.
 Approval, selection as next, retry and start verify managed file bytes outside
 the queue lock, then recheck exact versions and snapshots under the lock.
 If storage is offline, missing or changed, restore the indexed files before
