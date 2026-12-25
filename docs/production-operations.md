@@ -65,6 +65,16 @@ fixtures. Image sharing is disabled by default and requires model capability
 confirmation plus per-request user consent. See the import checkpoint for
 data-sharing scope, limits, request recovery, and provider-retention caveats.
 
+### Optional MCP access
+
+Print Pantry exposes a stateless MCP Streamable HTTP endpoint at
+`https://<private-origin>/api/mcp` only when `MCP_API_KEY_FILE` is set.
+See [MCP setup and examples](mcp.md) for provisioning and rotation. If the
+runtime uses a separate Compose file instead of `compose.prod.yml`, add
+the read-only secret file mount and its container path to the **API
+service only**. The private ingress must preserve `Host`, forward
+`Authorization`, and allow origin-less POSTs to this exact endpoint.
+
 Copy `deploy/production.env.example` into an ignored `.env`, fill its
 placeholders, and restrict access to the file. The live library is managed
 storage: set `MANAGED_LIBRARY_HOST_PATH` to an existing, application-writable

@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@github/copilot-sdk": "^1.0.24",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@print-pantry/contracts": "0.1.0",
     "@print-pantry/db": "0.1.0",
     "@print-pantry/indexer": "0.1.0",

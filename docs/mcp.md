@@ -1,0 +1,73 @@
+# Print Pantry MCP
+
+Configure a Streamable HTTP MCP client with `https://<private-origin>/api/mcp`
+and `Authorization: Bearer <key>`. Keep the key in the client's secret store,
+not in committed JSON, tool arguments, or chat. The endpoint uses JSON responses
+and does not issue session IDs or open server event streams.
+
+## Enable and revoke
+
+MCP is off unless `MCP_API_KEY_FILE` is set. Generate a unique 32-byte hex key
+(`openssl rand -hex 32`) into a private file or credential store without
+printing it to a transcript. Store only the corresponding SHA-256 digest
+of the 64-character hex string (without its newline) on the server:
+
+```text
+<Print Pantry account UUID>
+<64 lowercase hex characters: SHA-256 digest>
+```
+
+Use a dedicated account with the least access the integration needs. Obtain
+its UUID from the signed-in account response (`GET /api/auth/me`) or from the
+authorized deployment admin. A requester can search and submit requests but
+cannot see the operator queue or create workspaces. An operator key grants
+the listed operator operations; give it only to a trusted agent.
+
+Keep the digest file outside Git, readable only by the API service account
+and the deployment administrator. Point `MCP_API_KEY_FILE` at its absolute
+host path for `compose.prod.yml` and recreate the API container. For a custom
+deployment set it to the mounted path inside the container. Use private HTTPS
+in production. For non-production HTTP development use a loopback address,
+not a network-exposed development server.
+
+One key is active per deployment. To rotate, replace the digest file, recreate
+the API and update the client secret. Remove the setting and recreate the API
+to turn MCP off. Disabling the associated account immediately blocks its key;
+re-enabling that account restores access unless you rotate or remove the key.
+Browser sign-out and browser-session revocation do not revoke API keys.
+
+## Discover and execute
+
+The server advertises two tools, regardless of the number of operations.
+
+| Call | Result |
+| --- | --- |
+| `discover({group: "prints", query: "queue"})` | Names, descriptions and read-only hints |
+| `discover({operation: "prints.submit"})` | Exact input schema, generated from the existing API route |
+| `execute({operation: "catalog.search", input: {query: {q: "spool holder"}}})` | Catalog matches, including project IDs |
+| `execute({operation: "prints.queue"})` | Operator queue and revision |
+
+Operation input uses `params` for IDs in the route, `query` for filters and
+pagination, and `body` for write parameters. Results contain `status` and `data`,
+or an MCP tool error with the HTTP failure status. If a revision is stale,
+re-read the state and review the change before retrying. Use the same
+`submissionKey` on retries where the schema accepts one.
+
+To queue work, find the project with `catalog.search`, get named options via
+`prints.options`, then call `prints.submit` (or `prints.submit_fulfillment`
+when the operator needs to pick files). The operator reviews pending requests
+via `prints.work` and approves with `prints.transition`. MCP changes the
+application queue; it does not send jobs or commands to the printer.
+
+To create a working folder, call `workspace.get`, then `workspace.enable`
+with the returned revision. The workspace must be enabled in the deployment.
+Use `workspace.copy` for an existing asset version or `workspace.upload`
+for a new draft. For an import, use `imports.check` and `imports.submit`
+for a supported URL, or `imports.create_local` for local files. Use the
+intake, plan and publish operations to move reviewed files into the catalog.
+For MCP uploads, pass canonical padded base64 (up to 4 MiB decoded) in
+`input.base64` and the remaining upload inputs in `input.query`. Use the
+web app for larger files or binary downloads.
+
+Accounts, provider credentials, AI calls that send project data externally,
+and deployment/storage administration are not exposed through MCP.

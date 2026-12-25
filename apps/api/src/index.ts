@@ -9,6 +9,7 @@ import { provisionStorage, validateStorage } from './import-storage.js';
 import { createLibraryAdoptionRunner } from './library-adoption.js';
 import { createLegacyImportRunner } from './library-import.js';
 import { loadAiEncryptionKey } from './ai-secrets.js';
+import { loadMcpKey } from './mcp.js';
 import { displayNameSql } from './display-language.js';
 import { createPreviewWorker } from './preview-worker.js';
 
@@ -23,6 +24,10 @@ if (process.env.ALLOW_INSECURE_HTTP && process.env.ALLOW_INSECURE_HTTP !== 'true
   throw new Error('ALLOW_INSECURE_HTTP must be true or false');
 }
 const publicOrigin = productionOrigin(process.env, cookieSecure === 'true');
+const mcpKey = await loadMcpKey(process.env.MCP_API_KEY_FILE);
+if (mcpKey && publicOrigin && !publicOrigin.startsWith('https://')) {
+  throw new Error('MCP requires a private HTTPS PUBLIC_ORIGIN in production');
+}
 const allowEmptyLibrary = process.env.LEGACY_LIBRARY_ALLOW_EMPTY ?? 'false';
 if (allowEmptyLibrary !== 'true' && allowEmptyLibrary !== 'false') {
   throw new Error('LEGACY_LIBRARY_ALLOW_EMPTY must be true or false');
@@ -52,7 +57,7 @@ const indexer = root ? createLibraryIndexer({
 };
 const previews = createPreviewWorker(pool);
 const server = buildServer(pool, {
-  pool, root, bambuConfigFile: process.env.BAMBU_CONFIG_FILE,
+  pool, root, mcpKey, bambuConfigFile: process.env.BAMBU_CONFIG_FILE,
   indexer, read3mfGeometry: read3mfGeometryFromHandle,
   read3mfThumbnail: read3mfThumbnailFromHandle, secureCookie: cookieSecure === 'true',
   managedRoot, managedClientMountPrefix: process.env.MANAGED_CLIENT_MOUNT_PREFIX,

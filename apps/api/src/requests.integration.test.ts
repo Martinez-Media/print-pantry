@@ -5,7 +5,8 @@ import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
 import { createLibraryIndexer } from '@print-pantry/indexer';
 import type { PrintSettings } from '@print-pantry/contracts';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { hashPassword } from './auth.js';
+import { hashPassword, tokenHash } from './auth.js';
+import { mcpOperations } from './mcp-operations.js';
 import * as storage from './files.js';
 import { buildServer } from './server.js';
 
@@ -33,6 +34,82 @@ let versionId: string;
 let operatorCookie: string;
 let requesterCookie: string;
 let otherCookie: string;
+
+function mcpFixture(userId: string) {
+  const token = 'a'.repeat(64);
+  const origin = 'https://pantry.example.test';
+  const mcp = buildServer(pool, { pool, root, managedRoot: root, indexer, secureCookie: true,
+    mcpKey: { userId, digest: Buffer.from(tokenHash(token), 'hex') } }, origin);
+  const headers = { host: new URL(origin).host, authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream' };
+  const rpc = (method: string, params?: object, extraHeaders?: Record<string, string>) =>
+    mcp.inject({ method: 'POST', url: '/mcp', headers: { ...headers, ...extraHeaders },
+      payload: { jsonrpc: '2.0', id: 1, method, params } });
+  const call = async (name: string, args: object) => {
+    const response = await rpc('tools/call', { name, arguments: args });
+    expect(response.statusCode).toBe(200);
+    return response.json().result;
+  };
+  return { mcp, headers, rpc, call, execute: (operation: string, input?: object) => call('execute', { operation, input }) };
+}
+
+describe('MCP requests', () => {
+  it('discovers operations and submits and approves a real print under the existing queue rules', async () => {
+    const { rows: [operator] } = await pool.query<{ id: string }>('SELECT id FROM users WHERE username=$1', [operatorName]);
+    const { mcp, headers, rpc, call, execute } = mcpFixture(operator.id);
+    try {
+      expect((await rpc('tools/list', {}, { authorization: '', cookie: operatorCookie })).statusCode).toBe(401);
+      expect((await rpc('tools/list', {}, { origin: 'https://untrusted.example.test' })).statusCode).toBe(403);
+      expect((await rpc('tools/list', {}, { host: 'untrusted.example.test' })).statusCode).toBe(403);
+      expect((await mcp.inject({ method: 'POST', url: '/requests', headers, payload: {} })).statusCode).toBe(403);
+      const initialize = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+      expect(initialize.json().result.serverInfo.name).toBe('print-pantry');
+      expect(initialize.headers).not.toHaveProperty('mcp-session-id');
+      expect((await rpc('tools/list')).json().result.tools.map((tool: { name: string }) => tool.name)).toEqual(['discover', 'execute']);
+      const discovery = (await call('discover', {})).structuredContent.operations.map((op: { name: string }) => op.name);
+      expect(discovery).toEqual(mcpOperations.map(op => op.name));
+      const submitSchema = await call('discover', { operation: 'prints.submit' });
+      expect(submitSchema.structuredContent.operation.inputSchema.properties.body.required).toContain('projectId');
+      const workspace = await execute('workspace.get', { params: { id: projectId } });
+      expect(workspace.structuredContent.status).toBe(200);
+      const denied = await execute('prints.get', { params: { id: 'queue' } });
+      expect(denied).toMatchObject({ isError: true, structuredContent: { status: 400 } });
+      const search = await execute('catalog.search', { query: { q: 'Desk Lamp' } });
+      expect(search.structuredContent.data.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: projectId })]));
+      const imported = await execute('imports.check', { body: { url: 'https://www.printables.com/model/1234' } });
+      expect(imported.structuredContent.status).toBe(200);
+      const submission = await execute('prints.submit', {
+        body: { projectId, quantity: 1, selected: [{ assetId, versionId }], submissionKey: randomUUID() },
+      });
+      expect(submission.structuredContent.status).toBe(201);
+      const id = submission.structuredContent.data.request.id as string;
+      requestIds.push(id);
+      const before = await execute('prints.queue');
+      const expectedRevision = before.structuredContent.data.revision;
+      const approval = await execute('prints.transition', { params: { id }, body: { action: 'approve', expectedRevision } });
+      expect(approval.structuredContent.data.request).toMatchObject({ id, status: 'queued' });
+      const stale = await execute('prints.select_next', { body: { requestId: id, expectedRevision } });
+      expect(stale).toMatchObject({ isError: true, structuredContent: { status: 409 } });
+    } finally {
+      await mcp.close();
+    }
+  });
+
+  it('does not grant operator permissions to a requester key or authenticate the REST API', async () => {
+    const { rows: [requester] } = await pool.query<{ id: string }>('SELECT id FROM users WHERE username=$1', [requesterName]);
+    const { mcp, headers, rpc, execute } = mcpFixture(requester.id);
+    try {
+      expect(await execute('prints.queue')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
+      expect((await execute('prints.list')).structuredContent.status).toBe(200);
+      expect((await mcp.inject({ url: '/requests', headers })).statusCode).toBe(401);
+      expect((await server.inject({ method: 'POST', url: '/mcp', headers, payload: {} })).statusCode).toBe(404);
+      await pool.query('UPDATE users SET disabled_at=now() WHERE id=$1', [requester.id]);
+      expect((await rpc('tools/list')).statusCode).toBe(401);
+    } finally {
+      await pool.query('UPDATE users SET disabled_at=NULL WHERE id=$1', [requester.id]);
+      await mcp.close();
+    }
+  });
+});
 
 async function scan() {
   await pool.query("UPDATE projects SET storage_kind='legacy' WHERE relative_path LIKE $1", [`${prefix}/%`]);
