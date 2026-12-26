@@ -42,7 +42,7 @@ export const mcpOperations = [
   operation('prints.settings', 'Read available print materials, colors and settings.', 'GET', '/print-settings'),
   operation('prints.create_option', 'Create a named print option from catalog file versions.', 'POST', options, operator),
   operation('prints.update_option', 'Update a named print option.', 'PUT', `${options}/:id`, operator),
-  operation('prints.submit', 'Request a print of a catalog project. Use a stable submissionKey when retrying; approval is separate.', 'POST', '/requests'),
+  operation('prints.submit', 'Request a print with optional modelColors for selected file versions and zero-based color slots. Use a stable submissionKey when retrying; approval is separate.', 'POST', '/requests'),
   operation('prints.list', 'List visible active requests or paginated history.', 'GET', '/requests'),
   operation('prints.mine', 'List the signed-in requester’s active requests, history and pending submissions.', 'GET', '/requests/mine'),
   operation('prints.get', 'Read a request, its selections and status history.', 'GET', '/requests/:id'),

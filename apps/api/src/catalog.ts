@@ -1,4 +1,4 @@
-import { isProjectId, orderedFiles, projectIdPattern } from '@print-pantry/contracts';
+import { isProjectId, orderedFiles, projectIdPattern, type MeshColors, type ModelColor } from '@print-pantry/contracts';
 import { displayNameSql, englishTitleSchema } from './display-language.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { FileHandle } from 'node:fs/promises';
@@ -8,7 +8,7 @@ import sharp from 'sharp';
 import { clientPath, fileVariant, InvalidLibraryPathError, LibraryUnavailableError, ManagedFileChangedError,
   openLibraryFile, openManagedFile, validateRelativePath } from './files.js';
 import { InvalidMeshError, maxStlPreviewBytes, MeshChangedError, readStlGeometry } from './mesh-preview.js';
-import { meshResponse } from './mesh-response.js';
+import { meshResponse, singleColor } from './mesh-response.js';
 import { renderMesh } from './mesh-render.js';
 import { createPreviewCache, previewKey, type Preview } from './preview-cache.js';
 import { createPosterStore } from './poster-store.js';
@@ -29,7 +29,8 @@ export type Indexer = {
   getStatus(): { running: boolean; lastScan: ScanResult | null };
 };
 export type ThumbnailReader = (handle: FileHandle) => Promise<{ mimeType: string; bytes: Buffer } | null>;
-export type GeometryReader = (handle: FileHandle) => Promise<{
+export type GeometryReader = (handle: FileHandle, colored?: boolean) => Promise<{
+  colors?: MeshColors;
   triangles: [[number, number, number], [number, number, number], [number, number, number]][];
   sampled: boolean;
 }>;
@@ -148,7 +149,7 @@ async function projectById(pool: Pool, id: string, storageKind = 'managed'): Pro
   return result.rows[0];
 }
 
-async function assetById(pool: Pool, id: string): Promise<AssetRow | undefined> {
+async function assetById(pool: Pick<Pool, 'query'>, id: string): Promise<AssetRow | undefined> {
   const result = await pool.query<AssetRow>(
     `SELECT a.id, a.project_id, p.storage_kind, a.relative_path, a.project_relative_path, a.name, a.kind,
        a.extension, a.sort_order, a.size_bytes, a.mtime_ms, a.current_version_id,
@@ -221,6 +222,13 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   // Admit a whole catalog page without running more than two decoders at once.
   const preview = createPreviewLimiter(2, 48);
   const cached = createPreviewCache();
+  const palettes = new Map<string, ModelColor[]>();
+  function remember(version: string, colors?: MeshColors) {
+    const palette = colors?.palette ?? [singleColor];
+    if (palettes.size >= 256) palettes.delete(palettes.keys().next().value!);
+    palettes.set(version, palette);
+    return palette;
+  }
   const store = options.previews && intakeRoot ? createPosterStore(intakeRoot, server.log) : undefined;
   let rescanPending: Promise<void> | undefined;
   let rescanError: { previousId?: string; message: string } | undefined;
@@ -629,9 +637,10 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
           const mesh = meshResponse(request, reply);
           const result = await cached(`${mesh.variant}:${asset.id}:${asset.current_version_id}`,
             handle, stats, async () => {
-              const geometry = extension === '.3mf'
-                ? await options.read3mfGeometry!(handle)
-                : await readStlGeometry(handle, stats.size);
+              const geometry: Awaited<ReturnType<GeometryReader>> = extension === '.3mf'
+                ? await options.read3mfGeometry!(handle, mesh.colored)
+                : await readStlGeometry(handle, stats.size, mesh.colored);
+              if (mesh.colored) remember(asset.current_version_id!, geometry.colors);
               return mesh.encode(geometry);
             });
           return mesh.send(result);
@@ -658,4 +667,23 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       return libraryError(reply, error);
     }
   });
+
+  // Validate request slots from the pinned file, even after a restart or cache eviction.
+  return async (client: Pick<Pool, 'query'>, assetId: string, versionId: string, projectId: string) => {
+    const asset = await assetById(client, assetId);
+    if (!asset || asset.project_id !== projectId || asset.current_version_id !== versionId || asset.missing_at ||
+        asset.kind !== 'mesh') return;
+    const stl = asset.extension.toLowerCase() === '.stl';
+    if (!stl && (asset.extension.toLowerCase() !== '.3mf' || !options.read3mfGeometry)) return;
+    const hit = palettes.get(versionId);
+    if (hit) return hit;
+    return preview(async () => {
+      const handle = await openManagedFile(managedRoot(), asset);
+      try {
+        const mesh = stl ? await readStlGeometry(handle, Number(asset.size_bytes), true) : await options.read3mfGeometry!(handle, true);
+        return remember(versionId, mesh.colors);
+      }
+      finally { await handle.close(); }
+    });
+  };
 }

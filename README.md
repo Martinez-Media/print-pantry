@@ -228,14 +228,31 @@ and fills missing covers on startup, without delaying an import. Each request
 still checks permissions, version and file identity. See the
 [cache limits and recovery procedure](docs/production-operations.md#preview-cache).
 
-**View in 3D** loads on demand for accounts with source access. The
-geometry endpoint returns JSON by default. The viewer requests
+**View in 3D** loads on demand for accounts with source access. Select a
+part or painted filament under **Model colors** to preview an available
+swatch or a custom color. **Reset colors** clears this model's overrides.
+Choose **Use this part** or select the same version in **Request** to send
+the overrides. Custom colors are special requests, not inventory. No change
+is written to the model, slicer settings, printer or embedded preview.
+
+The viewer uses saved Bambu/Orca filament assignments, including subdivided
+`paint_color` faces, and simple 3MF base materials and color groups. Uncolored
+parts and named ASCII STL solids use contrasting preview colors. Ordinary
+binary STL files have one color per file. Textures, gradients and physical
+filament appearance are not simulated. **Bottom** shows face-down lettering.
+
+The geometry endpoint returns JSON by default. Existing binary clients use
 `application/vnd.print-pantry.mesh` (nine little-endian float64 values per
-triangle, `X-Mesh-Sampled: 0` or `1`); both formats support gzip.
+triangle, `X-Mesh-Sampled: 0` or `1`). The viewer requests
+`application/vnd.print-pantry.mesh-colors`: a little-endian uint32 metadata
+length, UTF-8 JSON `{palette, approximate?}`, one zero-based slot byte per
+face, then the same coordinates. All formats support gzip.
 Dimensions are native model units, not guaranteed millimeters.
 3MF geometry streams up to 32 MiB of model XML and 750,000 combined vertex
 and triangle records, with separate bounds on XML and component expansion.
-Interactive geometry is complete up to 250,000 faces; larger supported
+Interactive geometry is complete up to 250,000 original faces. Paint
+subdivision can expand that to 350,000 faces; excess or malformed paint
+falls back to an approximate preview with a warning. Larger supported
 3MF builds return a flagged 75,000-face sample. Unsupported geometry leaves any valid
 static preview and source downloads available according to permissions. The app
 can suggest public model page titles but never downloads model files automatically.
@@ -344,7 +361,13 @@ shows read-only printer reports under your operator sign-in.
 The backend serves the following authenticated routes without `/api`; Vite
 rewrites the browser's `/api` prefix. `POST /requests` accepts `projectId`,
 `selected: [{assetId, versionId, count?}]` or `optionId` with `optionVersion`, `quantity`, and optional
-`variantNote`, `preference` and `notes`. If both option and files are supplied
+`variantNote`, `preference`, `modelColors` and `notes`. With source access,
+send up to 64 overrides as `{assetId, versionId, slot, kind: "swatch",
+swatchId, swatchVersion}` or `{assetId, versionId, slot, kind: "custom",
+hex: "#RRGGBB"}`. Each slot must belong to a selected file version and occur
+only once. The queue snapshots the original color, label and chosen color
+on that file; these choices take precedence over the request default.
+If both option and files are supplied
 they must agree. Send a UUID `submissionKey` per intended print, reusing
 it for retries of the same selection. The browser retains the key until the
 form succeeds or a different payload is submitted. A replay returns the

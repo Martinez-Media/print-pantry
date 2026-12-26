@@ -19,7 +19,8 @@ export function chosenSwatch(preference: PrintPreference, settings?: PrintSettin
     s.available && s.id === preference.swatchId && s.version === preference.swatchVersion) : undefined;
 }
 
-export function PrintChoices({ value, onChange, settings }: {
+export function PrintChoices({ value, onChange, settings, hasModelColors }: {
+  hasModelColors?: boolean;
   value: PrintIntent; onChange: (value: PrintIntent) => void; settings: ReturnType<typeof usePrintSettings>;
 }) {
   const name = useId();
@@ -36,7 +37,7 @@ export function PrintChoices({ value, onChange, settings }: {
       onChange={e => onChange({ ...value, quantity: Number(e.target.value) })} /></label>
     <label>Variant or profile (optional)<input maxLength={500} value={value.variantNote ?? ''}
       onChange={e => onChange({ ...value, variantNote: e.target.value })} /></label>
-    <fieldset><legend>Material and color</legend>
+    <fieldset><legend>{hasModelColors ? 'Default material and color' : 'Material and color'}</legend>
       {settings.error && <p role="alert">Could not load the palette: {settings.error} <button className="text-button" type="button" onClick={settings.reload}>Retry palette</button></p>}
       {stale &&
         <p role="alert">The palette changed. Review and choose your material and color again.</p>}

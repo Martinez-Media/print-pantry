@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
 import { setImmediate } from 'node:timers/promises';
+import { maxModelColors, previewColors, type MeshColors } from '@print-pantry/contracts';
 
 const maxMeshBytes = 32 * 1024 * 1024;
 const maxAsciiBytes = 8 * 1024 * 1024;
@@ -85,7 +86,7 @@ async function readBinary(file: FileHandle, count: number): Promise<Triangle[]> 
   return triangles;
 }
 
-async function readAscii(file: FileHandle, size: number): Promise<Triangle[]> {
+async function readAscii(file: FileHandle, size: number, colors?: MeshColors): Promise<Triangle[]> {
   if (size > maxAsciiBytes) throw new InvalidMeshError('ASCII mesh is too large for preview');
   const text = Buffer.alloc(size);
   await readExactly(file, text, size, 0);
@@ -94,11 +95,28 @@ async function readAscii(file: FileHandle, size: number): Promise<Triangle[]> {
   const triangles: Triangle[] = [];
   const vertices: Point[] = [];
   let count = 0;
-  for (const match of ascii.matchAll(/\bvertex\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)/gi)) {
-    vertices.push([Number(match[1]), Number(match[2]), Number(match[3])]);
+  let slot = 0, newSolid = true, label = '';
+  for (const match of ascii.matchAll(/^[ \t]*solid\b([^\r\n]*)|\bvertex\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)/gim)) {
+    if (match[1] !== undefined) {
+      newSolid = true;
+      label = match[1].trim().slice(0, 80);
+      continue;
+    }
+    vertices.push([Number(match[2]), Number(match[3]), Number(match[4])]);
     if (vertices.length === 3) {
       if (++count > maxTriangles) throw new InvalidMeshError('Mesh has too many triangles');
-      if (vertices.every(validPoint)) triangles.push([vertices[0], vertices[1], vertices[2]]);
+      if (vertices.every(validPoint)) {
+        triangles.push([vertices[0], vertices[1], vertices[2]]);
+        if (colors) {
+          if (newSolid) {
+            slot = colors.palette.length;
+            if (slot < maxModelColors) colors.palette.push({ label: label || `Part ${slot + 1}`, hex: previewColors[slot % previewColors.length] });
+            else { slot = 0; colors.approximate = true; }
+            newSolid = false;
+          }
+          colors.slots.push(slot);
+        }
+      }
       vertices.length = 0;
       if (count % batchSize === 0) await setImmediate();
     }
@@ -108,17 +126,18 @@ async function readAscii(file: FileHandle, size: number): Promise<Triangle[]> {
 }
 
 export async function readStlGeometry(
-  file: FileHandle, size: number,
-): Promise<{ triangles: Triangle[]; sampled: boolean }> {
+  file: FileHandle, size: number, colored = false,
+): Promise<{ triangles: Triangle[]; sampled: boolean; colors?: MeshColors }> {
   if (!Number.isSafeInteger(size) || size < headerBytes || size > maxMeshBytes) {
     throw new InvalidMeshError('Mesh is too large or incomplete for preview');
   }
   const header = Buffer.alloc(headerBytes);
   await readExactly(file, header, headerBytes, 0);
   const count = binaryStlCount(header, size);
+  const colors: MeshColors | undefined = colored && count === undefined ? { palette: [], slots: [] } : undefined;
   const triangles = count !== undefined
     ? await readBinary(file, count)
-    : await readAscii(file, size);
+    : await readAscii(file, size, colors);
   if (!triangles.length) throw new InvalidMeshError('Mesh has no usable triangles');
-  return { triangles, sampled: false };
+  return { triangles, sampled: false, ...(colors && colors.palette.length > 1 && { colors }) };
 }

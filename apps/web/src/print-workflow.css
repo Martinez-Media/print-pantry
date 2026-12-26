@@ -49,6 +49,11 @@
 .file-count label:has([type=number]) { cursor: auto; gap: .75rem; }
 .file-count input[type=number] { flex: none; }
 .swatch-dot { flex: none; width: 1rem; height: 1rem; border-radius: 50%; border: 1px solid #677267; }
+.requested-colors { display: grid; gap: .4rem; font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
+.requested-colors > div { display: flex; align-items: center; gap: .5rem; }
+.requested-colors > div > span:nth-child(2) { flex: 1; min-width: 0; }
+.requested-colors button { min-height: 44px; }
+.requested-colors small { color: var(--muted); }
 .request-form :is(input:not([type=checkbox],[type=radio]), textarea), .request-form select,
 .import-add :is(input:not([type=checkbox],[type=radio]), textarea), .import-match select,
 .farm-entry input:not([type=checkbox]), .printer-assignment select { min-width: 0; max-width: 100%; min-height: 2.5rem; padding: .5rem .65rem; border: 1px solid var(--control-line); border-radius: .4rem; color: var(--ink); background: white; font-weight: 400; }

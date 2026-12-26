@@ -560,6 +560,14 @@ isolated restore. Retain both `project-edits/` trees, the original managed
 files and the database together: unchanged dependencies and earlier print
 requests refer to earlier versions. Roll back only from a coordinated backup.
 
+### Model color requests upgrade (0025)
+
+Use the schema-upgrade procedure and a coordinated recovery point. Migration
+0025 adds `print_request_files.colors` with an empty list for existing
+requests. Verify the 26-entry ledger, replay an existing request and check a
+multipart request on an isolated restore. No model files need conversion.
+Do not roll back the images alone.
+
 ## Backup and restore verification
 
 The database and filesystem stores are separate recovery domains. Back up all:

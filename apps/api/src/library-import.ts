@@ -518,7 +518,7 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         return save(client, snapshot);
       });
     },
-    async geometry(id: string, fileId: string) {
+    async geometry(id: string, fileId: string, colored = false) {
       const snapshot = await read(pool, id);
       await checkStorage(snapshot);
       const project = snapshot.session.projects.find((project) => project.files.some((file) => file.id === fileId));
@@ -533,9 +533,9 @@ export function createLegacyImportService(pool: Pool, options: LegacyImportOptio
         if (stats.size !== expected.size || stats.mtimeMs !== expected.mtime || String(stats.dev) !== expected.device || String(stats.ino) !== expected.inode) throw new IntakeError('The source changed. Start another import.', 409);
         if (extension === '.3mf') {
           if (!options.read3mfGeometry) throw new IntakeError('3MF previews are unavailable.', 415);
-          return await options.read3mfGeometry(handle);
+          return await options.read3mfGeometry(handle, colored);
         }
-        return await readStlGeometry(handle, stats.size);
+        return await readStlGeometry(handle, stats.size, colored);
       } finally { await handle.close(); }
     },
     async organize(id: string, revision: number) {
@@ -743,7 +743,7 @@ export function registerLegacyImports(server: FastifyInstance, pool: Pool, auth:
     reply.header('Cache-Control', 'no-store');
     const mesh = meshResponse(request, reply);
     try {
-      const result = await preview(async () => mesh.encode(await service.geometry(request.params.id, request.params.fileId)));
+      const result = await preview(async () => mesh.encode(await service.geometry(request.params.id, request.params.fileId, mesh.colored)));
       return mesh.send(result);
     }
     catch (error) { return reply.code(error instanceof IntakeError ? error.status : error instanceof PreviewBusyError ? 503 : 422).send({ error: error instanceof IntakeError || error instanceof PreviewBusyError ? error.message : 'This file could not be previewed safely.' }); }

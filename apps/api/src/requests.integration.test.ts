@@ -72,6 +72,8 @@ describe('MCP requests', () => {
       const links = await execute('catalog.sources', { params: { projectId } });
       expect(links.structuredContent.data).toMatchObject({ links: [], preview: null });
       const submitSchema = await call('discover', { operation: 'prints.submit' });
+      expect(submitSchema.structuredContent.operation.inputSchema.properties.body.properties.modelColors.items.required)
+        .toEqual(['assetId', 'versionId', 'slot', 'kind']);
       expect(submitSchema.structuredContent.operation.inputSchema.properties.body.required).toContain('projectId');
       const workspace = await execute('workspace.get', { params: { id: projectId } });
       expect(workspace.structuredContent.status).toBe(200);
@@ -97,9 +99,11 @@ describe('MCP requests', () => {
       const imported = await execute('imports.check', { body: { url: 'https://www.printables.com/model/1234' } });
       expect(imported.structuredContent.status).toBe(200);
       const submission = await execute('prints.submit', {
-        body: { projectId, quantity: 1, selected: [{ assetId, versionId }], submissionKey: randomUUID() },
+        body: { projectId, quantity: 1, selected: [{ assetId, versionId }], submissionKey: randomUUID(),
+          modelColors: [{ assetId, versionId, slot: 0, kind: 'custom', hex: '#3c77dd' }] },
       });
       expect(submission.structuredContent.status).toBe(201);
+      expect(submission.structuredContent.data.request.selected[0].colors).toMatchObject([{ hex: '#3C77DD', swatch: null }]);
       const id = submission.structuredContent.data.request.id as string;
       requestIds.push(id);
       const before = await execute('prints.queue');
@@ -189,7 +193,7 @@ beforeAll(async () => {
   }
   for (const name of ['part 02.stl', 'part 10.stl']) {
     await writeFile(path.join(root, prefix, 'Gadgets', 'Desk Lamp', 'files', name),
-      `solid ${name}\nendsolid ${name}`);
+      `solid ${name}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid ${name}`);
   }
   await writeFile(path.join(root, prefix, 'Gadgets', 'Other', 'files', 'other.stl'), 'solid other\nendsolid other');
   indexer = createLibraryIndexer({ db: createDatabase(pool), root });
@@ -270,6 +274,28 @@ afterAll(async () => {
 });
 
 describe('request submission and ownership', () => {
+  it('binds each recolor to a selected version and protects retries and source access', async () => {
+    const change = { assetId, versionId, slot: 0, kind: 'custom', hex: '#11aa44' };
+    const payload = { projectId, selected: [{ assetId, versionId }], modelColors: [change], quantity: 1, submissionKey: randomUUID() };
+    for (const modelColors of [[change, change], [{ ...change, slot: 1 }], [{ ...change, hex: 'blue' }]]) {
+      expect((await post('/requests', { ...payload, modelColors }, requesterCookie)).statusCode).toBe(400);
+    }
+    expect((await post('/requests', { ...payload, modelColors: [{ ...change, versionId: randomUUID() }] }, requesterCookie)).statusCode).toBe(409);
+    const response = await post('/requests', payload, requesterCookie);
+    expect(response.statusCode, response.body).toBe(201);
+    const id = response.json().request.id;
+    requestIds.push(id);
+    expect((await post('/requests', payload, requesterCookie)).statusCode).toBe(200);
+    expect((await post('/requests', { ...payload, modelColors: [{ ...change, hex: '#FFFFFF' }] }, requesterCookie)).statusCode).toBe(409);
+    const detail = await server.inject({ url: `/requests/${id}`, headers: { cookie: operatorCookie } });
+    expect(detail.json().request.selected[0].colors).toEqual([{ label: 'Model', slot: 0, original: '#86A68D', hex: '#11AA44', swatch: null }]);
+    await pool.query('UPDATE users SET can_access_source_files=false WHERE username=$1', [requesterName]);
+    try {
+      expect((await post('/requests', { ...payload, selected: undefined, optionId: randomUUID() }, requesterCookie)).statusCode).toBe(403);
+      expect((await server.inject({ url: `/requests/${id}`, headers: { cookie: requesterCookie } })).json().request.selected).toEqual([]);
+    } finally { await pool.query('UPDATE users SET can_access_source_files=true WHERE username=$1', [requesterName]); }
+  });
+
   it('replays concurrent direct submissions once per requester without changing history or queue revision', async () => {
     const submissionKey = randomUUID();
     const payload = { projectId, selected: [{ assetId, versionId }], quantity: 2, submissionKey, notes: 'Same part' };
@@ -667,7 +693,8 @@ describe('request submission and ownership', () => {
     const listed = (await server.inject({ url: options, headers: { cookie: requesterCookie } })).json();
     expect(listed.revision).toEqual(created.json().revision);
     expect(listed.items).toMatchObject([{ id: optionId, version: optionVersion, available: true, isDefault: true, selected }]);
-    const directInput = { projectId, optionId, optionVersion, quantity: 1, preference, submissionKey: randomUUID() };
+    const directInput = { projectId, optionId, optionVersion, quantity: 1, preference, submissionKey: randomUUID(),
+      modelColors: [{ ...preference, assetId, versionId, slot: 0 }] };
     expect((await post('/requests', { ...directInput, optionVersion: undefined }, requesterCookie)).statusCode).toBe(409);
     const direct = await post('/requests', directInput, requesterCookie);
     expect(direct.statusCode).toBe(201);
@@ -676,6 +703,8 @@ describe('request submission and ownership', () => {
     const changed = await server.inject({ method: 'PUT', url: `/swatches/${swatchId}`, headers: { cookie: operatorCookie },
       payload: { ...swatch, hex: '#123456', expectedRevision: direct.json().revision } });
     expect(changed.statusCode).toBe(200);
+    expect((await post('/requests', directInput, requesterCookie)).json().request.selected[0].colors)
+      .toMatchObject([{ hex: '#fedcba', swatch }]);
     expect((await post('/requests', { ...directInput, submissionKey: randomUUID() }, requesterCookie)).statusCode).toBe(409);
     expect((await post('/fulfillments', { ...payload, submissionKey: randomUUID() }, requesterCookie)).statusCode).toBe(409);
     expect((await post('/fulfillments', payload, requesterCookie)).json().submission.print.swatch).toMatchObject(swatch);

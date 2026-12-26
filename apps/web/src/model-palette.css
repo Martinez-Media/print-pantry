@@ -1,0 +1,54 @@
+.mesh-viewer fieldset.model-palette {
+  min-width: 0;
+  margin: 0;
+  padding: .35rem .85rem .65rem;
+  border: 0;
+  color: var(--ink);
+  font-size: .85rem;
+  background: white;
+}
+.model-palette legend { font-weight: 650; padding: 0; }
+.model-slots, .model-inks, .model-color-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .3rem;
+}
+.model-slots { padding-bottom: .45rem; }
+.model-palette button, .model-palette .custom-ink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  font: inherit;
+  background: transparent;
+  color: var(--green-dark);
+  border: 1px solid transparent;
+  border-radius: .45rem;
+  min-height: 44px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.model-slots button { padding: .4rem .65rem; border-color: var(--line); }
+.model-palette button[aria-pressed=true] { border-color: var(--green-dark); background: var(--sage); }
+.model-palette button:hover:enabled { background: var(--sage); }
+.model-palette button:disabled { opacity: .55; cursor: default; }
+.model-inks { border-top: 1px solid var(--line); padding-top: .5rem; }
+.model-inks button { position: relative; min-width: 44px; padding: .25rem; }
+.model-inks .original-ink { padding-inline: .55rem; }
+.model-inks .swatch-dot { width: 1.75rem; height: 1.75rem; }
+.model-inks svg { position: absolute; color: white; background: var(--green-dark); border-radius: 50%; }
+.model-palette .custom-ink { padding: 0 .45rem; border-color: var(--control-line); }
+.mesh-viewer fieldset.model-palette input[type=color] {
+  width: 2rem;
+  min-height: 2rem;
+  height: 2rem;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+.model-color-status { justify-content: space-between; line-height: 1.4; overflow-wrap: anywhere; }
+.model-color-status button { text-decoration: underline; text-underline-offset: .2em; }
+.preview-frame:fullscreen .mesh-viewer:has(.model-palette) { flex: 1 0 auto; }
+.mesh-viewer:fullscreen .model-palette, .preview-frame:fullscreen .model-palette { flex-shrink: 0; }

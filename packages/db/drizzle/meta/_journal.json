@@ -176,6 +176,13 @@
       "when": 1798300568706,
       "tag": "0024_project_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798314731552,
+      "tag": "0025_request_model_colors",
+      "breakpoints": true
     }
   ]
 }

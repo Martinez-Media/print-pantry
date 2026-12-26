@@ -3,6 +3,7 @@ import { Box, Image as ImageIcon, ImageOff, Maximize, Minimize } from 'lucide-re
 import type { CatalogFile, CatalogProjectDetail } from '@print-pantry/contracts';
 import { safeSameOriginUrl } from './api.js';
 import type { PreparedMesh } from './meshGeometry.js';
+import type { ModelPaletteState } from './ModelPalette.js';
 
 function Poster({ url, alt, priority = false, lazy = false }: {
   url: string | null; alt: string; priority?: boolean; lazy?: boolean;
@@ -65,7 +66,8 @@ function modelUrl(file: CatalogFile) {
 
 type LoadedPreview = { Viewer: typeof import('./MeshViewer.js').default; mesh: PreparedMesh };
 
-export function InteractivePreview({ name, url, poster, onSnapshot }: {
+export function InteractivePreview({ name, url, poster, onSnapshot, file, palette }: {
+  file?: CatalogFile; palette?: ModelPaletteState;
   name: string; url: string; poster?: ReactNode; onSnapshot?: (data: string) => void;
 }) {
   const [loaded, setLoaded] = useState<LoadedPreview>();
@@ -114,11 +116,11 @@ export function InteractivePreview({ name, url, poster, onSnapshot }: {
       <button type="button" className="button button-small button-outline" onClick={() => setShowSample(true)}>View sample</button>
     </div>
   </>;
-  return <loaded.Viewer fileName={name} geometry={loaded.mesh} embedded={Boolean(poster)} onSnapshot={onSnapshot}
+  return <loaded.Viewer fileName={name} file={file} palette={palette} geometry={loaded.mesh} embedded={Boolean(poster)} onSnapshot={onSnapshot}
     onUnavailable={() => setError('3D graphics are unavailable. Check WebGL support in your browser.')} />;
 }
 
-export function FilePreview({ file }: { file: CatalogFile }) {
+export function FilePreview({ file, palette }: { file: CatalogFile; palette?: ModelPaletteState }) {
   const [open, setOpen] = useState(false);
   const url = modelUrl(file);
   if (!url) return null;
@@ -127,11 +129,12 @@ export function FilePreview({ file }: { file: CatalogFile }) {
       className="button button-small button-outline" onClick={() => setOpen(!open)} type="button">
       {open ? 'Hide 3D' : 'Explore 3D'}
     </button>
-    {open && <InteractivePreview key={url} name={file.name} url={url} />}
+    {open && <InteractivePreview key={`${url}:${file.versionId}`} name={file.name} url={url} file={file} palette={palette} />}
   </div>;
 }
 
-export function ProjectPreview({ project, sourceAccess, chosen, onUsePart, busy, optionName }: {
+export function ProjectPreview({ project, sourceAccess, chosen, onUsePart, busy, optionName, palette }: {
+  palette?: ModelPaletteState;
   project: CatalogProjectDetail; sourceAccess: boolean; chosen?: ReadonlyMap<string, string>;
   onUsePart?: (file: CatalogFile) => void; busy?: boolean; optionName?: string;
 }) {
@@ -147,7 +150,7 @@ export function ProjectPreview({ project, sourceAccess, chosen, onUsePart, busy,
     <Poster url={part ? part.previewUrl : project.previewUrl} alt={`Preview of ${part ? part.name : project.name}`} priority />
   </div>;
   return <section className="preview-frame" aria-label="Project preview">
-    {open && url ? <InteractivePreview key={`${url}:${model.versionId}`} name={model.name} url={url} poster={poster} /> : poster}
+    {open && url ? <InteractivePreview key={`${url}:${model.versionId}`} name={model.name} url={url} file={model} palette={palette} poster={poster} /> : poster}
     {(url || (project.previewUrl && document.fullscreenEnabled)) && <div className="preview-actions">
       {url && <>
         <button className={`button ${open ? 'button-outline' : 'button-primary'}`} type="button"

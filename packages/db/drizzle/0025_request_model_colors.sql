@@ -1,0 +1,1 @@
+ALTER TABLE "print_request_files" ADD COLUMN "colors" jsonb DEFAULT '[]'::jsonb NOT NULL;

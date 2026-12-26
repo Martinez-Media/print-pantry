@@ -1,7 +1,34 @@
 import { expect, it } from 'vitest';
 import { OrthographicCamera, Vector3 } from 'three';
 import { fitCamera } from './MeshViewer.js';
-import { maxMeshBytes, prepareMesh, unpackMesh } from './meshGeometry.js';
+import { hasBottomInlay, maxMeshBytes, prepareMesh, unpackColorMesh, unpackMesh } from './meshGeometry.js';
+
+it('reveals thin face-down inlays but does not flip an upright painted model', () => {
+  const mesh = prepareMesh({ sampled: false, triangles: [
+    [[0, 0, 0], [3, 0, 10], [0, 3, 0]], [[0, 0, 0], [1, 0, 1], [0, 1, 0]],
+  ] });
+  const colors = { palette: [{ label: 'Frame', hex: '#000000' }, { label: 'Fill', hex: '#AA0011' }], slots: new Uint8Array([0, 1]) };
+  expect(hasBottomInlay({ ...mesh, colors })).toBe(true);
+  mesh.positions[14] = 0.1;
+  expect(hasBottomInlay({ ...mesh, colors })).toBe(false);
+});
+
+it('unpacks colored geometry with byte-aligned slots and rejects invalid slot references', () => {
+  const palette = [{ label: 'Body', hex: '#000000' }, { label: 'Inlay', hex: '#FC0102' }];
+  const meta = new TextEncoder().encode(JSON.stringify({ palette }));
+  const data = new Uint8Array(4 + meta.length + 73);
+  new DataView(data.buffer).setUint32(0, meta.length, true);
+  data.set(meta, 4);
+  data[4 + meta.length] = 1;
+  data.set(new Uint8Array(pack([0, 0, 0, 1, 0, 0, 0, 1, 0])), 5 + meta.length);
+  const mesh = unpackColorMesh(data.buffer, '0');
+  expect(mesh.colors?.palette).toEqual(palette);
+  expect(mesh.colors?.slots).toEqual(new Uint8Array([1]));
+  expect(mesh.dimensions).toEqual([1, 1, 0]);
+  data[4 + meta.length] = 2;
+  expect(() => unpackColorMesh(data.buffer, '0')).toThrow('Invalid model palette');
+  expect(() => unpackColorMesh(data.buffer.slice(1), '0')).toThrow();
+});
 
 function pack(numbers: number[]) {
   const view = new DataView(new ArrayBuffer(numbers.length * 8));

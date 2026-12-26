@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { transaction } from '@print-pantry/db';
 import { fileVariant } from './files.js';
-import { isProjectId, projectIdPattern } from '@print-pantry/contracts';
+import { isProjectId, maxModelColors, projectIdPattern, type ModelColor, type RequestedColor } from '@print-pantry/contracts';
+import type { registerCatalog } from './catalog.js';
 import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
 import type {
@@ -30,6 +31,7 @@ type RequestRow = {
   queue_position: number | null; created_at: Date; updated_at: Date;
 };
 type FileRow = {
+  colors: RequestedColor[];
   storage_kind: 'legacy' | 'managed';
   project_storage_kind: 'legacy' | 'managed';
   request_id: string; asset_id: string; version_id: string; name: string; count: number;
@@ -124,7 +126,7 @@ async function requestRows(client: Connection, user: User, id?: string, filter: 
 async function fileRows(client: Connection, ids: string[]): Promise<Map<string, PrintRequestFile[]>> {
   if (!ids.length) return new Map();
   const result = await client.query<FileRow>(
-    `SELECT f.request_id, f.asset_id, f.version_id, f.name, f.relative_path, f.count,
+    `SELECT f.request_id, f.asset_id, f.version_id, f.name, f.relative_path, f.count, f.colors,
             f.file_type, f.extension, f.size_bytes, f.content_hash,
             (p.missing_at IS NOT NULL) AS project_missing,
             (a.missing_at IS NOT NULL OR a.project_id <> r.project_id) AS asset_missing,
@@ -151,6 +153,7 @@ async function fileRows(client: Connection, ids: string[]): Promise<Map<string, 
       : null;
     const item: PrintRequestFile = {
       assetId: row.asset_id, versionId: row.version_id, name: row.name, count: row.count,
+      ...(row.colors.length && { colors: row.colors }),
       relativePath: row.relative_path, variant: fileVariant(row.relative_path),
       fileType: row.file_type, extension: row.extension, size: Number(row.size_bytes),
       contentHash: row.content_hash, available: unavailableReason === null,
@@ -238,6 +241,7 @@ async function queueView(client: Connection, operator: User): Promise<PrintReque
 function directConfirmation(input: SubmitPrintRequest) {
   return {
     kind: 'direct', projectId: input.projectId, quantity: input.quantity,
+    ...(input.modelColors && { modelColors: input.modelColors }),
     selected: input.selected ? normalizedSelection(input.selected) : null,
     optionId: input.optionId?.toLowerCase() ?? null, optionVersion: input.optionVersion, variantNote: text(input.variantNote),
     preference: input.preference ? normalizeIntent({ ...input, preference: input.preference }).preference : null,
@@ -245,7 +249,23 @@ function directConfirmation(input: SubmitPrintRequest) {
   };
 }
 
-async function submitDirect(pool: Pool, user: User, input: SubmitPrintRequest) {
+type PaletteReader = ReturnType<typeof registerCatalog>;
+const modelColorsSchema = {
+  type: 'array', minItems: 1, maxItems: maxModelColors, items: {
+    type: 'object', additionalProperties: false, required: ['assetId', 'versionId', 'slot', 'kind'],
+    properties: {
+      assetId: idSchema, versionId: idSchema, slot: { type: 'integer', minimum: 0, maximum: maxModelColors - 1 },
+      kind: { type: 'string', enum: ['swatch', 'custom'] }, swatchId: idSchema, swatchVersion: choiceVersionSchema,
+      hex: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
+    },
+    oneOf: [
+      { properties: { kind: { const: 'custom' } }, required: ['hex'], maxProperties: 5 },
+      { properties: { kind: { const: 'swatch' } }, required: ['swatchId', 'swatchVersion'], maxProperties: 6 },
+    ],
+  },
+} as const;
+
+async function submitDirect(pool: Pool, user: User, input: SubmitPrintRequest, readPalette: PaletteReader) {
   return transaction(pool, async client => {
     if (input.submissionKey) {
       // Serialize across all three submission routes before touching the queue.
@@ -263,7 +283,16 @@ async function submitDirect(pool: Pool, user: User, input: SubmitPrintRequest) {
         return { request: await detail(client, user, previous.id), revision: previous.revision, created: false };
       }
     }
-    const { value, revision } = await mutateQueue(client, undefined, tx => createRequest(tx, user, input));
+    // Decode cold previews before acquiring the shared queue lock. Recheck
+    // version membership and swatches inside the mutation.
+    const palettes = new Map<string, ModelColor[]>();
+    for (const choice of input.modelColors ?? []) {
+      if (palettes.has(choice.versionId)) continue;
+      const palette = await readPalette(client, choice.assetId, choice.versionId, input.projectId);
+      if (!palette) throw new RequestError(409, 'Model colors changed. Refresh the project.', undefined, 'file_unavailable');
+      palettes.set(choice.versionId, palette);
+    }
+    const { value, revision } = await mutateQueue(client, undefined, tx => createRequest(tx, user, input, undefined, palettes));
     return { request: value, revision, created: true };
   });
 }
@@ -272,6 +301,7 @@ export async function createRequest(
   client: Client, user: User, input: SubmitPrintRequest,
   fulfillment?: { id: string; requesterId: string; swatch: PrintSwatch | null; confirmation: object;
     files: Awaited<ReturnType<typeof selectionFiles>> },
+  palettes?: Map<string, ModelColor[]>,
 ) {
   const name = await projectName(client, input.projectId, true);
   const option = await optionFor(client, input);
@@ -279,6 +309,20 @@ export async function createRequest(
   if (!selected) throw new RequestError(400, 'Choose exact files or a named option');
   const files = await selectionFiles(client, input.projectId, selected, true);
   if (fulfillment) assertUnchanged(fulfillment.files, files);
+  const colors = new Map<string, RequestedColor[]>();
+  for (const choice of input.modelColors ?? []) {
+    const part = palettes?.get(choice.versionId)?.[choice.slot];
+    const mapped = colors.get(choice.assetId) ?? [];
+    if (!part || !files.some(file => file.id === choice.assetId && file.version_id === choice.versionId) ||
+        mapped.some(item => item.slot === choice.slot)) {
+      throw new RequestError(400, 'Choose each color once for a selected model and version.');
+    }
+    const stock = choice.kind === 'swatch' ? await swatchFor(client, choice) : null;
+    const hex = choice.kind === 'custom' ? choice.hex.toUpperCase() : stock?.hex;
+    if (!hex) throw new RequestError(409, 'Choose an available model color.');
+    mapped.push({ slot: choice.slot, label: part.label, original: part.hex, swatch: stock, hex });
+    colors.set(choice.assetId, mapped);
+  }
   const swatch = fulfillment ? fulfillment.swatch : await swatchFor(client, input.preference);
   let submissionId = fulfillment?.id;
   let confirmation = fulfillment?.confirmation;
@@ -302,10 +346,11 @@ export async function createRequest(
   for (const file of files) {
     await client.query(
       `INSERT INTO print_request_files
-        (id, request_id, asset_id, version_id, name, relative_path, file_type, extension, size_bytes, content_hash, count)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        (id, request_id, asset_id, version_id, name, relative_path, file_type, extension, size_bytes, content_hash, count, colors)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [randomUUID(), id, file.id, file.version_id, file.name,
-        file.project_relative_path, file.kind, file.extension, file.size_bytes, file.content_hash, file.count],
+        file.project_relative_path, file.kind, file.extension, file.size_bytes, file.content_hash, file.count,
+        JSON.stringify(colors.get(file.id) ?? [])],
     );
   }
   await history(client, id, user.id, 'submit', null, 'requested', null, null);
@@ -323,7 +368,7 @@ const transitions: Record<PrintRequestAction, { from: PrintRequestStatus[]; to: 
   cancel: { from: ['requested', 'queued', 'failed'], to: 'canceled' },
 };
 
-export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth, root?: string) {
+export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth, readPalette: PaletteReader, root?: string) {
   registerPrintSettings(server, pool, auth, root);
   registerFulfillments(server, pool, auth, root, createRequest, detail);
   server.post<{ Body: SubmitPrintRequest }>('/requests', {
@@ -334,6 +379,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
         projectId: { type: 'string', pattern: projectIdPattern }, submissionKey: idSchema,
         selected: selectionSchema, optionId: idSchema, optionVersion: choiceVersionSchema, variantNote: noteSchema,
         preference: preferenceSchema, quantity: quantitySchema,
+        modelColors: modelColorsSchema,
         material: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
         color: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
         notes: noteSchema,
@@ -343,7 +389,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
     const input = request.body;
     const user = auth.currentUser(request);
     if (!isProjectId(input.projectId)) return reply.code(400).send({ error: 'Invalid project ID' });
-    if (!fileAccess(user) && (input.selected || !input.optionId)) {
+    if (!fileAccess(user) && (input.selected || input.modelColors || !input.optionId)) {
       return reply.code(403).send({ error: 'Choose a named print option or ask the operator to select files' });
     }
     if (input.preference && (input.material || input.color)) {
@@ -353,7 +399,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
       return reply.code(400).send({ error: 'Material and color must not be blank' });
     }
     try {
-      const { created, ...result } = await submitDirect(pool, user, input);
+      const { created, ...result } = await submitDirect(pool, user, input, readPalette);
       return reply.code(created ? 201 : 200).send(result);
     } catch (error) {
       return errorReply(reply, error);
