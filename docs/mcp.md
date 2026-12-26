@@ -60,6 +60,16 @@ via `prints.work` and approves with `prints.transition`. Approval assigns
 the sole printer marked available for jobs, if there is exactly one. MCP changes the
 application queue; it does not send jobs or commands to the printer.
 
+`prints.submit` accepts optional `modelColors` for accounts with source
+access. Use only zero-based slots from the exact version's 3D preview;
+do not guess a slot from a thumbnail or assume it is an AMS tray number.
+Supply `assetId`, `versionId`, `slot`, and either `kind: "swatch"` with
+`swatchId` and `swatchVersion` from `prints.settings`, or `kind: "custom"`
+with `hex: "#RRGGBB"` for a special request. The same choices must be
+included on retries. `prints.get` returns the saved mappings in
+`selected[].colors` when source access is allowed. Geometry stays binary
+and outside the JSON adapter.
+
 To create a working folder, call `workspace.get`, then `workspace.enable`
 with the returned revision. The workspace must be enabled in the deployment.
 Keep `layout` at its `tree` default and optionally include `sources` from

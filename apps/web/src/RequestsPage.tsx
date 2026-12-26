@@ -121,6 +121,7 @@ function RequestCard({
   const blocked = !!unavailable || !!preflightIssue;
   const active = !closedStatuses.includes(status);
   const reference = `Request ${request.id.replace(/^([a-f0-9]{8})-.+$/i, '$1')}`;
+  const hasColors = sourceAccess && request.selected.some(file => file.colors?.length);
   const color = request.preference ? preferenceName(request.preference, request.swatch)
     : [request.material, request.color].filter(Boolean).join(' · ') || 'Operator choice';
   const printerId = (assignment?.revision === revision ? assignment?.id : undefined) ?? request.printer?.id ?? '';
@@ -171,7 +172,7 @@ function RequestCard({
     <article className="request-card" id={`request-${request.id}`} tabIndex={-1}
       data-linked={linked || undefined} aria-label={`${request.projectName} · ${reference}`}>
       {order}
-      <JobHeader item={request} reference={reference} quantity={request.quantity} color={color}>
+      <JobHeader item={request} reference={reference} quantity={request.quantity} color={hasColors ? `Default: ${color}` : color}>
         <div className="job-stage">
           <span className={`request-status status-${status}`}>{requestStatusLabel(request.status)}</span>
           {isOperator && selectedNextId === request.id && <strong className="next-badge">Next</strong>}
@@ -182,6 +183,14 @@ function RequestCard({
           {!isOperator && <p>{blocked && active ? 'An operator needs to check the files.' : nextStep[request.status]}</p>}
         </div>
       </JobHeader>
+      {hasColors && <div className="requested-colors">
+        <strong>Model colors</strong>
+        {request.selected.map(file => file.colors?.map(color => <div key={`${file.versionId}:${color.slot}`}>
+          <span className="swatch-dot" style={{ backgroundColor: color.hex }} aria-hidden />
+          <span>{file.relativePath || file.name} / {color.label}: {color.swatch
+            ? `${color.swatch.material} · ${color.swatch.color}` : 'Special request'} {color.hex}</span>
+        </div>))}
+      </div>}
       {active && blocked && <div className="source-warning" role="status">
         {preflightIssue || unavailableSourceMessage(unavailable?.unavailableReason)}
         {isOperator && !legacySelection && ' Restore the original files, then refresh.'}

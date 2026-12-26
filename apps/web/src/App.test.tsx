@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App.js';
 import { GalleryPreview, ProjectPreview } from './ProjectPreview.js';
+import { ModelPalette } from './ModelPalette.js';
 
 const project = {
   id: 'desk-organizer',
@@ -629,6 +630,29 @@ it('keeps both selections when the editor gets a stale file list after a metadat
   expect(JSON.parse(String(submit?.init?.body)).selected).toEqual([
     { assetId: 'asset-2', versionId: 'version-2' }, { assetId: 'other', versionId: 'new' },
   ]);
+});
+
+it('targets the active paint slot with stock or special colors and can clear the whole model', () => {
+  const change = vi.fn();
+  const file = { ...detail.files[0], fileType: 'mesh' as const };
+  const stock = { id: 'stock', version: 'v2', color: 'Ocean', material: 'PLA', hex: '#1177DD', available: true };
+  const target = { assetId: file.id, versionId: file.versionId, slot: 1 };
+  render(<ModelPalette file={file} palette={[{ label: 'Body', hex: '#000000' }, { label: 'Letters', hex: '#CC0000' }]}
+    hexes={['#FFFFFF', '#CC0000']} state={{ edits: [{ choice: { ...target, slot: 0, kind: 'custom', hex: '#FFFFFF' },
+      description: 'Special request #FFFFFF', label: 'Body', hex: '#FFFFFF' }], change, busy: false,
+    swatches: [stock, { ...stock, id: 'empty', color: 'Unavailable', available: false }] }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Letters' }));
+  expect(screen.queryByRole('button', { name: /Unavailable/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'PLA · Ocean' }));
+  expect(change).toHaveBeenLastCalledWith(file.versionId, 1, expect.objectContaining({
+    choice: { ...target, kind: 'swatch', swatchId: stock.id, swatchVersion: stock.version },
+  }));
+  fireEvent.change(screen.getByLabelText('Custom color for Letters'), { target: { value: '#0011aa' } });
+  expect(change).toHaveBeenLastCalledWith(file.versionId, 1, expect.objectContaining({
+    choice: { ...target, kind: 'custom', hex: '#0011AA' }, description: 'Special request #0011AA',
+  }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset colors' }));
+  expect(change).toHaveBeenLastCalledWith(file.versionId);
 });
 
 it('requires explicit file-version selection and submits a bounded print request', async () => {

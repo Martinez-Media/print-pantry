@@ -502,6 +502,7 @@ export const printAttempts = pgTable('print_attempts', {
 ]);
 
 export const printRequestFiles = pgTable('print_request_files', {
+  colors: jsonb('colors').notNull().default([]),
   id: uuid('id').primaryKey().defaultRandom(),
   requestId: uuid('request_id').notNull().references(() => printRequests.id),
   assetId: uuid('asset_id').notNull().references(() => assets.id),

@@ -3,18 +3,22 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Camera, Minus, Plus, RotateCcw } from 'lucide-react';
 import { ExpandPreview } from './ProjectPreview.js';
-import type { PreparedMesh } from './meshGeometry.js';
+import { hasBottomInlay, type PreparedMesh } from './meshGeometry.js';
+import type { CatalogFile } from '@print-pantry/contracts';
+import { ModelPalette, type ModelPaletteState } from './ModelPalette.js';
 
 const views = {
-  Home: [1, 1, 1],
+  Home: [0.55, -1, 0.58],
   Front: [0, -1, 0],
   Right: [1, 0, 0],
   Top: [0, -0.00001, 1],
+  Bottom: [0, -0.00001, -1],
 } as const;
 type View = keyof typeof views;
 type Viewer = {
   view: (preset: View) => void;
   zoom: (inward: boolean) => void;
+  recolor: (hexes: string[]) => void;
   snapshot: () => string;
   dispose: () => void;
 };
@@ -40,6 +44,7 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
   geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
   geometry.computeBoundingBox();
   const size = geometry.boundingBox!.getSize(new THREE.Vector3());
+  const home = hasBottomInlay(mesh) ? [-0.2, -0.48, -1] : views.Home;
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#f1f2ec');
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 8);
@@ -51,10 +56,12 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
   controls.maxZoom = 8;
 
   // The sample omits faces. Render those vertices as a point cloud, not a torn surface.
+  const colors = mesh.colors && new THREE.BufferAttribute(new Float32Array(mesh.positions.length), 3);
+  if (colors) geometry.setAttribute('color', colors);
   const model = mesh.sampled
-    ? new THREE.Points(geometry, new THREE.PointsMaterial({ color: '#39634e', size: 2, sizeAttenuation: false }))
+    ? new THREE.Points(geometry, new THREE.PointsMaterial({ color: colors ? 'white' : '#39634e', vertexColors: !!colors, size: 2, sizeAttenuation: false }))
     : new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
-      color: '#86a68d', flatShading: true, roughness: 0.72, side: THREE.DoubleSide,
+      color: colors ? 'white' : '#86a68d', vertexColors: !!colors, flatShading: true, roughness: 0.72, side: THREE.DoubleSide,
     }));
   scene.add(model);
   const sky = new THREE.HemisphereLight('#fffdf5', '#b1c3b8', 1.35);
@@ -63,7 +70,9 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
   key.position.set(0.4, -0.4, 0.9);
   const rim = new THREE.DirectionalLight('#e4f5ff', 1.1);
   rim.position.set(-0.7, 0.5, 0.45);
-  scene.add(sky, key, rim);
+  const fill = new THREE.DirectionalLight('#ffffff', 1.65);
+  fill.position.set(-0.2, 0.4, -1);
+  scene.add(sky, key, rim, fill);
 
   let frame = 0;
   function draw() {
@@ -77,7 +86,7 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
   }
   let aspect = 1;
   function view(preset: View) {
-    camera.position.fromArray(views[preset]).setLength(3);
+    camera.position.fromArray(preset === 'Home' ? home : views[preset]).setLength(3);
     camera.zoom = 1;
     controls.update();
     invalidate();
@@ -134,6 +143,16 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
   }
   return {
     view, zoom, dispose,
+    recolor(hexes) {
+      if (!colors || !mesh.colors) return;
+      const palette = hexes.map(hex => new THREE.Color(hex));
+      mesh.colors.slots.forEach((slot, face) => {
+        const { r, g, b } = palette[slot];
+        for (let i = 0; i < 3; i++) colors.setXYZ(face * 3 + i, r, g, b);
+      });
+      colors.needsUpdate = true;
+      invalidate();
+    },
     snapshot() {
       renderer.render(scene, camera);
       const image = document.createElement('canvas');
@@ -148,14 +167,19 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
 
 const dimension = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
 
-export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embedded, onUnavailable }: {
+export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embedded, onUnavailable, file, palette }: {
   fileName: string; geometry: PreparedMesh; onSnapshot?: (data: string) => void;
+  file?: CatalogFile; palette?: ModelPaletteState;
   embedded?: boolean; onUnavailable?: () => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const viewer = useRef<Viewer>(null);
   const instructions = useId();
   const [failed, setFailed] = useState(false);
+  const hexes = mesh.colors?.palette.map((part, slot) =>
+    palette?.edits.find(edit => edit.choice.versionId === file?.versionId && edit.choice.slot === slot)?.hex
+      ?? palette?.defaultHex ?? part.hex) ?? [];
+  const colorKey = hexes.join(',');
   useEffect(() => {
     if (failed) return;
     if (!canvas.current) { setFailed(true); return; }
@@ -167,6 +191,9 @@ export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embed
     };
   }, [mesh, failed]);
   useEffect(() => {
+    if (colorKey) viewer.current?.recolor(colorKey.split(','));
+  }, [mesh, colorKey]);
+  useEffect(() => {
     if (failed) onUnavailable?.();
   }, [failed, onUnavailable]);
 
@@ -175,7 +202,7 @@ export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embed
     <canvas aria-describedby={instructions} aria-label={`Interactive 3D preview of ${fileName}`} tabIndex={0}
       className="mesh-canvas" role="img" ref={canvas} />
     <div className="mesh-tools" role="group" aria-label="3D view controls">
-      {(['Front', 'Right', 'Top'] as const).map(view =>
+      {(['Front', 'Right', 'Top', 'Bottom'] as const).map(view =>
         <button key={view} type="button" onClick={() => viewer.current?.view(view)}>{view}</button>)}
       <button type="button" title="Reset view" aria-label="Reset view" onClick={() => viewer.current?.view('Home')}><RotateCcw size={17} /></button>
       <button type="button" title="Zoom out" aria-label="Zoom out" onClick={() => viewer.current?.zoom(false)}><Minus size={17} /></button>
@@ -187,6 +214,8 @@ export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embed
           catch { setFailed(true); }
         }}><Camera size={18} /></button>}
     </div>
+    {mesh.colors?.approximate && <p role="status" className="mesh-state">Some model colors could not be reproduced.</p>}
+    {mesh.colors && file?.versionId && palette && <ModelPalette file={file} state={palette} palette={mesh.colors.palette} hexes={hexes} />}
     <figcaption id={instructions}>
       <strong>{mesh.dimensions
         ? `X × Y × Z: ${mesh.dimensions.map(value => dimension.format(value)).join(' × ')} model units`

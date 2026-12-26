@@ -58,7 +58,8 @@ it('keeps blocked prints in one reorderable queue, locks other actions, and disc
 
 it('shows instructions before approval, switches panels and keeps an operator note until approval', async () => {
   const request = { ...job, status: 'requested', notes: 'Use the tall version.', submissionId: null,
-    selected: [{ assetId: 'part', versionId: 'v', name: 'Tall.stl', available: true, count: 3 }] };
+    selected: [{ assetId: 'part', versionId: 'v', name: 'Tall.stl', available: true, count: 3,
+      colors: [{ slot: 0, label: 'Model', hex: '#0D78AD', swatch: null }] }] };
   const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async url => url === '/api/requests/work'
     ? Response.json({ ...work, requests: [request] })
     : Response.json({ request: { ...request, history: [{ id: 'event', action: 'submit', toStatus: 'requested' }] } }));
@@ -66,6 +67,7 @@ it('shows instructions before approval, switches panels and keeps an operator no
   open('/queue', operator);
   const row = within(await screen.findByRole('article'));
   expect(row.getByText('Use the tall version.')).toBeTruthy();
+  expect(row.getByText('Tall.stl / Model: Special request #0D78AD')).toBeTruthy();
   const files = row.getByRole('button', { name: 'Files 1', expanded: false });
   fireEvent.click(files);
   expect(row.getByText('Tall.stl')).toBeTruthy();
