@@ -121,12 +121,12 @@ export function registerMcp(server: FastifyInstance, pool: Pick<Pool, 'query'>,
           if (!op) return failure('Operation unavailable for this account', 404);
           const schema = routes.get(`${op.method} ${op.path}`);
           const names = pathInputs(op.path);
+          const params = object(schema?.params) && object(schema.params.properties) ? schema.params.properties : {};
           const properties = {
             ...(names.length ? { params: {
               ...(object(schema?.params) ? schema.params : {}),
               type: 'object', required: names, additionalProperties: false,
-              properties: { ...Object.fromEntries(names.map(name => [name, text])),
-                ...(object(schema?.params) && object(schema.params.properties) ? schema.params.properties : {}) },
+              properties: Object.fromEntries(names.map(name => [name, params[name] ?? text])),
             } } : {}),
             ...(schema?.querystring ? { query: schema.querystring } : {}),
             ...(schema?.body && !op.upload ? { body: schema.body } : {}),
