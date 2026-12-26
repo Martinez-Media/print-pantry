@@ -11,10 +11,21 @@ export type ProjectEdit = {
   downloadUrl: string;
 };
 
+export type WorkspaceChange = 'added' | 'modified' | 'removed';
+
+export type ProjectSnapshot = {
+  id: string;
+  createdAt: string;
+  publishedAt: string | null;
+  fileCount: number;
+  changes: { path: string; change: WorkspaceChange; downloadUrl: string | null }[];
+};
+
 export type ProjectEdits = {
   projectId: string;
   revision: number;
   edits: ProjectEdit[];
+  snapshots: ProjectSnapshot[];
 };
 
 export type ProjectWorkspaceStatus = {
@@ -29,10 +40,12 @@ export type ProjectWorkspaceStatus = {
     clientPath: string | null;
     checkedAt: string | null;
     error: string | null;
+    reviewId: string | null;
     files: {
       name: string;
+      path: string;
       clientPath: string | null;
-      pending: boolean;
+      change: WorkspaceChange | null;
       error: string | null;
     }[];
   } | null;

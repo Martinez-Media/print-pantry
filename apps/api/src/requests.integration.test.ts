@@ -75,6 +75,13 @@ describe('MCP requests', () => {
       expect(submitSchema.structuredContent.operation.inputSchema.properties.body.required).toContain('projectId');
       const workspace = await execute('workspace.get', { params: { id: projectId } });
       expect(workspace.structuredContent.status).toBe(200);
+      const save = await call('discover', { operation: 'workspace.save' });
+      expect(save.structuredContent.operation.inputSchema.properties.body.required)
+        .toEqual(['expectedRevision', 'folderId', 'reviewId', 'names']);
+      const staleSave = await execute('workspace.save', { params: { id: projectId }, body: {
+        expectedRevision: workspace.structuredContent.data.revision, folderId: randomUUID(), reviewId: randomUUID(), names: ['README'],
+      } });
+      expect(staleSave.structuredContent.status).toBe(409);
       const reset = await call('discover', { operation: 'workspace.reset' });
       expect(reset.structuredContent.operation.inputSchema.properties.body).toMatchObject({
         required: ['expectedRevision', 'folderId'], properties: { layout: { enum: ['flat', 'tree'] } },
@@ -112,6 +119,7 @@ describe('MCP requests', () => {
     try {
       expect(await execute('prints.queue')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect(await execute('workspace.reset')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
+      expect(await execute('workspace.save')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect(await execute('catalog.preview_source')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect((await execute('prints.list')).structuredContent.status).toBe(200);
       expect((await mcp.inject({ url: '/requests', headers })).statusCode).toBe(401);

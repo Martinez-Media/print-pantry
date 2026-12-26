@@ -30,11 +30,11 @@ async function inventory(client: PoolClient, ids: string[], lock = false) {
     `SELECT a.project_id AS project, a.id, a.name, a.project_relative_path AS path, a.kind,
        a.relative_path, a.size_bytes, a.mtime_ms, a.content_hash, a.current_version_id AS version, v.display_name AS label
      FROM assets a JOIN asset_versions v ON v.id=a.current_version_id AND v.asset_id=a.id
-     WHERE a.project_id=ANY($1::bigint[]) AND a.storage_kind='managed' AND a.missing_at IS NULL
+     WHERE a.project_id=ANY($1::bigint[]) AND a.storage_kind='managed' AND a.missing_at IS NULL AND a.retired_at IS NULL
        AND v.missing_at IS NULL AND v.content_hash=a.content_hash AND v.size_bytes=a.size_bytes
      ORDER BY a.project_id,a.id LIMIT $2 ${lock ? 'FOR UPDATE OF a,v' : ''}`, [ids, reviewLimits.files + 1]);
   if (files.rows.length > reviewLimits.files) throw new AiError(`Select at most ${reviewLimits.files} files across these projects.`, 413);
-  const count = await client.query('SELECT count(*)::int AS total FROM assets WHERE project_id=ANY($1::bigint[])', [ids]);
+  const count = await client.query('SELECT count(*)::int AS total FROM assets WHERE project_id=ANY($1::bigint[]) AND retired_at IS NULL', [ids]);
   if (files.rows.length !== count.rows[0].total) throw new AiError('A file or version is unavailable. Check the selected projects.', 409);
   return rows.map(row => ({ ...row, files: files.rows.filter(file => file.project === row.id) }));
 }
@@ -109,7 +109,7 @@ async function decide(client: PoolClient, id: string, user: string, input: Decis
       ? await client.query(`UPDATE asset_versions v SET display_name=NULL FROM assets a, projects p
           WHERE v.id=$1 AND v.display_name=$2 AND v.asset_id=$3 AND a.id=v.asset_id AND a.current_version_id=v.id
           AND a.project_id=$4 AND p.id=a.project_id AND p.storage_kind='managed' AND a.storage_kind='managed'
-          AND p.missing_at IS NULL AND a.missing_at IS NULL AND v.missing_at IS NULL`,
+          AND p.missing_at IS NULL AND a.missing_at IS NULL AND a.retired_at IS NULL AND v.missing_at IS NULL`,
         [snapshot.appliedVersions[item.id], item.after, item.fileId, item.projectId])
       : await client.query(`UPDATE projects SET review_title=NULL,updated_at=now()
           WHERE id=$1 AND review_title=$2 AND name=$3 AND storage_kind='managed' AND missing_at IS NULL

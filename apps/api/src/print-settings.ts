@@ -204,7 +204,7 @@ export function registerPrintSettings(server: FastifyInstance, pool: Pool, auth:
           WHERE NOT EXISTS (
             SELECT 1 FROM assets a JOIN asset_versions v ON v.asset_id=a.id AND v.id=a.current_version_id
             JOIN projects p ON p.id=a.project_id
-            WHERE a.id=s."assetId" AND v.id=s."versionId" AND a.project_id=o.project_id
+            WHERE a.id=s."assetId" AND v.id=s."versionId" AND a.project_id=o.project_id AND a.retired_at IS NULL
               AND p.storage_kind='managed' AND a.storage_kind='managed' AND a.kind IN ('mesh','source','print')
               AND p.missing_at IS NULL AND a.missing_at IS NULL AND v.missing_at IS NULL
           )

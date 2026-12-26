@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
 import { link, lstat, mkdir, open, opendir, readFile, realpath, unlink, type FileHandle } from 'node:fs/promises';
-import { extname, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isExplicitBackup, isOsMetadata } from '@print-pantry/contracts';
-import { classifyLibraryExtension } from '@print-pantry/indexer';
 import { importLimits, IntakeError, overlappingPaths, pathKey, portablePath, rootIdentity } from './import-storage.js';
 import { editStorage, type EditOptions } from './project-edit-storage.js';
 
@@ -115,13 +114,9 @@ export function ignoredWorkspaceEntry(name: string) {
     /^[.~$]|\.part\.|(?:^|[._ -])(?:tmp|temp|bak|partial|crdownload|autosave)(?:[._ -]|$)/i.test(name);
 }
 
-function candidate(name: string) {
-  return ['mesh', 'source'].includes(classifyLibraryExtension(extname(name))) && !ignoredWorkspaceEntry(name);
-}
-
 export function checkName(name: string) {
-  if (!candidate(name) || name.includes('/') || Buffer.byteLength(name) > 170 || name.includes('\uFFFD')) {
-    throw new IntakeError('Use a final model or CAD filename of at most 170 bytes.', 422);
+  if (ignoredWorkspaceEntry(name) || name.includes('/') || name.includes('\uFFFD')) {
+    throw new IntakeError('Choose a regular project file, not a hidden, temporary or backup file.', 422);
   }
   portablePath(name);
 }
@@ -131,7 +126,7 @@ export async function withSubfolder<T>(storage: FolderStorage, parent: FileHandl
   work: (directory: string, handle: FileHandle, verify: () => Promise<void>) => Promise<T>): Promise<T> {
   if (parts.length) {
     if (storage.layout !== 'tree' || parts.some(ignoredWorkspaceEntry)) {
-      throw new IntakeError('Choose one folder for hidden or backup source directories.', 422);
+      throw new IntakeError('Use project subfolders without hidden or backup directories.', 422);
     }
     portablePath(parts.join('/'));
   }
@@ -181,9 +176,9 @@ export async function entries(storage: FolderStorage, root: FileHandle) {
           await visit([...parts, entry.name]);
         } else if (!entry.isFile()) {
           throw new IntakeError('Remove special files or unsupported subfolders. Use the original folders layout for nested saves.', 422);
-        } else if (candidate(entry.name)) {
+        } else if (!ignoredWorkspaceEntry(entry.name)) {
           names.set(key, name);
-          if (names.size > importLimits.uploads) throw new IntakeError('Keep at most 50 models in the working folder.', 413);
+          if (names.size > importLimits.uploads) throw new IntakeError('Keep at most 50 files in the working folder.', 413);
         }
       }
       await verify();
@@ -194,7 +189,7 @@ export async function entries(storage: FolderStorage, root: FileHandle) {
 }
 
 export function fingerprint(stats: BigIntStats) {
-  if (!stats.isFile() || stats.nlink !== 1n) throw new IntakeError('Only regular, unlinked model files are supported.', 422);
+  if (!stats.isFile() || stats.nlink !== 1n) throw new IntakeError('Only regular, unlinked files are supported.', 422);
   return [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(':');
 }
 
@@ -204,21 +199,22 @@ export async function readStableFile(path: string, expected: string, size: numbe
   try {
     const unchanged = async () => {
       const current = await file.stat({ bigint: true });
-      if (current.size !== BigInt(size) || fingerprint(current) !== expected ||
+      if (current.nlink === 0n || current.size !== BigInt(size) || fingerprint(current) !== expected ||
           fingerprint(await lstat(path, { bigint: true })) !== expected) {
-        throw new IntakeError('Save in progress. Wait for the next check.', 409);
+        throw new IntakeError('File changed. Finish saving and refresh changes.', 409);
       }
     };
     await unchanged();
     const hash = await digest(file, size);
     await unchanged();
     await consume(file, hash);
+    await unchanged();
   } finally { await file.close(); }
 }
 
 async function digest(file: FileHandle, size: number) {
   const hash = createHash('sha256');
-  for await (const chunk of file.createReadStream({ start: 0, end: size - 1, autoClose: false })) hash.update(chunk);
+  if (size) for await (const chunk of file.createReadStream({ start: 0, end: size - 1, autoClose: false })) hash.update(chunk);
   return hash.digest('hex');
 }
 
@@ -228,7 +224,7 @@ export async function copyVerified(directory: string, handle: FileHandle, name: 
   const destination = join(directory, name);
   const output = await open(temporary, 'wx+', 0o600);
   try {
-    for await (const chunk of source.createReadStream({ start: 0, end: size - 1, autoClose: false })) {
+    if (size) for await (const chunk of source.createReadStream({ start: 0, end: size - 1, autoClose: false })) {
       await output.writeFile(chunk);
     }
     await output.sync();

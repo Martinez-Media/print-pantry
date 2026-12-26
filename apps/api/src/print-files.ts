@@ -45,7 +45,7 @@ export function eligibleType(kind: string) {
 }
 
 export async function selectionFiles(
-  client: Connection, projectId: string, selected: PrintRequestSelection[], lock: boolean,
+  client: Connection, projectId: string, selected: PrintRequestSelection[], lock: boolean, pinnedRequest = false,
 ) {
   const selection = normalizedSelection(selected);
   const { rows } = await client.query<FileSnapshot & { storage_kind: string; missing: boolean }>(
@@ -55,7 +55,8 @@ export async function selectionFiles(
      FROM jsonb_to_recordset($1::jsonb) AS s("assetId" uuid, "versionId" uuid, count int)
      JOIN assets a ON a.id = s."assetId" AND a.project_id = $2
      JOIN asset_versions v ON v.id = s."versionId" AND v.asset_id = a.id AND v.id = a.current_version_id
-     ORDER BY a.id ${lock ? 'FOR SHARE OF a, v' : ''}`, [JSON.stringify(selection), projectId],
+     WHERE ($3::boolean OR a.retired_at IS NULL)
+     ORDER BY a.id ${lock ? 'FOR SHARE OF a, v' : ''}`, [JSON.stringify(selection), projectId, pinnedRequest],
   );
   if (rows.length !== selection.length || rows.some((file) => file.missing)) {
     throw new RequestError(410, 'Selected version is unavailable; refresh and choose current files from this project', undefined, 'file_unavailable');
@@ -99,7 +100,7 @@ export async function requestFiles(client: Connection, requestId: string, lock: 
   if (saved.rows.some((file) => !eligibleType(file.file_type))) {
     throw new RequestError(409, 'Non-printable selection; decline or cancel and submit a new request with printable files');
   }
-  const files = await selectionFiles(client, first.project_id, saved.rows, lock);
+  const files = await selectionFiles(client, first.project_id, saved.rows, lock, true);
   if (files.some((file, index) => file.content_hash !== saved.rows[index].content_hash ||
       file.size_bytes !== saved.rows[index].size_bytes || file.kind !== saved.rows[index].file_type)) {
     throw new RequestError(409, 'Selected files no longer match the requested versions', undefined, 'file_unavailable');

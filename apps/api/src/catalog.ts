@@ -75,11 +75,11 @@ const previewable = `a.current_version_id IS NOT NULL AND
   OR (a.kind = 'mesh' AND lower(a.extension) IN ('.stl','.3mf')))`;
 const projectColumns = () => `p.id, ${displayNameSql()} AS name, p.name AS original_name, p.english_title,
   p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description, p.tags, p.missing_at,
-  (SELECT count(*)::int FROM assets a WHERE a.project_id = p.id AND a.missing_at IS NULL) AS asset_count,
+  (SELECT count(*)::int FROM assets a WHERE a.project_id = p.id AND a.retired_at IS NULL AND a.missing_at IS NULL) AS asset_count,
   coalesce(
     (SELECT a.id FROM assets a WHERE a.id = p.preview_asset_id AND a.project_id = p.id
-       AND a.missing_at IS NULL AND ${previewable}),
-    (SELECT a.id FROM assets a WHERE a.project_id = p.id AND a.missing_at IS NULL
+       AND a.retired_at IS NULL AND a.missing_at IS NULL AND ${previewable}),
+    (SELECT a.id FROM assets a WHERE a.project_id = p.id AND a.retired_at IS NULL AND a.missing_at IS NULL
        AND ${previewable} ORDER BY CASE WHEN a.kind = 'image' THEN 0 WHEN lower(a.extension) = '.stl' THEN 1 ELSE 2 END,
         a.sort_order, a.id LIMIT 1)
   ) AS preview_asset_id`;
@@ -281,12 +281,12 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         OR ${searchableCategory} @@ plainto_tsquery('simple', $1)
         OR to_tsvector('simple', coalesce(p.english_title,'') || ' ' || coalesce(p.review_title,'')) @@ plainto_tsquery('simple', $1)
         OR EXISTS (SELECT 1 FROM assets a LEFT JOIN asset_versions av ON av.id=a.current_version_id AND av.asset_id=a.id
-          WHERE a.project_id = p.id AND
+          WHERE a.project_id = p.id AND a.retired_at IS NULL AND
           to_tsvector('simple', coalesce(a.name,'') || ' ' || coalesce(av.display_name,'')${user.canAccessSourceFiles ? " || ' ' || coalesce(a.project_relative_path,'')" : ''})
           @@ plainto_tsquery('simple', $1)))
         AND ($2::text IS NULL OR split_part(c.relative_path, '/', 1) = $2)
         AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id = p.id
-          AND a.missing_at IS NULL AND a.kind = $3))`;
+          AND a.retired_at IS NULL AND a.missing_at IS NULL AND a.kind = $3))`;
       const values = [q.trim(), category ?? null, fileType ?? null];
       return transaction(pool, async client => {
         // Detect membership and sort-key drift without retaining a cross-request transaction.
@@ -323,7 +323,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       `SELECT a.id, a.project_id, p.storage_kind, a.relative_path, a.project_relative_path, coalesce(v.display_name,a.name) AS name, a.kind,
          a.extension, a.sort_order, a.size_bytes, a.mtime_ms, a.current_version_id,
          a.missing_at, v.validation_error FROM assets a JOIN projects p ON p.id = a.project_id
-         LEFT JOIN asset_versions v ON v.id = a.current_version_id AND v.asset_id=a.id WHERE a.project_id = $1 AND a.storage_kind = 'managed'`,
+         LEFT JOIN asset_versions v ON v.id = a.current_version_id AND v.asset_id=a.id WHERE a.project_id = $1 AND a.storage_kind = 'managed' AND a.retired_at IS NULL`,
       [row.id],
     );
     return { project: {

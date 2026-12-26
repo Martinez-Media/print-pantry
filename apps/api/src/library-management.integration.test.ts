@@ -16,7 +16,7 @@ import * as publicationStorage from './publication-storage.js';
 import * as libraryFiles from './files.js';
 import { fixtureZip } from './import-fixture.js';
 import { ingestProjectEdit } from './project-edits.js';
-import { refreshWorkspaces } from './project-workspaces.js';
+import { requestFiles, selectionFiles } from './print-files.js';
 import { assertRestorable } from './project-edit-storage.js';
 
 const database = process.env.TEST_DATABASE_URL;
@@ -83,6 +83,7 @@ afterAll(async () => {
     await pool.query('DELETE FROM print_request_files WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=ANY($1::bigint[]))', [projectIds]);
     await pool.query('DELETE FROM print_requests WHERE project_id=ANY($1::bigint[])', [projectIds]);
     await pool.query('DELETE FROM project_workspaces WHERE project_id=ANY($1::bigint[])', [projectIds]);
+    await pool.query('DELETE FROM project_snapshots WHERE project_id=ANY($1::bigint[])', [projectIds]);
     await pool.query('DELETE FROM project_edits WHERE project_id=ANY($1::bigint[])', [projectIds]);
     await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=ANY($1::bigint[])', [projectIds]);
     await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=ANY($1::bigint[]))', [projectIds]);
@@ -303,8 +304,8 @@ describe('read-only library management and saved migration dry runs', () => {
       const post = (action: string, payload: object, operator = true, actor = users[0].id) => app.inject({
         method: 'POST', url: `${endpoint}/${action}`, headers: { ...headers(operator), 'x-expected-operator': actor }, payload,
       });
-      const enable = async () => {
-        const response = await post('enable', { expectedRevision: 0 });
+      const enable = async (layout?: 'flat' | 'tree') => {
+        const response = await post('enable', { expectedRevision: 0, layout });
         expect(response.statusCode, response.body).toBe(200);
         const folder = response.json<ProjectWorkspaceStatus>().folder!;
         const directory = join(workspaceRoot, basename(folder.clientPath!));
@@ -313,7 +314,6 @@ describe('read-only library management and saved migration dry runs', () => {
         return { folder, directory, command, copy };
       };
       return { options, workspaceRoot, owner, original, endpoint, get, status, post, enable,
-        tick: () => refreshWorkspaces(pool, options, app.log),
         restart: async () => { await app.close(); app = buildServer(pool, options); await app.ready(); },
         close: async () => {
           await app.close();
@@ -321,12 +321,19 @@ describe('read-only library management and saved migration dry runs', () => {
         } };
     }
 
-    it('monitors only enabled working folders, waits for complete saves, and never replays discarded or repeated bytes', async () => {
+    it('reviews only on demand and publishes a selected tree without changing requests or omitted files', async () => {
       const fixture = await workingFolder();
-      const { owner, original, workspaceRoot, status, tick, post } = fixture;
-      const clock = vi.spyOn(Date, 'now');
-      const advance = () => clock.mockReturnValue(Date.now() + 11_000);
+      const { owner, original, workspaceRoot, status, post } = fixture;
       try {
+        const readme = await asset(owner, 'README', managedRoot, Buffer.from('instructions'));
+        const helper = await asset(owner, 'lib/helper.scad', managedRoot, Buffer.from('cube(1);'));
+        const script = await asset(owner, 'tools/build.py', managedRoot, Buffer.from('print(1)'));
+        await pool.query("UPDATE assets SET kind='other' WHERE id=ANY($1::uuid[])", [[readme.id, script.id]]);
+        const request = await server.inject({ method: 'POST', url: '/requests', headers: headers(false), payload: {
+          projectId: owner.id, selected: [{ assetId: original.id, versionId: original.versionId }], quantity: 1,
+        } });
+        expect(request.statusCode, request.body).toBe(201);
+        const pinned = await requestFiles(pool, request.json().request.id, false);
         const before = await catalogSnapshot(owner.id);
         expect((await download(fixture.endpoint)).json()).toMatchObject({ configured: false, folder: null });
         expect((await fixture.get(false)).statusCode).toBe(403);
@@ -334,6 +341,7 @@ describe('read-only library management and saved migration dry runs', () => {
         expect((await post('enable', { expectedRevision: 0 }, true, users[1].id)).statusCode).toBe(403);
         expect(await readdir(workspaceRoot)).toEqual([]);
         const { directory, folder, command, copy } = await fixture.enable();
+        expect(folder.layout).toBe('tree');
         expect(folder.clientPath).toBe(`/Volumes/Test Work/${basename(directory)}`);
         const switched = await server.inject({ url: fixture.endpoint, headers: { ...headers(), 'x-expected-operator': users[1].id } });
         expect(switched.statusCode).toBe(403);
@@ -343,72 +351,112 @@ describe('read-only library management and saved migration dry runs', () => {
         expect((await post('copy', copy, false)).statusCode).toBe(403);
         const response = await post('copy', copy);
         expect(response.statusCode, response.body).toBe(200);
-        expect(response.json().folder.files[0].clientPath).toBe(`${folder.clientPath}/Test plate.3mf`);
-        const working = join(directory, 'Test plate.3mf');
+        expect(response.json().folder.files[0].clientPath).toBe(`${folder.clientPath}/${original.path}`);
+        const working = join(directory, original.path);
         expect(await readFile(working)).toEqual(original.bytes);
         expect((await post('copy', copy)).statusCode).toBe(409);
         await writeFile(working, original.bytes);
-        await tick();
-        advance();
-        await tick();
+        expect((await post('refresh', command)).json().folder.files[0].change).toBeNull();
+        const sources = [readme, script].map(({ id, versionId }) => ({ assetId: id, versionId }));
+        expect((await post('copy-files', { ...command, sources })).json().copied).toBe(2);
         expect((await list(owner.id)).revision).toBe(0);
         await writeFile(join(workspaceRoot, 'misplaced.stl'), stl);
         for (const name of ['.hidden.stl', 'part.tmp.stl', 'part.stl.partial', '~plate.3mf', 'backup.stl']) {
           await writeFile(join(directory, name), stl);
         }
-        await writeFile(working, model('partial').subarray(0, 25));
-        await tick();
-        expect((await status()).folder?.files).toMatchObject([{ pending: true }]);
-        await tick();
-        expect((await list(owner.id)).revision).toBe(0);
-        advance();
-        await tick();
-        expect((await status()).folder?.files[0].error).toMatch(/3MF/);
-        expect((await list(owner.id)).revision).toBe(0);
         const adjusted = model('adjusted');
         await writeFile(working, adjusted);
-        await tick();
-        advance();
+        await writeFile(join(directory, script.path), 'print(2)');
+        await writeFile(join(directory, 'main.scad'), 'include <lib/helper.scad>');
+        await writeFile(join(directory, 'skip.txt'), 'unselected');
+        await rm(join(directory, readme.path));
         await fixture.restart();
-        await tick();
-        const [draft] = (await list(owner.id)).edits;
-        expect(draft).toMatchObject({ name: 'Test plate.3mf', publishedAt: null });
-        expect((await download(draft.downloadUrl)).rawPayload).toEqual(adjusted);
-        expect((await pool.query('SELECT created_by FROM project_edits WHERE id=$1', [draft.id])).rows[0].created_by).toBe(users[0].id);
-        expect((await post('refresh', command)).statusCode).toBe(409);
-        expect((await decide(owner.id, draft.id, 1, 'discard')).statusCode).toBe(200);
-        await writeFile(join(directory, '.studio-save'), adjusted);
-        await rename(join(directory, '.studio-save'), working);
-        await writeFile(join(directory, 'extra.stl'), stl);
-        await fixture.restart();
-        const manual = { ...command, expectedRevision: 2 };
-        expect((await post('refresh', manual)).statusCode).toBe(200);
-        advance();
-        const refreshed = await post('refresh', manual);
-        expect(refreshed.statusCode, refreshed.body).toBe(200);
-        expect(refreshed.json().revision).toBe(3);
-        expect((await list(owner.id)).edits.map(edit => edit.name)).toEqual(['extra.stl']);
-        await writeFile(working, model('another adjustment'));
-        await tick();
-        advance();
-        await tick();
-        expect((await list(owner.id)).revision).toBe(4);
-        await rm(working);
-        await tick();
-        expect((await list(owner.id)).revision).toBe(4);
+        expect((await status()).folder?.checkedAt).toBeNull();
+        const review = (await post('refresh', command)).json<ProjectWorkspaceStatus>().folder!;
+        expect(Object.fromEntries(review.files.map(f => [f.path, f.change]))).toEqual({
+          'main.scad': 'added', 'skip.txt': 'added', [original.path]: 'modified', [script.path]: 'modified', README: 'removed',
+        });
+        expect((await list(owner.id)).revision).toBe(0);
+        const save = { ...command, reviewId: review.reviewId, names: [original.path, 'main.scad', script.path, readme.path] };
+        expect((await post('save', save, false)).statusCode).toBe(403);
+        expect((await post('save', { ...save, reviewId: randomUUID() })).statusCode).toBe(409);
+        expect((await post('save', { ...save, names: [helper.path] })).statusCode).toBe(409);
+        await writeFile(join(directory, readme.path), 'restored during review');
+        expect((await post('save', save)).statusCode).toBe(409);
+        expect((await list(owner.id)).revision).toBe(0);
+        expect(await readdir(join(intakeRoot, 'project-edits', owner.id))).toEqual([]);
+        await rm(join(directory, readme.path));
+        const saved = await post('save', save);
+        expect(saved.statusCode, saved.body).toBe(200);
+        expect((await post('save', save)).statusCode).toBe(409);
+        const [draft] = (await list(owner.id)).snapshots;
+        expect(draft).toMatchObject({ publishedAt: null, fileCount: 4 });
+        const url = draft.changes.find(change => change.path === original.path)!.downloadUrl!;
+        expect((await download(url)).rawPayload).toEqual(adjusted);
+        expect((await download(url, false)).statusCode).toBe(403);
         expect(await catalogSnapshot(owner.id)).toEqual(before);
+        expect((await decide(owner.id, draft.id, 0)).statusCode).toBe(409);
+        const published = await decide(owner.id, draft.id, 1);
+        expect(published.statusCode, published.body).toBe(200);
+        expect((await decide(owner.id, draft.id, 1)).json()).toEqual(published.json());
+        const current = (await download(`/catalog/projects/${owner.id}`)).json().project.files;
+        expect(current).toHaveLength(4);
+        expect(current).toEqual(expect.arrayContaining([
+          expect.objectContaining({ relativePath: helper.path, versionId: helper.versionId }),
+          expect.objectContaining({ relativePath: 'main.scad' }),
+          expect.objectContaining({ relativePath: script.path, fileType: 'other' }),
+          expect.objectContaining({ relativePath: original.path, versionId: expect.not.stringMatching(original.versionId) }),
+        ]));
+        expect(await requestFiles(pool, request.json().request.id, false)).toEqual(pinned);
+        await expect(selectionFiles(pool, owner.id, [{ assetId: original.id, versionId: original.versionId }], false)).rejects.toThrow('unavailable');
         expect(await readFile(original.absolute)).toEqual(original.bytes);
-        expect((await post('disconnect', { ...command, expectedRevision: 4 })).statusCode).toBe(200);
-        await tick();
+        const next = { ...command, expectedRevision: 2 };
+        const diff = (await post('refresh', next)).json<ProjectWorkspaceStatus>().folder!;
+        expect(diff.files.filter(file => file.change).map(file => file.name)).toEqual(['skip.txt']);
+        expect((await post('disconnect', next)).statusCode).toBe(200);
         expect((await status()).folder).toBeNull();
-        expect(await readFile(join(directory, 'extra.stl'))).toEqual(stl);
-      } finally { clock.mockRestore(); await fixture.close(); }
+        await expect(assertRestorable(pool, [owner.id])).rejects.toThrow('published edits');
+        expect(await readFile(join(directory, 'skip.txt'), 'utf8')).toBe('unselected');
+      } finally { await fixture.close(); }
+    });
+
+    it('keeps path identities across repeated publications and a fresh checkout with an empty companion file', async () => {
+      const fixture = await workingFolder();
+      const { owner, original, post, workspaceRoot } = fixture;
+      try {
+        const { directory, command } = await fixture.enable();
+        const name = 'src/build.py';
+        await mkdir(join(directory, 'src'));
+        await writeFile(join(directory, 'README'), '');
+        for (const revision of [0, 2]) {
+          await writeFile(join(directory, name), `print(${revision})`);
+          const next = { ...command, expectedRevision: revision };
+          const review = (await post('refresh', next)).json<ProjectWorkspaceStatus>().folder!;
+          const names = review.files.filter(f => f.change).map(f => f.name);
+          expect(names).toEqual(revision ? [name] : ['README', name]);
+          const save = await post('save', { ...next, reviewId: review.reviewId, names });
+          expect(save.statusCode, save.body).toBe(200);
+          const [draft] = (await list(owner.id)).snapshots;
+          const publication = await decide(owner.id, draft.id, revision + 1);
+          expect(publication.statusCode, publication.body).toBe(200);
+        }
+        const history = (await list(owner.id)).snapshots;
+        expect(history).toHaveLength(2);
+        expect((await download(history[1].changes.find(c => c.path === name)!.downloadUrl!)).body).toBe('print(0)');
+        const files = (await download(`/catalog/projects/${owner.id}`)).json().project.files;
+        const sources = files.map(({ id, versionId }: { id: string; versionId: string }) => ({ assetId: id, versionId }));
+        const reset = await post('reset', { ...command, expectedRevision: 4, sources });
+        expect(reset.statusCode, reset.body).toBe(200);
+        const root = join(workspaceRoot, reset.json().folder.relativePath);
+        expect(await readFile(join(root, name), 'utf8')).toBe('print(2)');
+        expect(await readFile(join(root, 'README'), 'utf8')).toBe('');
+        expect(await readFile(join(root, original.path))).toEqual(original.bytes);
+      } finally { await fixture.close(); }
     });
 
     it('copies pinned 3D sources, tracks nested saves and resets without replacing working files or drafts', async () => {
       const fixture = await workingFolder();
-      const { owner, original, workspaceRoot, post, status, tick } = fixture;
-      const clock = vi.spyOn(Date, 'now');
+      const { owner, original, workspaceRoot, post, status } = fixture;
       try {
         const small = await asset(owner, 'models/Small/base.stl', managedRoot, stl);
         const large = await asset(owner, 'models/Large/base.stl', managedRoot, Buffer.from('second model'));
@@ -431,10 +479,11 @@ describe('read-only library management and saved migration dry runs', () => {
         expect((await post('copy-files', { ...command, sources })).json().copied).toBe(1);
         expect(await readFile(join(directory, small.path))).toEqual(stl);
         expect(await readFile(join(directory, cad.path), 'utf8')).toBe('cube(7);');
-        await tick();
-        clock.mockReturnValue(Date.now() + 11_000);
-        await tick();
-        expect((await list(owner.id)).edits.map(edit => edit.name)).toEqual(['Test plate.3mf']);
+        const review = (await post('refresh', command)).json<ProjectWorkspaceStatus>().folder!;
+        expect(review.files.filter(f => f.change).map(f => f.path)).toEqual([cad.path, original.path]);
+        const saved = await post('save', { ...command, reviewId: review.reviewId, names: [cad.path] });
+        expect(saved.statusCode, saved.body).toBe(200);
+        expect((await list(owner.id)).snapshots[0].changes.map(edit => edit.path)).toEqual([cad.path]);
         expect((await post('reset', { ...command, sources })).statusCode).toBe(409);
         const reset = { ...command, expectedRevision: 1, sources, layout: 'flat' };
         expect((await post('reset', { ...reset, sources: [{ ...sources[0], versionId: randomUUID() }] })).statusCode).toBe(409);
@@ -458,19 +507,19 @@ describe('read-only library management and saved migration dry runs', () => {
         expect(await readFile(join(directory, original.path))).toEqual(model('working changes'));
         expect(await readFile(original.absolute)).toEqual(original.bytes);
         expect((await list(owner.id)).revision).toBe(1);
-      } finally { clock.mockRestore(); await fixture.close(); }
+      } finally { await fixture.close(); }
     });
 
     it('rejects overlapping roots, stale file contents, links, nested saves, folder swaps and revoked operators', async () => {
       const fixture = await workingFolder();
-      const { workspaceRoot, options, owner, original, post, tick, status } = fixture;
+      const { workspaceRoot, options, owner, original, post, status } = fixture;
       try {
         for (const path of [root, managedRoot, intakeRoot, dirname(original.absolute), dirname(workspaceRoot)]) {
           options.workspaceRoot = path;
           expect((await post('enable', { expectedRevision: 0 })).statusCode).toBe(503);
         }
         options.workspaceRoot = workspaceRoot;
-        const { directory, command, copy } = await fixture.enable();
+        const { directory, command, copy } = await fixture.enable('flat');
         await writeFile(original.absolute, model('corrupted'));
         expect((await post('copy', copy)).statusCode).toBe(409);
         expect(await readdir(directory)).toEqual([]);
@@ -489,9 +538,8 @@ describe('read-only library management and saved migration dry runs', () => {
         await writeFile(part, stl);
         expect((await post('refresh', command)).statusCode).toBe(409);
         await pool.query('UPDATE users SET disabled_at=now() WHERE id=$1', [users[0].id]);
-        try { await tick(); }
+        try { expect((await post('refresh', command)).statusCode).toBe(401); }
         finally { await pool.query('UPDATE users SET disabled_at=NULL WHERE id=$1', [users[0].id]); }
-        expect((await status()).folder?.error).toMatch(/Operator access/);
         expect((await list(owner.id)).edits).toEqual([]);
         expect((await post('disconnect', { ...command, folderId: randomUUID() })).statusCode).toBe(409);
       } finally { await fixture.close(); }
@@ -500,7 +548,7 @@ describe('read-only library management and saved migration dry runs', () => {
     it('refuses a copy that would take the folder past the scan entry limit', async () => {
       const fixture = await workingFolder();
       try {
-        const { directory, command, copy } = await fixture.enable();
+        const { directory, command, copy } = await fixture.enable('flat');
         for (let i = 0; i < 150; i++) await writeFile(join(directory, `.placeholder-${i}`), '');
         expect((await fixture.post('copy', copy)).statusCode).toBe(413);
         expect((await fixture.post('refresh', command)).statusCode).toBe(200);
@@ -508,43 +556,46 @@ describe('read-only library management and saved migration dry runs', () => {
       } finally { await fixture.close(); }
     });
 
-    it('reports individual file errors without starving other saves, even when a model exceeds remaining intake space', async () => {
+    it('rejects invalid models and oversized selections without losing a valid review', async () => {
       const fixture = await workingFolder();
-      const { owner, tick, status } = fixture;
-      const clock = vi.spyOn(Date, 'now');
+      const { owner, post, status } = fixture;
       const originalLimit = importStorage.importLimits.totalBytes;
       try {
-        const { directory } = await fixture.enable();
+        const { directory, command } = await fixture.enable();
         importStorage.importLimits.totalBytes = stl.length;
         await writeFile(join(directory, 'aux.stl'), stl);
         await writeFile(join(directory, 'invalid.stl'), 'incomplete');
         await writeFile(join(directory, 'too-large.3mf'), model('too much data'));
         await writeFile(join(directory, 'small.stl'), stl);
-        await tick();
-        clock.mockReturnValue(Date.now() + 11_000);
-        await tick();
-        await tick();
-        expect((await list(owner.id)).edits.map(edit => edit.name)).toEqual(['small.stl']);
+        expect((await post('refresh', command)).statusCode).toBe(200);
         const folder = (await status()).folder!;
         expect(folder.error).toBeNull();
-        expect(folder.files.filter(file => file.error).map(file => file.name).sort()).toEqual(['aux.stl', 'invalid.stl', 'too-large.3mf']);
+        expect(folder.files.filter(file => file.error).map(file => file.name)).toEqual(['aux.stl']);
+        const save = (...names: string[]) => post('save', { ...command, reviewId: folder.reviewId, names });
+        expect((await save('invalid.stl')).statusCode).toBe(422);
+        expect((await save('too-large.3mf')).statusCode).toBe(413);
+        expect((await list(owner.id)).revision).toBe(0);
+        expect((await save('small.stl')).statusCode).toBe(200);
+        const [draft] = (await list(owner.id)).snapshots;
+        expect((await decide(owner.id, draft.id, 1, 'discard')).statusCode).toBe(200);
+        expect((await list(owner.id)).snapshots).toEqual([]);
+        expect((await download(draft.changes[0].downloadUrl!)).statusCode).toBe(404);
       } finally {
         importStorage.importLimits.totalBytes = originalLimit;
-        clock.mockRestore();
         await fixture.close();
       }
     });
 
     it('rejects a save replaced during intake and retries its settled replacement only once', async () => {
       const fixture = await workingFolder();
-      const { owner, post, tick } = fixture;
-      const clock = vi.spyOn(Date, 'now');
+      const { owner, post } = fixture;
       try {
         const { directory, command } = await fixture.enable();
         const path = join(directory, 'update.3mf');
         await writeFile(path, model('first'));
-        await tick();
-        clock.mockReturnValue(Date.now() + 11_000);
+        const review = async () => (await post('refresh', command)).json().folder.reviewId;
+        const save = (reviewId: string) => post('save', { ...command, reviewId, names: ['update.3mf'] });
+        const first = await review();
         const replacement = model('final');
         const store = importStorage.storeStream;
         const interrupted = vi.spyOn(importStorage, 'storeStream').mockImplementationOnce(async (...args) => {
@@ -554,23 +605,21 @@ describe('read-only library management and saved migration dry runs', () => {
           return result;
         });
         try {
-          expect((await post('refresh', command)).statusCode).toBe(409);
+          expect((await save(first)).statusCode).toBe(409);
           expect(interrupted).toHaveBeenCalledTimes(1);
         } finally { interrupted.mockRestore(); }
         expect((await list(owner.id)).revision).toBe(0);
         expect(await readdir(join(intakeRoot, 'project-edits', owner.id))).toEqual([]);
-        await tick();
-        clock.mockReturnValue(Date.now() + 11_000);
-        await Promise.all([tick(), post('refresh', command)]);
+        expect((await save(first)).statusCode).toBe(409);
+        const second = await review();
+        expect((await Promise.all([save(second), save(second)])).map(r => r.statusCode).sort()).toEqual([200, 409]);
         const edits = await list(owner.id);
         expect(edits.revision).toBe(1);
-        expect((await download(edits.edits[0].downloadUrl)).rawPayload).toEqual(replacement);
+        expect((await download(edits.snapshots[0].changes[0].downloadUrl!)).rawPayload).toEqual(replacement);
         await writeFile(path, replacement);
-        await tick();
-        clock.mockReturnValue(Date.now() + 11_000);
-        await tick();
+        expect((await post('refresh', { ...command, expectedRevision: 1 })).statusCode).toBe(200);
         expect(await list(owner.id)).toEqual(edits);
-      } finally { clock.mockRestore(); await fixture.close(); }
+      } finally { await fixture.close(); }
     });
 
     it('checks the expected operator before decisions and schedules only the first successful publication', async () => {
@@ -680,7 +729,7 @@ describe('read-only library management and saved migration dry runs', () => {
       await expect(ingestProjectEdit(pool, options, { ...input, stream: broken })).rejects.toThrow('Interrupted transfer');
       await expect(ingestProjectEdit(pool, options, { ...input, actorId: users[1].id, stream: Readable.from(stl) })).rejects.toMatchObject({ status: 403 });
       expect(await readdir(join(intakeRoot, 'project-edits', owner.id))).toEqual([]);
-      expect(await list(owner.id)).toEqual({ projectId: owner.id, revision: 0, edits: [] });
+      expect(await list(owner.id)).toEqual({ projectId: owner.id, revision: 0, edits: [], snapshots: [] });
       const [edit] = (await ingestProjectEdit(pool, options, { ...input, stream: Readable.from(stl) })).edits;
       const directory = join(managedRoot, owner.relativePath);
       await rename(directory, directory + '-saved');
@@ -694,7 +743,7 @@ describe('read-only library management and saved migration dry runs', () => {
       expect((await download(edit.downloadUrl)).statusCode).toBe(409);
       expect((await decide(owner.id, edit.id, 1)).statusCode).toBe(409);
       const discarded = await decide(owner.id, edit.id, 1, 'discard');
-      expect(discarded.json()).toEqual({ projectId: owner.id, revision: 2, edits: [] });
+      expect(discarded.json()).toEqual({ projectId: owner.id, revision: 2, edits: [], snapshots: [] });
       expect((await download(edit.downloadUrl)).statusCode).toBe(404);
       expect((await decide(owner.id, edit.id, 2)).statusCode).toBe(409);
       expect((await upload(owner.id, input.name, stl, 2, input.uploadKey)).statusCode).toBe(409);

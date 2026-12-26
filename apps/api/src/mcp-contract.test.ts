@@ -21,6 +21,7 @@ const apiOnly = [
   // Binary responses are not supported by the JSON adapter.
   'GET /catalog/assets/:id/download', 'GET /catalog/assets/:id/geometry', 'GET /catalog/assets/:id/preview',
   'GET /catalog/projects/:id/edits/:editId/download', 'GET /catalog/projects/:id/preview',
+  'GET /catalog/projects/:id/edits/:editId/files/:fileId',
   'GET /imports/:id/files/:uploadId/original', 'GET /library/imports/:id/files/:fileId/geometry',
   // Printer and material settings are read-only through MCP.
   'POST /printers', 'PUT /printers/:id', 'DELETE /printers/:id', 'POST /printers/:id/swatches',

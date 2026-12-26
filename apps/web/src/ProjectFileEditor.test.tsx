@@ -34,7 +34,7 @@ async function setup(workspace = async () => Response.json({ configured: false, 
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it('refreshes after an automatic save without clearing the chosen upload, and invalidates a stale decision', async () => {
+it('refreshes a newer revision without clearing the chosen upload, and invalidates a stale decision', async () => {
   const folder = { id: 'folder', owner: true, clientPath: '/Volumes/Working/Tray', files: [], error: null, checkedAt: null };
   let finish!: (response: Response) => void;
   const { request } = await setup(() => new Promise<Response>(resolve => { finish = resolve; }));
@@ -55,7 +55,7 @@ it('keeps the manual editor usable without a configured working folder', async (
   const workspace = vi.fn(async () => Response.json({ configured: false, folder: null, revision: 3 }));
   await setup(workspace);
   await waitFor(() => expect(workspace).toHaveBeenCalledTimes(1));
-  expect(screen.queryByRole('region', { name: 'Bambu Studio working folder' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Working folder' })).toBeNull();
   expect(screen.getByLabelText('STL or 3MF file').matches(':enabled')).toBe(true);
   expect(button('Publish').matches(':enabled')).toBe(true);
 });

@@ -42,6 +42,20 @@
   background: var(--cream);
 }
 .project-workspace .workspace-path span { flex-basis: 100%; }
+.workspace-picker { flex: 1 0 100%; max-height: 18rem; overflow-y: auto; }
+.project-workspace label.workspace-choice {
+  display: flex;
+  gap: .65rem;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 400;
+  cursor: pointer;
+}
+.project-workspace .workspace-choice input { width: 1.15rem; min-height: 1.15rem; flex-shrink: 0; accent-color: var(--green-dark); }
+.workspace-choice strong { text-transform: capitalize; color: var(--green-dark); }
+.project-file-editor .workspace-review li { grid-template-columns: minmax(0, 1fr); padding-block: .15rem; }
+.workspace-review { display: grid; gap: .65rem; }
+.workspace-review button { justify-self: start; }
 @media (max-width: 700px) {
   .project-file-editor .project-workspace li { grid-template-columns: minmax(0, 1fr); }
 }

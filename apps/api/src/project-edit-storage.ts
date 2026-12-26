@@ -60,7 +60,7 @@ export async function inspectDraft(root: string, path: string, name: string) {
   try {
     if (/\.3mf$/i.test(name)) {
       await inspectThreeMfKind(handle);
-    } else {
+    } else if (/\.stl$/i.test(name)) {
       const header = Buffer.alloc(84);
       const { bytesRead } = await handle.read(header, 0, header.length, 0);
       if (!binaryStlCount(header.subarray(0, bytesRead), stats.size)) await readStlGeometry(handle, stats.size);
@@ -75,6 +75,7 @@ export async function assertRestorable(client: Pick<PoolClient, 'query'>, projec
   if (active.rowCount) throw new IntakeError(`Disconnect the working folder for project ${active.rows[0].project_id} before restoring.`, 409);
   const { rows } = await client.query<{ project_id: string; published_at: Date | null }>(
     `SELECT project_id,published_at FROM project_edits WHERE project_id=ANY($1::bigint[]) AND discarded_at IS NULL
+     UNION ALL SELECT project_id,published_at FROM project_snapshots WHERE project_id=ANY($1::bigint[]) AND discarded_at IS NULL
      ORDER BY published_at NULLS LAST LIMIT 1`, [projectIds]);
   if (rows.length) throw new IntakeError(rows[0].published_at
     ? `Project ${rows[0].project_id} has published edits. Restoring the import would orphan those files; restore is blocked.`

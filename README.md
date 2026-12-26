@@ -99,11 +99,12 @@ and migration restore are blocked while a project has drafts, published edits
 or a connected working folder.
 
 With [working folders](docs/import-queue.md#bambu-studio-working-folders)
-configured, choose **Workspace** on a managed project to copy one file,
-all models and CAD sources, or just STL and 3MF files. Keep the subfolders
-or use a flat folder. Set your local mount in **Settings → Library**. Stable STL and 3MF
-saves become **private drafts**, not publications. This is off by default;
-downloading and uploading a separate copy still works without a mounted share.
+configured, use **Workspace** to copy the project tree or just the files you
+need. Set your local mount in **Settings → Library**. Nothing watches the
+folder. Choose **Refresh changes**, select additions, edits and removals,
+then **Save selected as draft**. Publishing a snapshot preserves relative
+paths, including scripts and README files. Existing requests keep their pinned
+versions. Manual STL and 3MF uploads still work without a mounted share.
 
 **Settings → Library → Advanced → Selected projects** retains paginated legacy/managed inventory and
 saved reorganization dry runs. Previews preserve existing project IDs and

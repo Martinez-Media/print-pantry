@@ -32,14 +32,14 @@ export const libraryPreviewLimits = { projects: 25, files: 1000, entries: 2000, 
 const uuid = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 export const libraryProjectSelect = `SELECT p.*,c.relative_path AS category,
   EXISTS (SELECT 1 FROM project_boundary_overrides o WHERE o.relative_path=p.relative_path) AS is_boundary,
-  (SELECT count(*)::int FROM assets a WHERE a.project_id=p.id) AS file_count,
-  (SELECT coalesce(sum(a.size_bytes),0)::text FROM assets a WHERE a.project_id=p.id) AS size_bytes,
+  (SELECT count(*)::int FROM assets a WHERE a.project_id=p.id AND a.retired_at IS NULL) AS file_count,
+  (SELECT coalesce(sum(a.size_bytes),0)::text FROM assets a WHERE a.project_id=p.id AND a.retired_at IS NULL) AS size_bytes,
   (SELECT count(*)::int FROM project_sources s WHERE s.project_id=p.id) AS source_count
   FROM projects p LEFT JOIN categories c ON c.id=p.category_id`;
 const fileFields = `SELECT a.*,v.content_hash AS version_hash,v.size_bytes::text AS version_size,
   v.asset_id AS version_asset_id,v.missing_at AS version_missing_at FROM assets a
   LEFT JOIN asset_versions v ON v.id=a.current_version_id`;
-export const libraryFileSelect = `${fileFields} WHERE a.project_id=$1 ORDER BY a.project_relative_path,a.id LIMIT $2`;
+export const libraryFileSelect = `${fileFields} WHERE a.project_id=$1 AND a.retired_at IS NULL ORDER BY a.project_relative_path,a.id LIMIT $2`;
 
 export async function libraryInventory(client: Pick<PoolClient, 'query'>, ids: string[]) {
   const rows = (await client.query<LibraryProjectRow>(
@@ -52,7 +52,7 @@ export async function libraryInventory(client: Pick<PoolClient, 'query'>, ids: s
     return true;
   });
   const result = await client.query<LibraryFileRow>(
-    `${fileFields} WHERE a.project_id=ANY($1::bigint[]) ORDER BY a.project_id,a.project_relative_path,a.id LIMIT $2`,
+    `${fileFields} WHERE a.project_id=ANY($1::bigint[]) AND a.retired_at IS NULL ORDER BY a.project_id,a.project_relative_path,a.id LIMIT $2`,
     [included.map(row => row.id), libraryPreviewLimits.files + 1],
   );
   const grouped = new Map(rows.map(row => [row.id, [] as LibraryFileRow[]]));
