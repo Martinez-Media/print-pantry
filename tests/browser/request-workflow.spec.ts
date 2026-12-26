@@ -77,7 +77,7 @@ test('keeps print controls separated when special requests expand', async ({ ope
     await form.getByLabel('Special request').check();
     const option = form.getByLabel('Print option', { exact: true });
     expect(await option.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(40);
-    await expect(operator.getByText('Manage print options')).toBeHidden();
+    await expect(operator.getByRole('heading', { name: 'Print options' })).toBeHidden();
     await expect(form.getByRole('group', { name: 'Request summary' })).toBeVisible();
     await expectMaterialField(form);
   }

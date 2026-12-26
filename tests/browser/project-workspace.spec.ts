@@ -4,6 +4,37 @@ import { expect } from '@playwright/test';
 import type { ProjectEdits } from '@print-pantry/contracts';
 import { openProject, read, signIn, syntheticStorage, test } from './household';
 
+test('Manage shows the editable details, linked sources and print sets without nested navigation', async ({ operator }, testInfo) => {
+  await openProject(operator, 'Boundary 08');
+  await operator.getByRole('tab', { name: 'Manage' }).click();
+  const panel = operator.getByRole('tabpanel', { name: 'Manage' });
+  await expect(panel.getByRole('button', { name: 'Save metadata' })).toBeDisabled();
+  await expect(panel.getByRole('heading', { name: 'Source links' })).toBeVisible();
+  await panel.getByLabel('New source URL').fill('https://www.printables.com/model/12345');
+  await panel.getByRole('button', { name: 'Add source' }).click();
+  await panel.getByRole('checkbox', { name: /printables\.com/ }).check();
+  await panel.getByRole('button', { name: 'Approve selected links (1)' }).click();
+  await expect(panel.getByRole('link', { name: 'https://www.printables.com/model/12345', exact: true })).toBeVisible();
+  await panel.getByLabel('Option name').fill('Full set');
+  await panel.getByLabel('Recommended set').check();
+  await panel.getByRole('checkbox', { name: /sample\.stl/ }).check();
+  await panel.getByLabel('Count for sample.stl').fill('2');
+  await panel.getByRole('button', { name: 'Save print option' }).click();
+  await expect(panel.getByRole('button', { name: 'Edit Full set' })).toBeVisible();
+  await operator.reload();
+  await expect(panel.getByText('Recommended', { exact: true })).toBeVisible();
+  await expect(panel.getByText(/sample\.stl × 2/)).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'https://www.printables.com/model/12345', exact: true })).toBeVisible();
+  await panel.getByRole('button', { name: 'Edit Full set' }).click();
+  await expect(panel.getByLabel('Count for sample.stl')).toHaveValue('2');
+  for (const width of [1365, 390, 320]) {
+    await operator.setViewportSize({ width, height: 860 });
+    await expect(panel.locator('.option-thumb img')).toBeVisible();
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    await panel.screenshot({ path: testInfo.outputPath(`manage-${width}.png`) });
+  }
+});
+
 test('an operator can edit a separate working copy and see the automatic private draft without a legacy scan', async ({ operator, page }, testInfo) => {
   test.setTimeout(100_000);
   const { fixture } = await syntheticStorage();

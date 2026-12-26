@@ -665,8 +665,9 @@ approves their source associations as described below.
 
 ## Existing-project source recovery
 
-As an operator, open a project and choose **Manage → Manage sources**, then **Discover
-existing sources**. This inspects the existing catalog source URL and indexed
+As an operator, open **Manage** to see linked URLs and the latest discovery results.
+Paste a URL and choose **Add source** to preview it alongside local candidates,
+or choose **Discover links** to inspect the saved catalog source URL and indexed
 `.webloc`, `.url`, `project.json`, `metadata.json`, and `agentic-plan.json`
 assets belonging to that project. Nested variants use catalog ownership, not
 a guessed directory depth. Index new shortcuts before discovery.
@@ -682,11 +683,11 @@ candidate URLs, model/profile evidence, malformed/unavailable sidecars, and
 conflicting model identities. Profiles of the same model are grouped while
 retaining their separate URLs and profile IDs in the evidence. Nothing is
 selected automatically. Select only verified candidates and choose **Approve
-selected associations**. Approved associations immediately participate in
+selected links**. Approved associations immediately participate in
 new-import duplicate checks; projects are never automatically merged.
 
 Discovery previews and approvals persist in PostgreSQL, including provenance
-and evidence hashes. Reopening **Manage sources** restores the latest preview.
+and evidence hashes. Reopening **Manage** restores the latest preview.
 Approval rechecks catalog ownership and selected sidecar bytes; a stale preview
 returns conflict and requires rediscovery. Repeating the same approval is
 idempotent; changing an already-approved selection requires a new preview.
@@ -704,7 +705,8 @@ Bulk-library discovery and automatic approval are not implemented.
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /api/catalog/projects/:projectId/source-discovery` | Operator discovery and persisted preview |
-| `GET /api/catalog/projects/:projectId/source-discovery` | Operator latest preview, including approval state |
+| `GET /api/catalog/projects/:projectId/source-discovery` | Operator linked URLs (`links`) and latest `preview`, including approval state |
+| `POST /api/catalog/projects/:projectId/source-discovery/manual` | Preview a supplied `{url}` with locally discovered links; does not approve it |
 | `GET /api/catalog/projects/:projectId/source-discovery/:previewId` | Operator persisted preview |
 | `POST /api/catalog/projects/:projectId/source-discovery/:previewId/apply` | Operator explicit `candidateIds` approval, with evidence revalidation |
 

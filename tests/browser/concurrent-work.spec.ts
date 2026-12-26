@@ -79,7 +79,7 @@ test('two editors preserve the winning metadata and require explicit reconciliat
   for (const editor of [page, operator]) {
     await openProject(editor, 'Cable Clip');
     await editor.getByRole('tab', { name: 'Manage' }).click();
-    await editor.getByRole('button', { name: 'Edit metadata' }).click();
+    await expect(editor.getByRole('heading', { name: 'Project details' })).toBeVisible();
   }
   const designer = page.getByLabel('Designer', { exact: true });
   const save = page.getByRole('button', { name: 'Save metadata' });
@@ -92,14 +92,12 @@ test('two editors preserve the winning metadata and require explicit reconciliat
   await expect(designer).toHaveValue('Older draft');
   await expect(save).toBeDisabled();
   await page.getByRole('button', { name: 'Discard draft and reload metadata' }).click();
-  await page.getByRole('button', { name: 'Edit metadata' }).click();
   await expect(designer).toHaveValue(winner);
   await page.getByLabel('License', { exact: true }).fill(license);
   await save.click();
   await expect(page.getByText('Project metadata saved.')).toBeVisible();
   await operator.reload();
   await expect(operator.getByRole('tab', { name: 'Manage', selected: true })).toBeVisible();
-  await operator.getByRole('button', { name: 'Edit metadata' }).click();
   await expect(operator.getByLabel('Designer', { exact: true })).toHaveValue(winner);
   await expect(operator.getByLabel('License', { exact: true })).toHaveValue(license);
 });
@@ -209,7 +207,6 @@ test('a reordered second page restarts the catalog, and sign-out clears filters 
   const restoring = await cards.first().getAttribute('aria-label') === 'Open Boundary 00 · Available';
   await openProject(operator, restoring ? 'Boundary 00' : 'Boundary 13');
   await operator.getByRole('tab', { name: 'Manage' }).click();
-  await operator.getByRole('button', { name: 'Edit metadata' }).click();
   await operator.getByLabel('English display title').fill(restoring ? '' : 'Boundary 00');
   await operator.getByRole('button', { name: 'Save metadata' }).click();
   await expect(operator.getByText('Project metadata saved.')).toBeVisible();

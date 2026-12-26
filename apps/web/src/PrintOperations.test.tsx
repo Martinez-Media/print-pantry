@@ -107,8 +107,8 @@ it('blocks a second option save after a conflict until the operator discards and
   vi.stubGlobal('fetch', fetch);
   const onSaved = vi.fn();
   const page = render(<OptionEditor project={project} options={[option]} revision={8} onSaved={onSaved} />);
-  fireEvent.click(screen.getByText('Manage print options'));
-  const open = () => fireEvent.change(screen.getByLabelText('Edit option'), { target: { value: option.id } });
+  expect(screen.getByText('Part.stl × 2')).toBeTruthy();
+  const open = () => fireEvent.click(screen.getByRole('button', { name: /^Edit / }));
   open();
   fireEvent.change(screen.getByLabelText('Option name'), { target: { value: 'My version' } });
   fireEvent.click(screen.getByText('Save print option'));

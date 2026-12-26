@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Link, matchPath, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { Box, FolderOpen, Printer, SlidersHorizontal } from 'lucide-react';
+import { Box, FolderOpen, ListChecks, Printer, SlidersHorizontal } from 'lucide-react';
 import { RequestsPage } from './RequestsPage.js';
 import { useCatalog } from './useCatalog.js';
 import { FilePreview, GalleryPreview, ProjectPreview } from './ProjectPreview.js';
@@ -22,6 +22,7 @@ import { useSubmissionKey } from './useSubmissionKey.js';
 import { chosenSwatch, defaultIntent, preferenceName, PrintChoices, usePrintSettings } from './PrintChoices.js';
 import { OptionEditor } from './PrintOperations.js';
 import './project-request.css';
+import './project-manage.css';
 
 type RequestResponse = { request: PrintRequestDetail };
 type Project = CatalogProjectDetail;
@@ -123,13 +124,13 @@ function MetadataEditor({
   onSave,
   busy,
   conflict,
-  onCancel,
+  onReset,
 }: {
   project: Project;
   onSave: (metadata: MetadataPatch & { metadataVersion: string }) => Promise<void>;
   busy: boolean;
   conflict: boolean;
-  onCancel: () => void;
+  onReset: () => void;
 }) {
   const [designer, setDesigner] = useState(project.designer || '');
   const [englishTitle, setEnglishTitle] = useState(project.englishTitle ?? '');
@@ -158,18 +159,23 @@ function MetadataEditor({
       event.preventDefault();
       if (canSave && project.metadataVersion) void onSave({ ...changes, metadataVersion: project.metadataVersion });
     }}>
-      <h3>Edit project metadata</h3>
+      <div className="manage-heading">
+        <h2>Project details</h2>
+        <Link className="button button-quiet" to={`/library-review?project=${project.id}`}><ListChecks size={17} aria-hidden />Review names</Link>
+      </div>
+      <fieldset disabled={busy}>
       <label>English display title<input maxLength={256} placeholder={project.originalName} value={englishTitle} onChange={(event) => setEnglishTitle(event.target.value)} /></label>
-      <label>Description<textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
-      <label>Tags (comma-separated)<input value={tags} onChange={(event) => setTags(event.target.value)} /></label>
+      <label>Description<textarea rows={2} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
       <label>Designer<input value={designer} onChange={(event) => setDesigner(event.target.value)} /></label>
-      <label>Source URL<input inputMode="url" type="url" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} /></label>
       <label>License<input value={license} onChange={(event) => setLicense(event.target.value)} /></label>
-      <label>Notes<textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
+      <label className="wide">Tags (comma-separated)<input value={tags} onChange={(event) => setTags(event.target.value)} /></label>
+      <label className="wide">Source URL<input inputMode="url" type="url" maxLength={2048} value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} /></label>
+      <label>Operator notes<textarea rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
       <div className="form-actions">
         <button className="button button-primary" disabled={!canSave || !project.metadataVersion} type="submit">{busy ? 'Saving…' : 'Save metadata'}</button>
-        <button className="button button-quiet" disabled={busy} onClick={onCancel} type="button">Cancel</button>
+        {canSave && <button className="button button-quiet" onClick={onReset} type="button">Discard changes</button>}
       </div>
+      </fieldset>
     </form>
   );
 }
@@ -337,9 +343,13 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
   </details>;
   return <>
     {operator && <div id="project-manage" role="tabpanel" aria-labelledby="tab-manage" hidden={tab !== 'manage'}>
-      {children}
-      <OptionEditor project={project} options={options.data?.items ?? []} revision={options.data?.revision}
-        onSaved={() => { if (option) setChoice(''); options.reload(); }} />
+      <div className="manage-details">{children}</div>
+      <div className="manage-options">
+        <OptionEditor project={project} options={options.data?.items ?? []} revision={options.data?.revision}
+          onSaved={() => { if (option) setChoice(''); options.reload(); }} />
+        {!options.data && !options.error && <p role="status">Loading print options…</p>}
+        {options.error && <p role="alert">Could not load print options: {options.error} <button type="button" onClick={options.reload}>Retry options</button></p>}
+      </div>
     </div>}
     <div id="project-overview" role="tabpanel" aria-labelledby="tab-overview" hidden={tab !== 'overview'} tabIndex={0}>
       <div className="detail-layout">
@@ -416,7 +426,7 @@ function ProjectDetail({
   const [actionError, setActionError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [editorKey, setEditorKey] = useState(0);
   const location = useLocation();
   const navigate = useNavigate();
   const [conflict, setConflict] = useState(false);
@@ -467,8 +477,8 @@ function ProjectDetail({
         body: JSON.stringify(metadata),
       });
       onMetadataChanged();
-      setEditing(false);
       await loadProject();
+      setEditorKey(key => key + 1);
       setActionMessage('Project metadata saved.');
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) {
@@ -485,7 +495,7 @@ function ProjectDetail({
     setActionBusy(true);
     try {
       await loadProject();
-      setEditing(false);
+      setEditorKey(key => key + 1);
       setConflict(false);
       setActionError('');
     } catch (reason) {
@@ -546,12 +556,8 @@ function ProjectDetail({
       </div>
       <ProjectPrint project={project} sourceAccess={sourceAccess} operator={isOperator} tab={tab}
         showRequest={() => selectTab('request')} refreshFiles={refreshFiles} overview={<ProjectInfo project={project} sourceAccess={sourceAccess} isOperator={isOperator} />}>
-          <div className="operator-actions">
-            <Link className="button button-outline" to={`/library-review?project=${project.id}`}>Review names</Link>
-            <button className="button button-quiet" disabled={actionBusy} onClick={() => setEditing((value) => !value)} type="button">
-              {editing ? 'Close editor' : 'Edit metadata'}
-            </button>
-          </div>
+          <MetadataEditor key={editorKey} project={project} onSave={saveMetadata} busy={actionBusy}
+            conflict={conflict} onReset={() => { setEditorKey(key => key + 1); setActionError(''); setActionMessage(''); }} />
           {(actionError || actionMessage) && (
             <p className={`notice ${actionError ? 'notice-error' : 'notice-success'}`} role={actionError ? 'alert' : 'status'}>
               {actionError || actionMessage}
@@ -560,11 +566,7 @@ function ProjectDetail({
           {conflict && <button className="button button-outline" disabled={actionBusy} type="button" onClick={() => void reloadMetadata()}>
             Discard draft and reload metadata
           </button>}
-          {editing && (
-            <MetadataEditor key={project.metadataVersion} project={project} onSave={saveMetadata} busy={actionBusy}
-              conflict={conflict} onCancel={() => setEditing(false)} />
-          )}
-          <SourceDiscovery key={project.id} projectId={project.id} request={apiRequest} />
+          <SourceDiscovery key={project.id} projectId={project.id} request={apiRequest} active={tab === 'manage'} />
       </ProjectPrint>
       {canEditFiles && <div id="project-workspace" role="tabpanel" aria-labelledby="tab-workspace" hidden={tab !== 'workspace'}>
         <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={refreshFiles} workspaceOpen={tab === 'workspace'} />

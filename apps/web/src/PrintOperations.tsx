@@ -1,24 +1,27 @@
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { Box, Files, History, MessageSquare } from 'lucide-react';
+import { Box, Files, History, MessageSquare, Pencil, Plus } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { CatalogProjectDetail, ConfirmFulfillment, PendingFulfillment, Printer, PrintOption, PrintReceipt, PrintRequestSelection, PrintSwatch } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, useResource } from './api.js';
 import { preferenceName } from './PrintChoices.js';
+import { GalleryPreview } from './ProjectPreview.js';
 
-function FileCounts({ project, selected, onChange }: {
+function FileCounts({ project, selected, onChange, thumbnails = false }: {
   project: Pick<CatalogProjectDetail, 'files'>; selected: PrintRequestSelection[]; onChange: (s: PrintRequestSelection[]) => void;
+  thumbnails?: boolean;
 }) {
   const files = project.files.filter(f => ['mesh', 'source', 'print'].includes(f.fileType) && f.available && f.versionId);
   return <fieldset><legend>Files and counts per print</legend>
     {!files.length && <p role="status">No current printable files. Restore the managed files before confirming.</p>}
-    {files.map(f => {
+    {files.map((f, index) => {
       const item = selected.find(s => s.assetId === f.id && s.versionId === f.versionId);
       const rest = selected.filter(s => s.assetId !== f.id);
       return <div className="file-count" key={f.id}>
         <label><input type="checkbox" checked={!!item} onChange={e => onChange(e.target.checked && f.versionId ? [...rest, { assetId: f.id, versionId: f.versionId, count: 1 }] : rest)} />
-          {f.relativePath || f.name}</label>
-        {item && <label>Count for {f.name}<input type="number" min={1} max={100} required value={item.count || ''} onChange={e => onChange([...rest, { ...item, count: Number(e.target.value) }])} /></label>}
+          {thumbnails && <span className="option-thumb" aria-hidden><GalleryPreview url={f.previewUrl} index={index} /></span>}
+          <span>{f.relativePath || f.name}{thumbnails && <small aria-hidden>{f.extension.replace(/^\./, '').toUpperCase()}</small>}</span></label>
+        {item && <label>Count<span className="sr-only"> for {f.name}</span><input type="number" min={1} max={100} required value={item.count || ''} onChange={e => onChange([...rest, { ...item, count: Number(e.target.value) }])} /></label>}
       </div>;
     })}
   </fieldset>;
@@ -61,7 +64,7 @@ function useRevisionDraft<T>(current: T, revision: number | undefined, refresh: 
       ? <button type="button" onClick={reset}>Discard draft and load latest</button>
       : <button type="button" disabled={revision === undefined} onClick={refresh}>Refresh settings</button>}
   </p> : message && <p role="status">{message}</p>;
-  return { value, edit, reset, save, blocked, canSave: !!draft && !blocked, feedback };
+  return { value, edit, reset, save, blocked, editing: !!draft, canSave: !!draft && !blocked, feedback };
 }
 
 const emptyOption = { id: '', name: '', isDefault: false, variantNote: '', selected: [] as PrintRequestSelection[] };
@@ -71,10 +74,9 @@ export function OptionEditor({ project, options, revision, onSaved }: {
 }) {
   const draft = useRevisionDraft(emptyOption, revision, onSaved);
   const { id, name, isDefault, variantNote, selected } = draft.value;
-  function edit(id: string) {
-    const option = options.find(o => o.id === id);
-    if (!option) return draft.reset();
-    draft.edit({ id, name: option.name, variantNote: option.variantNote ?? '', isDefault: option.isDefault,
+  const files = new Map(project.files.map(file => [file.id, file]));
+  function edit(option: PrintOption) {
+    draft.edit({ id: option.id, name: option.name, variantNote: option.variantNote ?? '', isDefault: option.isDefault,
       selected: option.selected.filter(s => project.files.some(f => f.id === s.assetId && f.versionId === s.versionId && f.available))
         .map(s => ({ ...s, count: s.count ?? 1 })) });
   }
@@ -83,17 +85,42 @@ export function OptionEditor({ project, options, revision, onSaved }: {
     await draft.save(`/api/projects/${encodeURIComponent(project.id)}/print-options${id ? `/${encodeURIComponent(id)}` : ''}`,
       !!id, { name, variantNote, isDefault, selected }, 'this option');
   }
-  return <details className="operation-panel"><summary>Manage print options</summary>
-    <form className="request-form" onSubmit={save}><fieldset disabled={draft.blocked}>
-      <label>Edit option<select value={id} onChange={e => edit(e.target.value)}><option value="">New print option</option>{options.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
+  const showEditor = draft.editing || (revision !== undefined && !options.length);
+  return <section aria-label="Print options">
+    <div className="manage-heading">
+      <h2>Print options</h2>
+      {!showEditor && revision !== undefined && <button className="button button-outline" type="button" onClick={() => draft.edit(emptyOption)}>
+        <Plus size={16} aria-hidden />Add print option
+      </button>}
+    </div>
+    {options.map(option => <div className="saved-option" key={option.id}>
+      <div className="option-summary">
+        <strong>{option.name}</strong>
+        {option.isDefault && <span className="option-recommended">Recommended</span>}
+        {!option.available && <span className="source-warning">Check file versions</span>}
+        <button className="button button-quiet" type="button" aria-label={`Edit ${option.name}`}
+          disabled={draft.blocked || draft.editing} onClick={() => edit(option)}><Pencil size={15} aria-hidden />Edit</button>
+      </div>
+      {option.variantNote && <p>{option.variantNote}</p>}
+      <ul>{option.selected.map(item => {
+        const file = files.get(item.assetId);
+        return <li key={item.assetId}>{file?.relativePath || file?.name || 'Missing file'} × {item.count ?? 1}
+          {(!file?.available || file.versionId !== item.versionId) && ' · Unavailable version'}</li>;
+      })}</ul>
+    </div>)}
+    {showEditor && <form className="request-form" onSubmit={save}><fieldset disabled={draft.blocked}>
+      <legend>{id ? 'Edit print option' : 'New print option'}</legend>
       <label>Option name<input required maxLength={100} value={name} onChange={e => draft.edit({ name: e.target.value })} /></label>
       <label>Option description<input value={variantNote} maxLength={500} onChange={e => draft.edit({ variantNote: e.target.value })} /></label>
       <label><input type="checkbox" checked={isDefault} onChange={e => draft.edit({ isDefault: e.target.checked })} />Recommended set</label>
-      <FileCounts project={project} selected={selected} onChange={selected => draft.edit({ selected })} />
-      <button type="submit" className="button button-primary" disabled={!draft.canSave || !selected.length}>Save print option</button>
-    </fieldset></form>
+      <FileCounts project={project} selected={selected} thumbnails onChange={selected => draft.edit({ selected })} />
+      <div className="form-actions">
+        <button type="submit" className="button button-primary" disabled={!draft.canSave || !selected.length || !name.trim()}>Save print option</button>
+        {draft.editing && <button type="button" className="button button-quiet" onClick={draft.reset}>Cancel</button>}
+      </div>
+    </fieldset></form>}
     {draft.feedback}
-  </details>;
+  </section>;
 }
 
 type ReviewActions = {

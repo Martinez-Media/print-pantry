@@ -27,7 +27,6 @@ test('private saves, publication and discard preserve the original and earlier f
   const source = (user: Page) => user.getByRole('region', { name: 'Request this print' });
   const tab = (name: string) => operator.getByRole('tab', { name, exact: true }).click();
   await tab('Manage');
-  await operator.getByRole('button', { name: 'Edit metadata' }).click();
   await operator.getByLabel('Designer', { exact: true }).fill('Unsaved designer');
   await tab('Request');
   await source(operator).getByLabel('Print option', { exact: true }).selectOption('files');

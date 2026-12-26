@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
 import { inTransaction, withLockedClient, type createPool } from '@print-pantry/db';
-import { isProjectId, projectIdPattern, type SourceDiscoveryCandidate, type SourceDiscoveryPreview } from '@print-pantry/contracts';
+import { isProjectId, projectIdPattern, type ProjectSources, type SourceDiscoveryCandidate, type SourceDiscoveryPreview } from '@print-pantry/contracts';
 import type { createAuth } from './auth.js';
 import { openLibraryFile } from './files.js';
 import { importSource, InvalidSourceUrlError } from './import-sources.js';
@@ -95,16 +95,14 @@ export function registerSourceDiscovery(
     }
   }
 
-  server.post<{ Params: { projectId: string } }>('/catalog/projects/:projectId/source-discovery', {
-    preHandler: auth.operatorOnly, schema: { params },
-  }, async (request, reply) => operation(request.params.projectId, reply, async (client) => {
-    const state = await inputs(client, request.params.projectId);
+  async function discover(client: PoolClient, projectId: string, actorId: string, manualUrl?: string) {
+    const state = await inputs(client, projectId);
     const existing = await client.query<{ source_key: string }>('SELECT source_key FROM project_sources WHERE project_id=$1', [state.project.id]);
     const known = new Set(existing.rows.map((row) => row.source_key));
     const candidates = new Map<string, SourceDiscoveryCandidate>();
     const issues: SourceDiscoveryPreview['issues'] = [];
     let fields = 0;
-    function add(url: string, relativePath: string | null, hash: string | null) {
+    function add(url: string, relativePath: string | null, hash: string | null, manual = false) {
       if (++fields > 256) {
         if (fields === 257) issues.push({ relativePath: null, message: 'Only the first 256 URL fields were inspected. This preview is partial; review the recognized sidecars before approving.' });
         return;
@@ -118,13 +116,15 @@ export function registerSourceDiscovery(
           candidates.set(source.key, candidate);
         }
         if (!candidate.evidence.some((entry) => entry.relativePath === relativePath && entry.url === source.url)) {
-          candidate.evidence.push({ relativePath, url: source.url, profileId: source.profileId, hash });
+          candidate.evidence.push({ relativePath, url: source.url, profileId: source.profileId, hash, ...(manual && { manual }) });
         }
       } catch (error) {
         if (!(error instanceof InvalidSourceUrlError || error instanceof SourceSidecarError)) throw error;
+        if (manual) throw new DiscoveryError(error.message);
         issues.push({ relativePath, message: error.message });
       }
     }
+    if (manualUrl) add(manualUrl, null, null, true);
     if (state.project.source_url) add(state.project.source_url, null, null);
     if (state.files.length > 100) issues.push({ relativePath: null, message: 'Only the first 100 indexed sidecars were inspected. This preview is partial; bulk discovery is not available yet.' });
     for (const file of state.files.slice(0, 100)) {
@@ -148,9 +148,20 @@ export function registerSourceDiscovery(
       candidates: [...candidates.values()], issues, createdAt: new Date().toISOString(), appliedAt: null, approvedCandidateIds: [],
     };
     await client.query('INSERT INTO source_discovery_previews (id,project_id,created_by,snapshot) VALUES ($1,$2,$3,$4)',
-      [preview.id, state.project.id, auth.currentUser(request).id, JSON.stringify({ fingerprint: fingerprint(state), preview })]);
+      [preview.id, state.project.id, actorId, JSON.stringify({ fingerprint: fingerprint(state), preview })]);
     return preview;
-  }));
+  }
+
+  server.post<{ Params: { projectId: string } }>('/catalog/projects/:projectId/source-discovery', {
+    preHandler: auth.operatorOnly, schema: { params },
+  }, (request, reply) => operation(request.params.projectId, reply, client =>
+    discover(client, request.params.projectId, auth.currentUser(request).id)));
+
+  server.post<{ Params: { projectId: string }; Body: { url: string } }>('/catalog/projects/:projectId/source-discovery/manual', {
+    preHandler: auth.operatorOnly, schema: { params, body: { type: 'object', additionalProperties: false, required: ['url'],
+      properties: { url: { type: 'string', minLength: 1, maxLength: 2048 } } } },
+  }, (request, reply) => operation(request.params.projectId, reply, client =>
+    discover(client, request.params.projectId, auth.currentUser(request).id, request.body.url)));
 
   async function previewRow(client: PoolClient, projectId: string, previewId: string) {
     if (!isProjectId(projectId)) throw new DiscoveryError('Project not found', 404);
@@ -169,14 +180,20 @@ export function registerSourceDiscovery(
 
   server.get<{ Params: { projectId: string } }>('/catalog/projects/:projectId/source-discovery', {
     preHandler: auth.operatorOnly, schema: { params },
-  }, async (request, reply) => operation(request.params.projectId, reply, async (client) => {
-    await inputs(client, request.params.projectId);
-    const latest = await client.query<PreviewRow>(
-      `SELECT snapshot,approved_candidate_ids,applied_at FROM source_discovery_previews
-       WHERE project_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, [request.params.projectId],
-    );
-    return { preview: latest.rows[0] ? publicPreview(latest.rows[0]) : null };
-  }));
+  }, async (request, reply) => {
+    const { projectId } = request.params;
+    if (!isProjectId(projectId)) return reply.code(404).send({ error: 'Project not found' });
+    // Read both lists from one committed snapshot without taking the discovery writer lock.
+    const { rows: [row] } = await pool.query<{ links: string[] } & (PreviewRow | { snapshot: null })>(
+      `SELECT ARRAY(SELECT source_url FROM project_sources WHERE project_id=p.id ORDER BY canonical_url,id) AS links,
+              latest.snapshot,latest.approved_candidate_ids,latest.applied_at
+       FROM projects p LEFT JOIN LATERAL (
+         SELECT snapshot,approved_candidate_ids,applied_at FROM source_discovery_previews
+         WHERE project_id=p.id ORDER BY created_at DESC,id DESC LIMIT 1
+       ) latest ON true WHERE p.id=$1`, [projectId]);
+    if (!row) return reply.code(404).send({ error: 'Project not found' });
+    return { links: row.links, preview: row.snapshot ? publicPreview(row) : null } satisfies ProjectSources;
+  });
 
   server.post<{ Params: { projectId: string; previewId: string }; Body: { candidateIds: string[] } }>(
     '/catalog/projects/:projectId/source-discovery/:previewId/apply', {

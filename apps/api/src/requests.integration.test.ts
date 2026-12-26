@@ -67,6 +67,10 @@ describe('MCP requests', () => {
       expect((await rpc('tools/list')).json().result.tools.map((tool: { name: string }) => tool.name)).toEqual(['discover', 'execute']);
       const discovery = (await call('discover', {})).structuredContent.operations.map((op: { name: string }) => op.name);
       expect(discovery).toEqual(mcpOperations.map(op => op.name));
+      const manual = await call('discover', { operation: 'catalog.preview_source' });
+      expect(manual.structuredContent.operation.inputSchema.properties.body.required).toEqual(['url']);
+      const links = await execute('catalog.sources', { params: { projectId } });
+      expect(links.structuredContent.data).toMatchObject({ links: [], preview: null });
       const submitSchema = await call('discover', { operation: 'prints.submit' });
       expect(submitSchema.structuredContent.operation.inputSchema.properties.body.required).toContain('projectId');
       const workspace = await execute('workspace.get', { params: { id: projectId } });
@@ -108,6 +112,7 @@ describe('MCP requests', () => {
     try {
       expect(await execute('prints.queue')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect(await execute('workspace.reset')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
+      expect(await execute('catalog.preview_source')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect((await execute('prints.list')).structuredContent.status).toBe(200);
       expect((await mcp.inject({ url: '/requests', headers })).statusCode).toBe(401);
       expect((await server.inject({ method: 'POST', url: '/mcp', headers, payload: {} })).statusCode).toBe(404);
