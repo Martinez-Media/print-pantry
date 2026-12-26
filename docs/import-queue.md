@@ -192,7 +192,7 @@ recovery copies, or managed copies are automatically purged.
 ### Review published projects
 
 Operators can open **Library → Review names** or start with a
-project's **Manage project → Review names** link. Select up to 20 managed projects (250 files)
+project's **Manage → Review names** link. Select up to 20 managed projects (250 files)
 across searches. **Compare locally** saves a private review, not a catalog edit.
 It compares recorded hashes, normalizes obvious spacing and encoded separators,
 and verifies up to 128 MiB of binary STL files (32 MiB each) before comparing
@@ -500,7 +500,7 @@ managed library, originals, and legacy library together as described in
 ## Managed project edits
 
 To customize a plate, download the exact file and edit a separate copy in your
-slicer. As an operator, open the managed project, choose **Manage project → Add or manage files**,
+slicer. As an operator, open the managed project, choose **Workspace → Add or manage files**,
 select the saved 3MF or an extra STL, and choose **Save private draft**.
 Review the proposed name and download the draft to check it before choosing
 **Publish** and **Confirm publication**. Publishing permanently blocks restoring
@@ -665,7 +665,7 @@ approves their source associations as described below.
 
 ## Existing-project source recovery
 
-As an operator, open a project and choose **Manage project → Manage sources**, then **Discover
+As an operator, open a project and choose **Manage → Manage sources**, then **Discover
 existing sources**. This inspects the existing catalog source URL and indexed
 `.webloc`, `.url`, `project.json`, `metadata.json`, and `agentic-plan.json`
 assets belonging to that project. Nested variants use catalog ownership, not

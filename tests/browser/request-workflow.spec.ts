@@ -18,7 +18,10 @@ test('keyboard return, a full palette and a lost session preserve the exact pers
   await tray.focus();
   await tray.press('Enter');
   await expect(page.getByRole('heading', { name: 'Desk Tray', exact: true })).toBeFocused();
-  await page.getByRole('button', { name: 'All projects' }).click();
+  await page.getByRole('tab', { name: 'Overview' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: 'Request', selected: true })).toBeFocused();
+  await page.getByRole('button', { name: 'Back to results' }).click();
   await expect(tray).toBeFocused();
   await expect(search).toHaveValue('Desk Tray');
   const palette = Array.from({ length: 16 }, (_, i) => ({
@@ -26,12 +29,13 @@ test('keyboard return, a full palette and a lost session preserve the exact pers
   }));
   await page.route('**/api/print-settings', route => route.fulfill({ json: { revision: 1, printers: [], swatches: palette } }));
   await tray.click();
+  await page.getByRole('tab', { name: 'Request' }).click();
   const show = page.getByRole('button', { name: 'Show all 16 colors' });
   await expect(show).toBeVisible();
   const submit = page.getByRole('button', { name: 'Submit print request' });
   for (const width of [320, 390, 1365]) {
     await page.setViewportSize({ width, height: 844 });
-    await page.getByRole('button', { name: 'Jump to request' }).click();
+    await expect(page.getByRole('tab', { name: 'Request', selected: true })).toBeVisible();
     expect(await page.locator('.print-choices .choice-list').evaluate(el => el.getBoundingClientRect().height)).toBeLessThan(180);
     await expect(submit).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -138,6 +142,7 @@ test('frames the poster and keeps it usable when WebGL is unavailable', async ({
   });
   await signIn(page, 'syntheticrequester');
   await openProject(page);
+  await page.getByRole('tab', { name: 'Overview' }).click();
   const preview = page.getByRole('region', { name: 'Project preview' });
   const poster = preview.getByRole('img');
   for (const width of [1060, 390]) {

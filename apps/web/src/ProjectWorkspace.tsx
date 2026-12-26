@@ -12,6 +12,7 @@ type Props = {
   revision: number;
   editorBusy?: boolean;
   direct?: boolean;
+  active?: boolean;
   onEditsChanged: () => void;
   onAccessLost?: () => void;
 };
@@ -37,7 +38,7 @@ export function ProjectWorkspace(props: Props) {
   return <WorkingFolder key={`${props.project.id}:${props.operatorId}`} {...props} />;
 }
 
-function WorkingFolder({ project, operatorId, revision, editorBusy, direct, onEditsChanged, onAccessLost }: Props) {
+function WorkingFolder({ project, operatorId, revision, editorBusy, direct, active: visible = true, onEditsChanged, onAccessLost }: Props) {
   const base = `/api/catalog/projects/${encodeURIComponent(project.id)}/workspace`;
   const [status, setStatus] = useState<ProjectWorkspaceStatus>();
   const { busy, run } = useImportOperation(undefined, operatorId);
@@ -88,9 +89,9 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, direct, onEd
         if (!controller.signal.aborted) failed(reason, setLoadError);
       }
     }
-    if (!busy && !accessLost) void load();
+    if (visible && !busy && !accessLost) void load();
     return () => { window.clearTimeout(timer); active.current?.abort(); };
-  }, [base, busy, retry, operatorId, accessLost]);
+  }, [base, busy, retry, operatorId, accessLost, visible]);
 
   const files = project.files.filter(file => file.available && file.versionId && ['mesh', 'source'].includes(file.fileType));
   const studio = files.filter(file => /^\.(stl|3mf)$/i.test(file.extension));
@@ -143,7 +144,7 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, direct, onEd
   if (!loadError && !status?.configured && !folder) return direct
     ? <p>Workspace storage isn’t enabled on this server. You can still upload a private draft below.</p> : null;
   return <section className="project-workspace" aria-label="Bambu Studio working folder">
-    <h3>{folder ? 'Workspace' : 'Create workspace'}</h3>
+    {!direct && <h3>Working folder</h3>}
     {loadError && <p role="alert" className="notice notice-error">{loadError}{' '}
       {!accessLost && <button type="button" className="button button-small button-outline" onClick={() => setRetry(n => n + 1)}>Retry</button>}</p>}
     {!loadError && status && <>

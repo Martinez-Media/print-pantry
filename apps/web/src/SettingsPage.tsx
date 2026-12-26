@@ -29,9 +29,9 @@ export function SettingsPage({ section, operatorId, pendingCount, onPendingChang
     onPendingChange?.(next);
   }, [onPendingChange]);
   return <main className="content-wrap settings-page">
-    <h1>Settings</h1>
+    <h1 className="sr-only">Settings</h1>
     <div className="settings-layout">
-      <nav aria-label="Settings sections">
+      <nav className="section-nav" aria-label="Settings sections">
         {Object.entries(sections).map(([key, { name, path, icon: Icon }]) =>
           <Link key={key} to={path} aria-current={section === key ? 'page' : undefined}
             aria-describedby={key === 'users' && count ? 'pending-users' : undefined}>
@@ -147,15 +147,14 @@ function PrintConfiguration({ section }: { section: 'printers' | 'materials' }) 
   const manual = params.has('manual') || !!reportError || !!reports && !live?.length;
   return <>
     <div className="settings-row">
-      <h2>{sections[section].name}</h2>
+      <h2 className="sr-only">{sections[section].name}</h2>
       {section === 'materials' && selected === null && !!live?.length && <button className="button button-primary" onClick={() =>
         setParams({ printer: live[0].printerId })}>Import from AMS</button>}
     </div>
     {error && <p role="alert">{error} <button onClick={reload}>Retry</button></p>}
     {reportError && <p role="alert">Printer reports unavailable: {reportError} Retrying automatically.</p>}
     {section === 'printers' ? <>
-      <p className="quiet">{printers.length ? 'You control queue assignments. A live connection reports activity but never starts a print or changes availability.' :
-        'Add a printer to assign it work in the queue.'}</p>
+      {!printers.length && <p className="quiet">Add a printer to assign it work in the queue.</p>}
       {printers.map(printer => <PrinterEntry key={printer.id} printer={printer} revision={revision} reload={reload}
         report={reports?.find(p => p.printerId === printer.id)} loading={!reports} unavailable={!!reportError} swatches={swatches} />)}
       <FarmEntry kind="printer" revision={revision} onChanged={reload} />

@@ -137,6 +137,7 @@ export function ProjectPreview({ project, sourceAccess, chosen, onUsePart, busy,
 }) {
   const [selected, setSelected] = useState('');
   const [open, setOpen] = useState(false);
+  const [exitFailed, setExitFailed] = useState(false);
   const models = sourceAccess ? project.files.filter(modelUrl) : [];
   const model = models.find(file => file.id === selected) ?? models[0];
   const url = model && modelUrl(model);
@@ -162,11 +163,18 @@ export function ProjectPreview({ project, sourceAccess, chosen, onUsePart, busy,
       <ExpandPreview />
     </div>}
     {url && onUsePart && model.versionId && project.available && <div className="preview-selection">
-      <p>{included ? `${model.name} is in your request.` : optionName
-        ? `Use ${model.name} instead of “${optionName}”?`
-        : 'Previewing a model doesn’t select it for printing.'}</p>
+      {exitFailed ? <p role="alert">Exit fullscreen, then choose the part again.</p>
+        : included ? <p>{model.name} is in your request.</p>
+        : optionName && <p>Use {model.name} instead of “{optionName}”?</p>}
       <button className="button button-outline" type="button" disabled={included || busy}
-        onClick={() => onUsePart(model)}>Use this part</button>
+        onClick={async () => {
+          if (document.fullscreenElement) {
+            try { await document.exitFullscreen(); }
+            catch { setExitFailed(true); return; }
+          }
+          setExitFailed(false);
+          onUsePart(model);
+        }}>Use this part</button>
     </div>}
   </section>;
 }

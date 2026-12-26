@@ -84,7 +84,12 @@ or restore the original catalog locations without deleting either copy.
 See the [guided import workflow](docs/import-queue.md#guided-legacy-library-import)
 for recovery paths, limits, and shared agent APIs.
 
-On a managed project, operators can choose [**Manage project → Add or manage files**](docs/import-queue.md#managed-project-edits)
+Projects open on **Overview**. Choose **Request** to configure a print, or
+**Use this part** to carry a previewed model into the request. Operators use
+**Manage** for metadata, sources and print options. Switching tabs keeps
+drafts on the page. **Back to results** returns to a filtered library.
+
+On a managed project, operators can choose [**Workspace → Add or manage files**](docs/import-queue.md#managed-project-edits)
 to review private STL or 3MF drafts and publish separate file
 variants without re-indexing or changing earlier print selections. Keep
 external editors off both application-owned storage roots. Import rollback

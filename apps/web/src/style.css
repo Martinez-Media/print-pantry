@@ -38,6 +38,29 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   border: 0;
 }
 .quiet { color: var(--muted); }
+.section-nav { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; min-width: 0; }
+.section-nav :is(a, button) {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  min-height: 44px;
+  padding: .7rem .8rem;
+  border: 0;
+  border-radius: .5rem;
+  background: transparent;
+  color: var(--green-dark);
+  font-size: .95rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.section-nav svg { flex: none; }
+.section-nav :is(a, button):hover:not(:disabled, [aria-selected=true], [aria-pressed=true], [aria-current=page]) { background: var(--cream); }
+.section-nav :is([aria-current=page], [aria-selected=true], [aria-pressed=true]) { background: var(--sage); }
+.section-nav :disabled { cursor: default; opacity: .65; }
+@media (max-width: 600px) {
+  .section-nav :is(a, button) { padding: .65rem .5rem; font-size: .875rem; gap: .4rem; }
+}
 .small-note { font-size: .82rem; line-height: 1.5; }
 .app-shell ::placeholder { color: var(--muted); opacity: 1; font-weight: 400; }
 
@@ -419,11 +442,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .requests-page { padding: 2.2rem 0 4rem; }
 .requests-heading {
   display: flex;
-  align-items: end;
+  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 1rem;
   margin-bottom: 1.6rem;
 }
+.requests-heading > button:only-of-type { margin-inline-start: auto; }
 .requests-heading h1 { font-size: clamp(2rem, 4vw, 3rem); }
 .queue-panel {
   margin-bottom: 2rem;

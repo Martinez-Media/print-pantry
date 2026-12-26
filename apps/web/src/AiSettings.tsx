@@ -120,7 +120,7 @@ export function AiSettings({ request }: { request: Request }) {
   }
   return <section className="legacy-import ai-settings" aria-labelledby="ai-settings-title">
     {returnTo && <Link className="back-link" to={returnTo}><ArrowLeft size={16} /> {returnTo.startsWith('/library-review') ? 'Return to Review names' : 'Return to import'}</Link>}
-    <header className="legacy-heading"><h2 id="ai-settings-title">AI settings</h2><button type="button" className="legacy-icon-button" title="Reload AI settings" aria-label="Reload AI settings" disabled={busy} onClick={() => { setMessage(''); setReload((value) => value + 1); }}><RefreshCw size={18} /></button></header>
+    <header className="legacy-heading"><h2 className="sr-only" id="ai-settings-title">AI settings</h2><button type="button" className="legacy-icon-button" title="Reload AI settings" aria-label="Reload AI settings" disabled={busy} onClick={() => { setMessage(''); setReload((value) => value + 1); }}><RefreshCw size={18} /></button></header>
     <p>Choose the default model for imports and name suggestions. Nothing from the library is shared until you confirm. Shared inventories and images may incur provider charges.</p>
     {error && <p className="notice notice-error" role="alert">{error}</p>}
     {(busy || message) && <p role="status">{busy ? 'Updating AI settings…' : message}</p>}
