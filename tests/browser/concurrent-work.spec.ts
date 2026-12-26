@@ -78,7 +78,7 @@ test('two editors preserve the winning metadata and require explicit reconciliat
   await signIn(page, 'syntheticoperator');
   for (const editor of [page, operator]) {
     await openProject(editor, 'Cable Clip');
-    await editor.getByRole('button', { name: 'Manage project' }).click();
+    await editor.getByRole('tab', { name: 'Manage' }).click();
     await editor.getByRole('button', { name: 'Edit metadata' }).click();
   }
   const designer = page.getByLabel('Designer', { exact: true });
@@ -98,7 +98,7 @@ test('two editors preserve the winning metadata and require explicit reconciliat
   await save.click();
   await expect(page.getByText('Project metadata saved.')).toBeVisible();
   await operator.reload();
-  await operator.getByRole('button', { name: 'Manage project' }).click();
+  await expect(operator.getByRole('tab', { name: 'Manage', selected: true })).toBeVisible();
   await operator.getByRole('button', { name: 'Edit metadata' }).click();
   await expect(operator.getByLabel('Designer', { exact: true })).toHaveValue(winner);
   await expect(operator.getByLabel('License', { exact: true })).toHaveValue(license);
@@ -124,6 +124,7 @@ test('a restricted requester must review changed recommended files and palette b
   const option = (await added.json()).option;
   await signIn(page, 'syntheticguest');
   await openProject(page, 'Cable Clip');
+  await page.getByRole('tab', { name: 'Request' }).click();
   const select = page.getByLabel('Print option', { exact: true });
   await expect(select).toHaveValue(option.id);
   await expect(page.getByRole('link', { name: 'Download' })).toHaveCount(0);
@@ -207,7 +208,7 @@ test('a reordered second page restarts the catalog, and sign-out clears filters 
   const cards = page.getByRole('link', { name: /^Open Boundary / });
   const restoring = await cards.first().getAttribute('aria-label') === 'Open Boundary 00 · Available';
   await openProject(operator, restoring ? 'Boundary 00' : 'Boundary 13');
-  await operator.getByRole('button', { name: 'Manage project' }).click();
+  await operator.getByRole('tab', { name: 'Manage' }).click();
   await operator.getByRole('button', { name: 'Edit metadata' }).click();
   await operator.getByLabel('English display title').fill(restoring ? '' : 'Boundary 00');
   await operator.getByRole('button', { name: 'Save metadata' }).click();

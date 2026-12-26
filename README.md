@@ -84,7 +84,12 @@ or restore the original catalog locations without deleting either copy.
 See the [guided import workflow](docs/import-queue.md#guided-legacy-library-import)
 for recovery paths, limits, and shared agent APIs.
 
-On a managed project, operators can choose [**Manage project → Add or manage files**](docs/import-queue.md#managed-project-edits)
+Projects open on **Overview**. Choose **Request** to configure a print, or
+**Use this part** to carry a previewed model into the request. Operators use
+**Manage** for metadata, sources and print options. Switching tabs keeps
+drafts on the page. **Back to results** returns to a filtered library.
+
+On a managed project, operators can choose [**Workspace → Add or manage files**](docs/import-queue.md#managed-project-edits)
 to review private STL or 3MF drafts and publish separate file
 variants without re-indexing or changing earlier print selections. Keep
 external editors off both application-owned storage roots. Import rollback
@@ -281,6 +286,12 @@ the approval workflow and limits.
 
 ## Print requests and operator queue
 
+The operator queue separates **Active work**, **History** and **Workshop**.
+Requester notes appear on the job. Use **Files** to review exact versions,
+**History** for that print’s timeline, and **Add note** to include a note
+with an approval or other status change.
+Project tabs and queue history can be bookmarked. Bookmarks do not save form inputs.
+
 Choose an operator-defined print option, explicitly select current managed
 mesh, source or print files, or leave file choice to the operator. Each
 selection records a count per set (1–100, default 1); quantity is the number
@@ -324,7 +335,7 @@ reordering or choosing next. A stale revision, outdated status, or changed
 queue membership returns 409; reload the queue before retrying rather than
 silently overwriting another operator's decision. Action history records the
 actor and timestamp for every meaningful request change. Save or discard a
-pending reorder before taking other queue actions. **Queue → Workshop status**
+pending reorder before taking other queue actions. **Queue → Workshop**
 shows read-only printer reports under your operator sign-in.
 
 The backend serves the following authenticated routes without `/api`; Vite

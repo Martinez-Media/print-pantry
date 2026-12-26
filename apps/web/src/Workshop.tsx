@@ -1,15 +1,34 @@
 import { Link } from 'react-router-dom';
+import { Activity, History, ListOrdered } from 'lucide-react';
 import type { PrintSettings } from '@print-pantry/contracts';
 import { useResource } from './api.js';
 import { connectionLabel, usePrinterReports } from './PrinterStatus.js';
 import './workshop.css';
 
+export function QueueViews({ current, disabled, onSelect }: {
+  current: 'active' | 'history' | 'workshop'; disabled?: boolean; onSelect?: (page: number) => void;
+}) {
+  return <nav className="section-nav" aria-label="Queue views">
+    {onSelect ? <>
+      <button disabled={disabled} aria-pressed={current === 'active'} onClick={() => onSelect(0)}><ListOrdered size={18} aria-hidden />Active work</button>
+      <button disabled={disabled} aria-pressed={current === 'history'} onClick={() => onSelect(1)}><History size={18} aria-hidden />History</button>
+    </> : <>
+      <Link to="/queue"><ListOrdered size={18} aria-hidden />Active work</Link>
+      <Link to="/queue?history=1"><History size={18} aria-hidden />History</Link>
+    </>}
+    <Link to="/workshop" aria-current={current === 'workshop' ? 'page' : undefined} aria-label="Workshop status"
+      aria-disabled={disabled || undefined} onClick={event => { if (disabled) event.preventDefault(); }}>
+      <Activity size={18} aria-hidden />Workshop
+    </Link>
+  </nav>;
+}
+
 export function Workshop() {
   const settings = useResource<PrintSettings>('/api/print-settings');
   const { snapshot, error } = usePrinterReports();
   return <main className="content-wrap workshop">
-    <Link to="/queue">Back to queue</Link>
-    <h1>Workshop status</h1>
+    <h1 className="sr-only">Workshop status</h1>
+    <QueueViews current="workshop" />
     {settings.error && <p role="alert">{settings.error} <button onClick={settings.reload}>Retry</button></p>}
     {error ? <p role="alert">Reports unavailable. Retrying automatically. {error}</p>
       : !snapshot ? <p role="status">Waiting for printer reports…</p>

@@ -9,7 +9,7 @@ test('an operator can edit a separate working copy and see the automatic private
   const { fixture } = await syntheticStorage();
   await openProject(operator, 'Boundary 09');
   const id = new URL(operator.url()).pathname.split('/').at(-1)!;
-  await operator.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await operator.getByRole('tab', { name: 'Workspace' }).click();
   const panel = operator.getByRole('region', { name: 'Bambu Studio working folder' });
   const click = (name: string) => panel.getByRole('button', { name, exact: true }).click();
   await click('Create workspace');
@@ -33,7 +33,7 @@ test('an operator can edit a separate working copy and see the automatic private
   await writeFile(working, edited);
   await signIn(page, 'syntheticrequester');
   await openProject(page, 'Boundary 09');
-  await expect(page.getByRole('button', { name: 'Workspace', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Workspace' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Bambu Studio working folder' })).toHaveCount(0);
   expect((await page.request.get(`/api/catalog/projects/${id}/workspace`)).status()).toBe(403);
   await expect(operator.getByText('Proposed name: sample (edit 1).stl')).toBeVisible({ timeout: 65_000 });
@@ -54,7 +54,7 @@ test('an operator can edit a separate working copy and see the automatic private
 test('creates a multi-file workspace and resets the layout without deleting previous saves', async ({ operator }) => {
   const { fixture } = await syntheticStorage();
   await openProject(operator, 'Cable Guide');
-  await operator.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await operator.getByRole('tab', { name: 'Workspace' }).click();
   const panel = operator.getByRole('region', { name: 'Bambu Studio working folder' });
   const click = (name: string) => panel.getByRole('button', { name, exact: true }).click();
   await expect(panel.getByLabel('Files to copy')).toHaveValue('all');

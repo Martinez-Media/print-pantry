@@ -19,7 +19,7 @@ export function ProjectFileEditor(props: Props) {
   return <Editor key={`${props.operatorId}:${props.project.id}`} {...props} />;
 }
 
-function Editor({ project, operatorId, onFilesChanged, workspaceOpen = false }: Props) {
+function Editor({ project, operatorId, onFilesChanged, workspaceOpen }: Props) {
   const base = `/api/catalog/projects/${encodeURIComponent(project.id)}/edits`;
   const [open, setOpen] = useState(false);
   const [edits, setEdits] = useState<ProjectEdits>();
@@ -87,7 +87,7 @@ function Editor({ project, operatorId, onFilesChanged, workspaceOpen = false }: 
     update('refresh', signal => apiRequest<ProjectEdits>(base, { signal }));
   }
 
-  const loadWorkspace = useEffectEvent(() => { if (!busy && !open) reloadEdits(); });
+  const loadWorkspace = useEffectEvent(() => { if (!busy && !edits) reloadEdits(); });
   useEffect(() => {
     if (workspaceOpen) loadWorkspace();
   }, [workspaceOpen]);
@@ -157,12 +157,12 @@ function Editor({ project, operatorId, onFilesChanged, workspaceOpen = false }: 
   }
 
   return <section className="project-file-editor" aria-label="Project file editor">
-    {(workspaceOpen || open) && <>
+    {(workspaceOpen || open || edits) && <>
       {busy && <p role="status">Updating files…</p>}
       {message && <p className="notice notice-success" role="status">{message}</p>}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {edits && <ProjectWorkspace project={project} operatorId={operatorId} revision={edits.revision} editorBusy={busy}
-        direct={workspaceOpen}
+        direct={workspaceOpen} active={workspaceOpen ?? open}
         onEditsChanged={() => update('refresh', signal => apiRequest<ProjectEdits>(base, { signal }))}
         onAccessLost={() => accessLost('Operator access changed. Reload the page.')} />}
     </>}

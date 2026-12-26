@@ -453,7 +453,7 @@ export function ImportQueue({ user }: { user: HouseholdUser }) {
 
   return <main className="content-wrap requests-page import-page">
     <div className="requests-heading">
-      <h1>Model links</h1>
+      <h1 className="sr-only">Model links</h1>
       <button className="button button-outline" disabled={loading} type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh imports</button>
     </div>
     {prepared && reviewing ? <section className="quick-review">

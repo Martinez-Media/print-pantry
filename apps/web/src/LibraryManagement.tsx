@@ -265,7 +265,7 @@ export function LibraryManagement({ request, operatorId }: { request: Request; o
   }
   return <section className="library-management">
     <section className="requests-heading">
-      <h2>Library</h2>
+      <h2 className="sr-only">Library</h2>
       <button className="button button-outline" type="button" disabled={busy || loading || planLoading} onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
     </section>
     {showMenu && <><section className="legacy-management-entry"><div><h3>Add a project</h3><p className="quiet">Start with a model link or files from your device.</p></div>

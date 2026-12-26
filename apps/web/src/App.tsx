@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Link, matchPath, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Box, FolderOpen, Printer, SlidersHorizontal } from 'lucide-react';
 import { RequestsPage } from './RequestsPage.js';
 import { useCatalog } from './useCatalog.js';
 import { FilePreview, GalleryPreview, ProjectPreview } from './ProjectPreview.js';
@@ -47,11 +48,14 @@ function formatSize(bytes: number): string {
   return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(size)} ${units[unit]}`;
 }
 
-function ProjectCard({ project, index, onOpen, onTag }: { project: CatalogProjectSummary; index: number; onOpen: () => void; onTag: (tag: string) => void }) {
+function ProjectCard({ project, index, filtered, onOpen, onTag }: {
+  project: CatalogProjectSummary; index: number; filtered: boolean; onOpen: () => void; onTag: (tag: string) => void;
+}) {
   return (
     <article className="project-card">
       <Link className="project-card-button" id={`project-${project.id}`} to={`/projects/${encodeURIComponent(project.id)}`}
-        state={{ fromLibrary: true }} aria-label={`Open ${project.name} · ${project.available ? 'Available' : 'Files unavailable'}`}
+        state={{ fromLibrary: true, filtered }}
+        aria-label={`Open ${project.name} · ${project.available ? 'Available' : 'Files unavailable'}`}
         onClick={event => {
           if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) onOpen();
         }}>
@@ -170,14 +174,17 @@ function MetadataEditor({
   );
 }
 
-function focusRequest() {
-  const heading = document.getElementById('request-heading');
-  heading?.focus({ preventScroll: true });
-  heading?.scrollIntoView?.({ block: 'start' });
-}
+const projectTabs = [
+  { id: 'overview', label: 'Overview', icon: Box },
+  { id: 'request', label: 'Request', icon: Printer },
+  { id: 'workspace', label: 'Workspace', icon: FolderOpen },
+  { id: 'manage', label: 'Manage', icon: SlidersHorizontal },
+] as const;
+type ProjectTab = typeof projectTabs[number]['id'];
 
-function ProjectPrint({ project, sourceAccess, operator, managing, refreshFiles, children }: {
-  project: Project; sourceAccess: boolean; operator: boolean; managing: boolean; children: React.ReactNode;
+function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refreshFiles, children, overview }: {
+  project: Project; sourceAccess: boolean; operator: boolean; tab: ProjectTab; showRequest: () => void;
+  children: React.ReactNode; overview: React.ReactNode;
   refreshFiles: (signal?: AbortSignal) => Promise<void>;
 }) {
   const printFiles = project.files.filter((file) => requestableFileTypes.has(file.fileType.toLowerCase()));
@@ -294,21 +301,63 @@ function ProjectPrint({ project, sourceAccess, operator, managing, refreshFiles,
     }
   }
 
+  const requesting = tab === 'request';
+  const selecting = requesting && mode === 'files';
+  const sources = sourceAccess && printFiles.length > 0 && <details open={selecting}>
+    <summary>Source files and downloads</summary>
+    {requesting && !selecting && selectableFiles.length > 0 && <p className="small-note">
+      To select parts, <button type="button" className="text-button" disabled={busy} onClick={() => chooseMode('files')}>choose exact files</button>.
+    </p>}
+    <div className="request-file-options">
+      {printFiles.map(file => {
+        const selectable = file.available && Boolean(file.versionId);
+        const selectionLabel = `${file.name}${file.variant ? ` (${file.variant})` : ''}`;
+        const downloadUrl = safeSameOriginUrl(file.downloadUrl);
+        const inputId = `request-file-${file.id}`;
+        return <div className={`request-file-option ${selectable ? '' : 'request-file-option-disabled'}`} key={file.id}>
+          <div className="request-file-summary">
+            {selecting && <input checked={selectable && versions.get(file.id) === file.versionId}
+              disabled={!selectable || busy} id={inputId} onChange={event => selectFile(file, event.target.checked)} type="checkbox" />}
+            <label htmlFor={selecting ? inputId : undefined}>
+              <strong>{selectionLabel}</strong>
+              {file.relativePath && file.relativePath !== file.name && <small>{file.relativePath}</small>}
+              <small>{file.fileType.toUpperCase()} · {formatSize(file.size)} · {selectable ? 'Current version' : file.available ? 'No requestable version' : 'Source unavailable'}</small>
+            </label>
+            {file.available && <div className="request-file-actions">
+              <LocalPathControl label="file" path={file.clientPath} />
+              {downloadUrl
+                ? <a className="button button-small button-outline" href={downloadUrl} download>Download</a>
+                : <span className="quiet file-no-download">Download unavailable</span>}
+            </div>}
+          </div>
+          {file.available && <FilePreview file={file} />}
+        </div>;
+      })}
+    </div>
+  </details>;
   return <>
-    {operator && <div id="project-management" hidden={!managing}>
+    {operator && <div id="project-manage" role="tabpanel" aria-labelledby="tab-manage" hidden={tab !== 'manage'}>
       {children}
       <OptionEditor project={project} options={options.data?.items ?? []} revision={options.data?.revision}
         onSaved={() => { if (option) setChoice(''); options.reload(); }} />
     </div>}
-    <ProjectPreview project={project} sourceAccess={sourceAccess} busy={busy} chosen={versions} optionName={option?.name}
-      onUsePart={file => {
-        chooseMode('files');
-        selectFile(file, true);
-        setReceipt(undefined);
-        if (!document.fullscreenElement) focusRequest();
-      }} />
-    <section className="request-form-card" aria-labelledby="request-heading">
-      <h2 id="request-heading" tabIndex={-1}>Request this print</h2>
+    <div id="project-overview" role="tabpanel" aria-labelledby="tab-overview" hidden={tab !== 'overview'} tabIndex={0}>
+      <div className="detail-layout">
+        <div className="detail-main">
+          <ProjectPreview project={project} sourceAccess={sourceAccess} busy={busy} chosen={versions} optionName={option?.name}
+            onUsePart={file => {
+              chooseMode('files');
+              selectFile(file, true);
+              setReceipt(undefined);
+              showRequest();
+            }} />
+          {tab === 'overview' && sources}
+        </div>
+        {overview}
+      </div>
+    </div>
+    <div role="tabpanel" id="project-request" aria-labelledby="tab-request" hidden={!requesting}>
+    <section className="request-form-card" aria-label="Request this print">
       {receipt ? <div className="print-receipt" role="status" tabIndex={-1} ref={receiptRef}>
         <strong>Print request submitted</strong>
         <small className="quiet">{receipt.reference}</small>
@@ -316,7 +365,7 @@ function ProjectPrint({ project, sourceAccess, operator, managing, refreshFiles,
         {receipt.notes && <p className="notes-text">Notes: {receipt.notes}</p>}
         <p>{receipt.next}</p>
         <Link className="button button-primary" to={`${operator ? '/queue' : '/requests'}#${receipt.target}`}>Track this print</Link>
-        <button type="button" className="button button-quiet" onClick={() => { setReceipt(undefined); focusRequest(); }}>Request another print</button>
+        <button type="button" className="button button-quiet" onClick={() => { setReceipt(undefined); showRequest(); }}>Request another print</button>
       </div> : <form className="request-form" onSubmit={submit}>
           <fieldset disabled={busy}>
             <label>Print option<select aria-label="Print option" required value={needsChoice ? '' : mode} onChange={e => chooseMode(e.target.value)}>
@@ -328,48 +377,7 @@ function ProjectPrint({ project, sourceAccess, operator, managing, refreshFiles,
             {options.error && <p role="alert">Could not load print options: {options.error} <button type="button" onClick={options.reload}>Retry options</button></p>}
             {outdatedOption && <p role="alert">The files in this option changed. Reload this project or choose another option.</p>}
           </fieldset>
-          {sourceAccess && printFiles.length > 0 && <details open={mode === 'files'}>
-            <summary>Source files and downloads</summary>
-            {mode !== 'files' && selectableFiles.length > 0 && <p className="small-note">
-              To select parts, <button type="button" className="text-button" disabled={busy} onClick={() => chooseMode('files')}>choose exact files</button>.
-            </p>}
-            <div className="request-file-options">
-              {printFiles.map((file) => {
-                const selectable = file.available && Boolean(file.versionId);
-                const selectionLabel = `${file.name}${file.variant ? ` (${file.variant})` : ''}`;
-                const downloadUrl = safeSameOriginUrl(file.downloadUrl);
-                const inputId = `request-file-${file.id}`;
-                return (
-                  <div className={`request-file-option ${selectable ? '' : 'request-file-option-disabled'}`} key={file.id}>
-                    <div className="request-file-summary">
-                      {mode === 'files' && <input
-                        checked={selectable && versions.get(file.id) === file.versionId}
-                        disabled={!selectable || busy}
-                        id={inputId}
-                        onChange={event => selectFile(file, event.target.checked)}
-                        type="checkbox"
-                      />}
-                      <div className="file-icon" aria-hidden="true">{file.fileType.toUpperCase().slice(0, 4)}</div>
-                      <label htmlFor={mode === 'files' ? inputId : undefined}>
-                        <strong>{selectionLabel}</strong>
-                        {file.relativePath && file.relativePath !== file.name && <small>{file.relativePath}</small>}
-                        <small>{file.fileType.toUpperCase()} · {formatSize(file.size)} · {selectable ? 'Current version' : file.available ? 'No requestable version' : 'Source unavailable'}</small>
-                      </label>
-                      {file.available && (
-                        <div className="request-file-actions">
-                          <LocalPathControl label="file" path={file.clientPath} />
-                          {downloadUrl
-                            ? <a className="button button-small button-outline" href={downloadUrl} download>Download</a>
-                            : <span className="quiet file-no-download">Download unavailable</span>}
-                        </div>
-                      )}
-                    </div>
-                    {file.available && <FilePreview file={file} />}
-                  </div>
-                );
-              })}
-            </div>
-          </details>}
+          {requesting && sources}
           {changedFiles && <p role="alert">A selected file changed. Select its new version or{' '}
             <button type="button" className="text-button" onClick={() => setVersions(new Map(selected.map(f => [f.assetId, f.versionId])))}>
               remove changed files
@@ -387,6 +395,7 @@ function ProjectPrint({ project, sourceAccess, operator, managing, refreshFiles,
           <button className="button button-primary" disabled={blocked} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
         </form>}
     </section>
+    </div>
   </>;
 }
 
@@ -408,8 +417,8 @@ function ProjectDetail({
   const [actionMessage, setActionMessage] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [managing, setManaging] = useState(false);
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
   const [conflict, setConflict] = useState(false);
   const isOperator = user.role === 'operator';
   const title = useRef<HTMLHeadingElement>(null);
@@ -503,29 +512,40 @@ function ProjectDetail({
   const sourceAccess = isOperator || user.canAccessSourceFiles;
   const canEditFiles = isOperator && project.metadataVersion !== null && project.available &&
     'storageKind' in project && project.storageKind === 'managed';
-  const otherFiles = project.files.filter((file) => !requestableFileTypes.has(file.fileType.toLowerCase()));
-  const sourceUrl = project.sourceUrl && /^https?:\/\//i.test(project.sourceUrl) ? project.sourceUrl : undefined;
+  const tabs = projectTabs.filter(item => item.id === 'workspace' ? canEditFiles : item.id !== 'manage' || isOperator);
+  const params = new URLSearchParams(location.search);
+  const tab = tabs.find(item => item.id === params.get('tab'))?.id ?? 'overview';
+  function selectTab(id: ProjectTab) {
+    if (id !== tab) {
+      if (id === 'overview') params.delete('tab');
+      else params.set('tab', id);
+      navigate({ search: params.toString() }, { replace: true, state: location.state });
+    }
+    document.getElementById(`tab-${id}`)?.focus();
+  }
 
   return (
     <section className="project-detail" aria-labelledby="detail-title">
-      <button className="back-link" onClick={onBack} type="button"><span aria-hidden="true">←</span> All projects</button>
+      {location.state?.filtered && <button className="back-link" onClick={onBack} type="button"><span aria-hidden="true">←</span> Back to results</button>}
       <div className="detail-heading">
-        <div>
+        <div className="project-identity">
+          <span className="project-thumbnail" aria-hidden="true"><GalleryPreview url={project.previewUrl} index={0} /></span>
           <h1 id="detail-title" ref={title} tabIndex={-1}>{project.name}</h1>
         </div>
-        <div className="project-shortcuts">
-          {project.available && <button type="button" className="button button-outline" onClick={focusRequest}>Jump to request</button>}
-          {canEditFiles && <button type="button" className="button button-outline" aria-expanded={workspaceOpen}
-            aria-controls="project-files" onClick={() => setWorkspaceOpen(!workspaceOpen)}>Workspace</button>}
-          {isOperator && <button type="button" className="button button-quiet" aria-expanded={managing}
-            aria-controls="project-management" onClick={() => setManaging(!managing)}>Manage project</button>}
+        <div className="section-nav project-tabs" role="tablist" aria-label="Project views">
+          {tabs.map(({ id, label, icon: Icon }, index) => <button key={id} id={`tab-${id}`} type="button" role="tab"
+            aria-selected={tab === id} aria-controls={`project-${id}`} tabIndex={tab === id ? 0 : -1}
+            onClick={() => selectTab(id)} onKeyDown={event => {
+              const next = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+                Home: 0, End: tabs.length - 1 }[event.key];
+              if (next === undefined) return;
+              event.preventDefault();
+              selectTab(tabs[next].id);
+            }}><Icon size={18} aria-hidden />{label}</button>)}
         </div>
       </div>
-      {canEditFiles && <div id="project-files" hidden={!managing && !workspaceOpen}>
-        <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={refreshFiles} workspaceOpen={workspaceOpen} />
-      </div>}
-      <div className="detail-layout">
-        <ProjectPrint project={project} sourceAccess={sourceAccess} operator={isOperator} managing={managing} refreshFiles={refreshFiles}>
+      <ProjectPrint project={project} sourceAccess={sourceAccess} operator={isOperator} tab={tab}
+        showRequest={() => selectTab('request')} refreshFiles={refreshFiles} overview={<ProjectInfo project={project} sourceAccess={sourceAccess} isOperator={isOperator} />}>
           <div className="operator-actions">
             <Link className="button button-outline" to={`/library-review?project=${project.id}`}>Review names</Link>
             <button className="button button-quiet" disabled={actionBusy} onClick={() => setEditing((value) => !value)} type="button">
@@ -545,8 +565,18 @@ function ProjectDetail({
               conflict={conflict} onCancel={() => setEditing(false)} />
           )}
           <SourceDiscovery key={project.id} projectId={project.id} request={apiRequest} />
-        </ProjectPrint>
-        <div className="detail-main">
+      </ProjectPrint>
+      {canEditFiles && <div id="project-workspace" role="tabpanel" aria-labelledby="tab-workspace" hidden={tab !== 'workspace'}>
+        <ProjectFileEditor project={project} operatorId={user.id} onFilesChanged={refreshFiles} workspaceOpen={tab === 'workspace'} />
+      </div>}
+    </section>
+  );
+}
+
+function ProjectInfo({ project, sourceAccess, isOperator }: { project: Project; sourceAccess: boolean; isOperator: boolean }) {
+  const otherFiles = project.files.filter(file => !requestableFileTypes.has(file.fileType.toLowerCase()));
+  const sourceUrl = project.sourceUrl && /^https?:\/\//i.test(project.sourceUrl) ? project.sourceUrl : undefined;
+  return <aside className="detail-aside" aria-label="Project information">
           {project.description && <p className="detail-description">{project.description}</p>}
           {sourceAccess && otherFiles.length > 0 && <section className="files-section" aria-labelledby="files-heading">
             <div className="section-heading">
@@ -577,8 +607,6 @@ function ProjectDetail({
                 })}
               </ul>
           </section>}
-        </div>
-        <aside className="detail-aside" aria-label="Project information">
           <section className="info-card">
             <div className="info-card-header"><h2>Project info</h2><span className={project.available ? 'availability available' : 'availability unavailable'}>{project.available ? 'Available' : 'Unavailable'}</span></div>
             <dl>
@@ -598,10 +626,7 @@ function ProjectDetail({
               <div className="tag-list">{project.tags.map((tag) => <span className="tag" key={tag}>{tag}</span>)}</div>
             </section>
           )}
-        </aside>
-      </div>
-    </section>
-  );
+  </aside>;
 }
 
 type Session = { user: User; pendingAccounts?: number };
@@ -777,7 +802,9 @@ function HouseholdWorkspace({ user, logout, authBusy, authError, pendingCount, o
         </Link>
         <nav className="topbar-nav" aria-label="Main navigation">
           <Link className={activeView === 'library' || activeView === 'library-review' ? 'nav-link active' : 'nav-link'} aria-current={selectedProjectId || activeView === 'library-review' ? 'location' : activeView === 'library' ? 'page' : undefined} to="/">Library</Link>
-          <Link className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'requests' ? 'page' : undefined} to={user.role === 'operator' ? '/queue' : '/requests'}>{user.role === 'operator' ? 'Queue' : 'Requests'}</Link>
+          <Link className={activeView === 'requests' || activeView === 'workshop' ? 'nav-link active' : 'nav-link'}
+            aria-current={activeView === 'requests' ? 'page' : activeView === 'workshop' ? 'location' : undefined}
+            to={user.role === 'operator' ? '/queue' : '/requests'}>{user.role === 'operator' ? 'Queue' : 'Requests'}</Link>
           <Link className={activeView === 'imports' ? 'nav-link active' : 'nav-link'} aria-current={activeView === 'imports' ? 'page' : undefined} to="/imports">Model links</Link>
           {user.role === 'operator' && <Link className={inSettings ? 'nav-link active' : 'nav-link'}
             aria-current={inSettings ? 'location' : undefined} aria-describedby={pendingCount ? 'pending-access' : undefined}
@@ -878,7 +905,8 @@ function HouseholdWorkspace({ user, logout, authBusy, authError, pendingCount, o
               <>
                 <div className="project-grid">
                   {catalog.items.map((project, index) => (
-                    <ProjectCard key={project.id} project={project} index={index} onOpen={() => rememberProject(project.id)}
+                    <ProjectCard key={project.id} project={project} index={index} filtered={!!(searchTerm || category || fileType)}
+                      onOpen={() => rememberProject(project.id)}
                       onTag={tag => filter({ searchTerm: tag })} />
                   ))}
                 </div>

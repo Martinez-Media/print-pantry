@@ -15,15 +15,13 @@
 .operation-panel h2, .operation-panel h3 { font-family: var(--serif); }
 .app-shell summary { color: var(--green-dark); font-weight: 650; cursor: pointer; padding-block: .65rem; }
 .app-shell summary:focus-visible { outline: 3px solid var(--green); outline-offset: 3px; }
-.operation-tabs, .printer-assignment, .choice-list, .file-count { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
-.operation-tabs { margin-bottom: 1rem; }
+.printer-assignment, .choice-list, .file-count { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
 .choice-list { align-items: stretch; }
 .choice-list input:focus-visible, .file-count input:focus-visible { outline-color: var(--green-dark); }
 .printer-assignment { margin-top: .85rem; align-items: end; }
 .printer-assignment label { flex: 1 1 8rem; }
-.operation-tabs button, .requests-page nav button { border: 1px solid var(--control-line); background: var(--paper); color: var(--green-dark); padding: .5rem 1rem; cursor: pointer; border-radius: .4rem; }
-.operation-tabs button[aria-pressed=true] { background: var(--green-dark); color: white; }
-.operation-tabs button:disabled, .requests-page nav button:disabled { cursor: default; opacity: .6; }
+.requests-page nav:not(.section-nav) button { border: 1px solid var(--control-line); background: var(--paper); color: var(--green-dark); padding: .5rem 1rem; cursor: pointer; border-radius: .4rem; }
+.requests-page nav:not(.section-nav) button:disabled { cursor: default; opacity: .6; }
 .operation-panel summary { font-size: 1.05rem; }
 .request-form-card > .operation-panel { margin-top: 1rem; padding: 0; }
 .request-form-card > .operation-panel > summary { padding: 1rem 0 .2rem; font-size: 1rem; }

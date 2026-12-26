@@ -25,9 +25,11 @@ test('private saves, publication and discard preserve the original and earlier f
     .setInputFiles({ name, buffer, mimeType: 'application/octet-stream' });
   const save = button('Save private draft');
   const source = (user: Page) => user.getByRole('region', { name: 'Request this print' });
-  await operator.getByRole('button', { name: 'Manage project' }).click();
+  const tab = (name: string) => operator.getByRole('tab', { name, exact: true }).click();
+  await tab('Manage');
   await operator.getByRole('button', { name: 'Edit metadata' }).click();
   await operator.getByLabel('Designer', { exact: true }).fill('Unsaved designer');
+  await tab('Request');
   await source(operator).getByLabel('Print option', { exact: true }).selectOption('files');
   const originalRow = source(operator).locator('.request-file-option').filter({ has: operator.getByText('sample.stl', { exact: true }) });
   const original = originalRow.getByRole('checkbox');
@@ -38,6 +40,7 @@ test('private saves, publication and discard preserve the original and earlier f
   const before = await download(operator, originalLink);
   const bytes = Buffer.from('solid part\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid part');
   expect(before.equals(bytes)).toBe(false);
+  await tab('Workspace');
   await button('Add or manage files').click();
   await select('sample.stl', bytes);
   // Drop the first response after the real upload commits.
@@ -57,6 +60,7 @@ test('private saves, publication and discard preserve the original and earlier f
   await expect(page.getByRole('button', { name: 'Add or manage files' })).toHaveCount(0);
   expect((await page.request.get(`/api/${path}`)).status()).toBe(403);
   expect((await page.request.get(first.downloadUrl)).status()).toBe(403);
+  await page.getByRole('tab', { name: 'Request' }).click();
   await source(page).getByLabel('Print option', { exact: true }).selectOption('files');
   await expect(source(page).locator('.request-file-option')).toHaveCount(1);
 
@@ -72,9 +76,11 @@ test('private saves, publication and discard preserve the original and earlier f
   }
   await confirm.click();
   await expect(editor.getByText('Published variants (1)')).toBeVisible();
+  await tab('Request');
   await expect(source(operator).getByRole('checkbox', { name: first.publishedName })).not.toBeChecked();
   await expect(original).toBeChecked();
   await expect(notes).toHaveValue('Keep my choices');
+  await tab('Manage');
   await expect(operator.getByLabel('Designer', { exact: true })).toHaveValue('Unsaved designer');
   await page.reload();
   await source(page).getByLabel('Print option', { exact: true }).selectOption('files');
@@ -82,6 +88,7 @@ test('private saves, publication and discard preserve the original and earlier f
   expect(await download(page, newFile.getByRole('link', { name: 'Download' }))).toEqual(bytes);
 
   const second = Buffer.from(bytes.toString().replace('vertex 1', 'vertex 2'));
+  await tab('Workspace');
   await select('sample.stl', second);
   await save.click();
   await expect(editor.getByText('Proposed name: sample (edit 2).stl')).toBeVisible();
@@ -98,18 +105,24 @@ test('private saves, publication and discard preserve the original and earlier f
     await release.promise;
     await route.fulfill({ response });
   });
+  await tab('Manage');
   await operator.getByRole('button', { name: 'Save metadata' }).click();
   await captured.promise;
+  await tab('Workspace');
   await button('Publish').click();
   await confirm.click();
   await expect(editor.getByText('Published variants (2)')).toBeVisible();
+  await tab('Request');
   const added = source(operator).getByRole('checkbox', { name: 'sample (edit 2).stl' });
   await added.check();
   release.resolve();
+  await tab('Manage');
   await expect(operator.getByText('Project metadata saved.')).toBeVisible();
+  await tab('Request');
   await expect(added).toBeChecked();
   await expect(original).toBeChecked();
   const variants = (await history()).edits;
+  await tab('Workspace');
   for (const [index, variant] of variants.entries()) {
     const link = editor.getByRole('link', { name: `Download ${variant.publishedName}` });
     await expect(link).toHaveAttribute('href', `/api/catalog/assets/${variant.assetId}/download?versionId=${variant.versionId}`);
@@ -132,5 +145,6 @@ test('private saves, publication and discard preserve the original and earlier f
   expect((await operator.request.get(draft.downloadUrl)).status()).toBe(404);
   const { fixture } = await syntheticStorage();
   expect(await readFile(join(fixture, 'intake', 'project-edits', id, draft.id, 'original'))).toEqual(model);
+  await tab('Request');
   expect(await download(operator, originalLink)).toEqual(before);
 });

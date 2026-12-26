@@ -157,7 +157,7 @@ export function UserSettings({ onPendingChange }: { onPendingChange?: (count: nu
 
   return <div className="user-settings">
     <div className="settings-row">
-      <h2>Users</h2>
+      <h2 className="sr-only">Users</h2>
       {!inviting && !link && <div className="settings-actions">
         <button className="button button-outline" disabled={!data || !!busy}
           onClick={() => { setFailure(''); setMessage(''); reload(); }}>Refresh users</button>

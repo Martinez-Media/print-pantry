@@ -1,14 +1,6 @@
 .settings-page { padding-block: 2rem 4rem; overflow-wrap: anywhere; }
-.settings-page h1 { margin: 0 0 1.5rem; font: 600 clamp(2rem, 4vw, 3rem)/1.1 var(--serif); }
 .settings-layout { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: clamp(1rem, 4vw, 4rem); }
-.settings-layout nav { display: grid; align-content: start; gap: .3rem; }
-.settings-layout nav a {
-  display: flex; align-items: center; gap: .65rem; padding: .8rem; font-size: .95rem;
-  font-weight: 600; border-radius: .5rem; color: var(--green-dark); text-decoration: none;
-}
-.settings-layout nav a:hover { background: var(--cream); }
-.settings-layout nav a[aria-current] { background: var(--sage); }
-.settings-layout nav svg { flex: none; }
+.settings-layout > .section-nav { display: grid; align-content: start; }
 .pending-users {
   padding: .15rem .45rem; font-size: .8rem;
   font-variant-numeric: tabular-nums; color: white; background: var(--green-dark); border-radius: .45rem;
@@ -49,7 +41,8 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem;
 }
 .settings-row { justify-content: space-between; }
-.settings-content :is(.legacy-heading,.requests-heading) { margin: 0; padding-block: 0 1rem; }
+.settings-content :is(.legacy-heading,.requests-heading) { margin: 0; padding-block: 0 1rem; justify-content: end; }
+.settings-content .settings-row:has(> .sr-only) { justify-content: end; }
 .settings-row h2, .settings-content .legacy-heading h2, .settings-content .requests-heading h2 {
   margin: 0; font: 600 1.6rem/1.3 var(--serif);
 }
@@ -116,12 +109,12 @@
 .pending-request .settings-actions { margin: 0; gap: .4rem; }
 @media (max-width: 1050px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
-  .settings-layout nav { display: flex; flex-wrap: wrap; }
+  .settings-layout > .section-nav { display: flex; }
 }
 @media (max-width: 760px) {
   .settings-page { padding-top: 1rem; }
-  .settings-layout nav { display: grid; grid-template-columns: 1fr 1.45fr; }
-  .settings-layout nav a { padding: .75rem .45rem; font-size: .86rem; gap: .4rem; }
+  .settings-layout > .section-nav { display: grid; grid-template-columns: 1fr 1.45fr; }
+  .settings-layout > .section-nav a { padding: .75rem .45rem; font-size: .86rem; gap: .4rem; }
   .ams-unit { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem .5rem; }
   .ams-unit strong { grid-column: 1 / -1; }
   .ams-import { padding: .85rem; }

@@ -58,10 +58,11 @@ export async function openProject(page: Page, name = 'Desk Tray') {
   await page.getByRole('textbox', { name: 'Search projects' }).fill(name);
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('link', { name: `Open ${name} · Available`, exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Request this print' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Overview', selected: true })).toBeVisible();
 }
 
 export async function chooseFiles(page: Page) {
   await openProject(page);
+  await page.getByRole('tab', { name: 'Request' }).click();
   await page.getByLabel('Print option', { exact: true }).selectOption({ label: 'Choose exact files' });
 }

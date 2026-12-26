@@ -5,7 +5,7 @@ expand **Printer status and filament**. Reports alone never change printer avail
 request status, print attempts or queue order. There is no discovery, cloud
 login, command topic, snapshot request or printer control.
 
-**Queue → Workshop status** (`/workshop`) is a read-only display for a signed-in
+**Queue → Workshop** (`/workshop`) is a read-only display for a signed-in
 operator. It shows report freshness, progress and AMS slots without print controls.
 It is not a public kiosk or a separate permission level. Do not leave an
 operator session unattended on a shared device.

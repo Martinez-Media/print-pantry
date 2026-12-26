@@ -27,9 +27,8 @@ export function buildServer(
   pool: Pick<Pool, 'query'>,
   catalog?: CatalogOptions & WorkspaceOptions & { secureCookie: boolean; ai?: Partial<AiSettingsOptions>; bambuConfigFile?: string; mcpKey?: McpKey },
   publicOrigin?: string,
+  server = Fastify({ logger: true }),
 ) {
-  const server = Fastify({ logger: true });
-
   if (publicOrigin) {
     const host = new URL(publicOrigin).host;
     server.addHook('onRequest', async (request, reply) => {

@@ -77,3 +77,12 @@ web app for larger files or binary downloads.
 
 Accounts, provider credentials, AI calls that send project data externally,
 and deployment/storage administration are not exposed through MCP.
+
+## Keeping the API and MCP aligned
+
+The API test suite checks Fastify's registered routes against the MCP registry
+and a list of deliberate API-only exceptions. It also checks access guards
+and the input schemas returned by `discover`. Run the check locally after
+building shared packages with `npm exec -w @print-pantry/api -- vitest run src/mcp-contract.test.ts`.
+When changing either interface, also review response semantics, permissions
+inside handlers and side effects; route metadata cannot verify those.
