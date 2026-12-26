@@ -35,7 +35,12 @@ export interface SourceDiscoveryCandidate {
   source: ImportSource;
   alreadyAssociated: boolean;
   conflicting: boolean;
-  evidence: Array<{ relativePath: string | null; url: string; profileId: string | null; hash: string | null }>;
+  evidence: Array<{ relativePath: string | null; url: string; profileId: string | null; hash: string | null; manual?: boolean }>;
+}
+
+export interface ProjectSources {
+  links: string[];
+  preview: SourceDiscoveryPreview | null;
 }
 
 export interface SourceDiscoveryPreview {

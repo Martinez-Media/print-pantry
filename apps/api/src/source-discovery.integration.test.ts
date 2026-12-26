@@ -87,6 +87,23 @@ const approve = (preview: SourceDiscoveryPreview, candidateIds = [preview.candid
   server.inject({ method: 'POST', url: `${base(preview.projectId)}/${preview.id}/apply`, headers: headers(), payload: { candidateIds } });
 
 describe('approved existing-source discovery', () => {
+  it('previews a manually entered link without changing the display URL and lists it only after approval', async () => {
+    const owner = await project();
+    const add = (url: string, operator = true) => server.inject({
+      method: 'POST', url: `${base(owner.id)}/manual`, headers: headers(operator), payload: { url },
+    });
+    const links = async () => (await server.inject({ url: base(owner.id), headers: headers() })).json().links;
+    expect((await add(source, false)).statusCode).toBe(403);
+    expect((await add('file:///bad')).statusCode).toBe(400);
+    const preview = (await add(source)).json<SourceDiscoveryPreview>();
+    expect(preview.candidates[0].evidence[0]).toMatchObject({ manual: true, url: source });
+    expect(await links()).toEqual([]);
+    expect((await approve(preview)).statusCode).toBe(200);
+    await discover(owner.id);
+    expect(await links()).toEqual([source]);
+    expect((await pool.query('SELECT source_url FROM projects WHERE id=$1', [owner.id])).rows[0].source_url).toBeNull();
+  });
+
   it('requires operator access and validates bigint project identity', async () => {
     const owner = await project();
     expect((await server.inject({ method: 'POST', url: base(owner.id) })).statusCode).toBe(401);

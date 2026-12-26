@@ -75,6 +75,11 @@ For MCP uploads, pass canonical padded base64 (up to 4 MiB decoded) in
 `input.base64` and the remaining upload inputs in `input.query`. Use the
 web app for larger files or binary downloads.
 
+Operators can read `catalog.sources` for linked URLs and the latest preview.
+`catalog.preview_source` takes a project ID and `body.url` to preview a
+manual link alongside local evidence. Use `catalog.apply_sources` only for
+explicitly approved candidate IDs. This does not replace the display URL.
+
 Accounts, provider credentials, AI calls that send project data externally,
 and deployment/storage administration are not exposed through MCP.
 
