@@ -209,7 +209,8 @@ for (const mobile of [false, true]) {
       const firstCard = operatorPage.locator(`#request-${first}`);
       const secondCard = operatorPage.locator(`#request-${second}`);
       const declinedCard = operatorPage.locator(`#request-${declined}`);
-      await firstCard.getByText('Details and files', { exact: true }).click();
+      await expect(firstCard.locator('.job-note')).toContainText(`queue first ${suffix}`);
+      await firstCard.getByRole('button', { name: 'Add note' }).click();
       await firstCard.getByLabel('Operator note').fill('Ready for slicing');
       await firstCard.getByRole('button', { name: 'Approve and queue' }).click();
       await expect(firstCard.getByText('Queued', { exact: true })).toBeVisible();
@@ -252,14 +253,14 @@ for (const mobile of [false, true]) {
       await page.getByRole('button', { name: 'Refresh' }).click();
       const finishedCard = page.locator(`#request-${second}`);
       await expect(finishedCard.getByText('Completed', { exact: true })).toBeVisible();
-      await finishedCard.getByText('Details and files', { exact: true }).click();
+      await finishedCard.getByRole('button', { name: 'Files 1' }).click();
       const selectedDownload = finishedCard.getByRole('link', { name: 'Download version' });
       await expect(selectedDownload).toHaveAttribute('href', /versionId=/);
       const exactHref = await selectedDownload.getAttribute('href');
       const exactVersion = await requester.request.get(new URL(exactHref!, baseURL).href);
       expect(exactVersion.status()).toBe(200);
       expect(await exactVersion.text()).toContain('solid tray');
-      await finishedCard.getByText('Request history').click();
+      await finishedCard.getByRole('button', { name: 'Request history' }).click();
       await expect(finishedCard.getByText(/failed · Unassigned.*Fixture filament ran out/)).toBeVisible();
       await expect(finishedCard.getByText(/completed · Unassigned/)).toBeVisible();
       await expect(finishedCard.getByText('by syntheticoperator').last()).toBeVisible();
@@ -311,7 +312,7 @@ test('missing managed bytes fail exact download without substituting a file', as
     moved = true;
     await page.getByRole('link', { name: 'Requests', exact: true }).click();
     const card = page.locator(`#request-${id}`);
-    await card.getByText('Details and files', { exact: true }).click();
+    await card.getByRole('button', { name: 'Files 1' }).click();
     const link = card.getByRole('link', { name: 'Download version' });
     await expect(link).toHaveAttribute('href', `/api/catalog/assets/${selected.assetId}/download?versionId=${selected.versionId}`);
     const version = (await link.getAttribute('href'))!;

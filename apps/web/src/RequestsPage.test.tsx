@@ -45,7 +45,8 @@ it('keeps blocked prints in one reorderable queue, locks other actions, and disc
   fireEvent.click(move);
   expect(screen.getAllByRole('article')[0]).toBe(row);
   for (const button of screen.getAllByText('Choose next')) expect(button).toHaveProperty('disabled', true);
-  expect(screen.getByText('History')).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'History' })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('link', { name: 'Workshop status' }).getAttribute('aria-disabled')).toBe('true');
   fireEvent.click(screen.getByText('Discard order'));
   expect(screen.getAllByRole('article')[1]).toBe(row);
   expect(fetch).toHaveBeenCalledOnce();
@@ -53,6 +54,49 @@ it('keeps blocked prints in one reorderable queue, locks other actions, and disc
   fireEvent.click(screen.getByText('Save queue order'));
   await screen.findByText('Queue order saved.');
   expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ orderedIds: [blocked.id, job.id], expectedRevision: 5 });
+});
+
+it('shows instructions before approval, switches panels and keeps an operator note until approval', async () => {
+  const request = { ...job, status: 'requested', notes: 'Use the tall version.', submissionId: null,
+    selected: [{ assetId: 'part', versionId: 'v', name: 'Tall.stl', available: true, count: 3 }] };
+  const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async url => url === '/api/requests/work'
+    ? Response.json({ ...work, requests: [request] })
+    : Response.json({ request: { ...request, history: [{ id: 'event', action: 'submit', toStatus: 'requested' }] } }));
+  vi.stubGlobal('fetch', fetch);
+  open('/queue', operator);
+  const row = within(await screen.findByRole('article'));
+  expect(row.getByText('Use the tall version.')).toBeTruthy();
+  const files = row.getByRole('button', { name: 'Files 1', expanded: false });
+  fireEvent.click(files);
+  expect(row.getByText('Tall.stl')).toBeTruthy();
+  expect(fetch).toHaveBeenCalledOnce();
+  fireEvent.click(row.getByRole('button', { name: 'Add note' }));
+  fireEvent.change(row.getByLabelText('Operator note'), { target: { value: 'Plate 2' } });
+  expect(row.queryByText('Tall.stl')).toBeNull();
+  const history = row.getByRole('button', { name: 'Request history' });
+  fireEvent.click(history);
+  await row.findByRole('list', { name: 'Print timeline' });
+  fireEvent.click(history);
+  expect(row.queryByRole('list')).toBeNull();
+  fireEvent.click(row.getByRole('button', { name: 'Edit note' }));
+  expect(row.getByLabelText('Operator note')).toHaveProperty('value', 'Plate 2');
+  fireEvent.click(row.getByRole('button', { name: 'Approve and queue' }));
+  await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true));
+  const patch = fetch.mock.calls.find(([, init]) => init?.method === 'PATCH')!;
+  expect(JSON.parse(String(patch[1]?.body))).toEqual({ action: 'approve', note: 'Plate 2', expectedRevision: 5 });
+});
+
+it('opens bookmarked operator history without fetching active work and returns to the queue', async () => {
+  const fetch = vi.fn(async (url: string) => url === '/api/requests/work' ? Response.json(work)
+    : Response.json({ items: [{ ...job, status: 'completed' }], total: 21, page: 2, pageSize: 20 }));
+  vi.stubGlobal('fetch', fetch);
+  open('/queue?history=2', operator);
+  await screen.findByText('Completed');
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/requests?scope=history&page=2&pageSize=20']);
+  expect(screen.getByRole('button', { name: 'History', pressed: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Active work' }));
+  await screen.findByText('Choose next');
+  expect(screen.getByRole('button', { name: 'Active work', pressed: true })).toBeTruthy();
 });
 
 it('highlights all pending prints for an import and hands confirmation to the resulting job without approving it', async () => {
@@ -142,7 +186,8 @@ it.each(['request', 'submission'])('resolves an off-page %s link without exposin
   expect(document.activeElement).toBe(row);
   expect(row.getAttribute('data-linked')).toBe('true');
   expect(screen.queryByText('Withdraw request')).toBeNull();
-  fireEvent.click(screen.getByText('Request history'));
+  expect(screen.queryByRole('button', { name: /Files|Add note/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Request history' }));
   await waitFor(() => expect(screen.getByRole('list', { name: 'Print timeline' }).textContent).toContain('Print requested by link'));
   expect(screen.getByText('Files confirmed')).toBeTruthy();
   expect(screen.queryByText(/Hidden/)).toBeNull();

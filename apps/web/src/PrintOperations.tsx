@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { Box } from 'lucide-react';
+import { Box, Files, History, MessageSquare } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { CatalogProjectDetail, ConfirmFulfillment, PendingFulfillment, Printer, PrintOption, PrintReceipt, PrintRequestSelection, PrintSwatch } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, useResource } from './api.js';
@@ -153,7 +153,7 @@ export function formatDate(value?: string | null): string | undefined {
 }
 
 export function JobHeader({ item, reference, quantity, color, children }: {
-  item: Pick<PrintReceipt, 'projectId' | 'projectName' | 'requester' | 'createdAt'>;
+  item: Pick<PrintReceipt, 'projectId' | 'projectName' | 'requester' | 'createdAt' | 'notes'>;
   reference: string; quantity: number; color: string; children: ReactNode;
 }) {
   const [failed, setFailed] = useState<string>();
@@ -168,10 +168,12 @@ export function JobHeader({ item, reference, quantity, color, children }: {
     </span>
     <div>
       <h3>{project ? <Link to={`/projects/${encodeURIComponent(project)}`}>{name}</Link> : name}</h3>
-      <p className="quiet">{item.requester.username} · <time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time> · {reference}</p>
       <p>{quantity} {quantity === 1 ? 'copy' : 'copies'} · <span>{color}</span></p>
+      <p className="quiet">{item.requester.username} · <time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time> · {reference}</p>
     </div>
     {children}
+    {item.notes && <p className="job-note notes-text"><MessageSquare size={16} aria-hidden />
+      <span><span className="sr-only">Requester note: </span>{item.notes}</span></p>}
   </div>;
 }
 
@@ -206,17 +208,17 @@ export function FulfillmentReview({ item, revision, userId, linked, onWithdraw, 
     </JobHeader>
     {item.print.variantNote && <p>{item.print.variantNote}</p>}
     {item.profileId && <p>Profile {item.profileId}</p>}
-    {item.notes && <p>{item.notes}</p>}
     {waiting && !closed && revision !== undefined && <Link to="/imports">Review model links</Link>}
-    {(revision === undefined || !('intent' in item)) && <details className="request-history">
-      <summary>Request history</summary>
+    {(revision === undefined || !('intent' in item)) && <details className="request-history job-disclosure">
+      <summary><History size={16} aria-hidden />Request history</summary>
       <ol aria-label="Print timeline">
         <li>{item.importId ? 'Print requested by link' : 'Print submitted'} · <time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time></li>
         {item.importId && !waiting && !closed && <li>Model imported</li>}
         <li>Current status: {label}</li>
       </ol>
     </details>}
-    {!closed && revision !== undefined && 'intent' in item && <details onToggle={e => { if (e.currentTarget.open) setVisited(true); }}><summary>Review files</summary>
+    {!closed && revision !== undefined && 'intent' in item && <details className="job-disclosure" onToggle={e => { if (e.currentTarget.open) setVisited(true); }}>
+      <summary><Files size={16} aria-hidden />Review files</summary>
       {visited && <ConfirmFiles item={item} revision={revision} {...actions} />}
     </details>}
     {canWithdraw && (confirm ? <div className="request-actions" role="group" aria-label="Confirm withdrawal">

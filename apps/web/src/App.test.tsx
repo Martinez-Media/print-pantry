@@ -756,7 +756,7 @@ it('shows requester history and permits cancellation before printing', async () 
   const { calls } = await signIn('requester');
   fireEvent.click(screen.getByRole('link', { name: 'Requests' }));
   expect(await screen.findByRole('heading', { name: 'Your requests' })).toBeTruthy();
-  fireEvent.click(screen.getByText('Details and files'));
+  fireEvent.click(screen.getByRole('button', { name: 'Files 1' }));
   expect(screen.getByText('Parts/part-2.stl')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel request' }));
   expect(calls.some(({ init }) => init?.method === 'PATCH')).toBe(false);
@@ -816,6 +816,7 @@ it('explains unavailable selected sources without exposing internal reason codes
   await signIn('requester', { sourceUnavailable: true });
   fireEvent.click(screen.getByRole('link', { name: 'Requests' }));
   expect(await screen.findByText('The selected source file is no longer available.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Files 1' }));
   expect(screen.getByText('Exact version unavailable')).toBeTruthy();
   expect(screen.queryByText('asset_missing')).toBeNull();
 });
@@ -824,7 +825,7 @@ it('loads detail-only request history when its disclosure opens', async () => {
   const { calls } = await signIn('requester');
   fireEvent.click(screen.getByRole('link', { name: 'Requests' }));
   await screen.findByRole('heading', { name: 'Your requests' });
-  fireEvent.click(screen.getByText('Request history', { selector: 'summary' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Request history' }));
   expect(await screen.findAllByText('by operator')).toHaveLength(2);
   expect(screen.getByText('Ready for the next batch.')).toBeTruthy();
   expect(screen.getByText('Moved in queue from 2 to 1')).toBeTruthy();

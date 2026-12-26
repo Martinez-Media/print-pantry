@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Files, History, Info, NotebookPen, RefreshCw } from 'lucide-react';
 import type {
   OperatorWork, RequesterWork, PendingFulfillment, Printer, PrintReceipt, PrintRequestAction, PrintRequestDetail,
   PrintRequestEvent, PrintRequestPage, PrintRequestQueue, PrintRequestStatus,
@@ -9,6 +10,7 @@ import { ApiError, apiRequest, errorMessage, safeSameOriginUrl, useResource } fr
 import { preferenceName } from './PrintChoices.js';
 import { formatDate, FulfillmentReview, JobHeader } from './PrintOperations.js';
 import { PrinterStatusPanel } from './PrinterStatus.js';
+import { QueueViews } from './Workshop.js';
 import './requests-page.css';
 
 type RequestResponse = { request: PrintRequestDetail };
@@ -101,7 +103,8 @@ function RequestCard({
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const busy = disabled || saving;
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [panel, setPanel] = useState<'files' | 'history' | 'note'>();
+  const historyOpen = panel === 'history';
   const [historyRequest, setHistoryRequest] = useState<PrintRequestDetail | null>(null);
   const [decision, setDecision] = useState<{ action: PrintRequestAction; revision?: number }>();
   const confirm = decision?.revision === revision ? decision?.action : undefined;
@@ -125,6 +128,8 @@ function RequestCard({
   const printerUnavailable = request.printer && !printers.some(p => p.id === request.printer?.id && p.available);
   const availablePrinters = printers.filter(p => p.available);
   const onlyPrinter = availablePrinters.length === 1 ? availablePrinters[0] : undefined;
+  const canAddNote = isOperator && (canReview || status === 'failed' || canStart || (legacySelection && status === 'queued'));
+  const panelId = `request-${request.id}-panel`;
   const operatorNote = isOperator && active && <label className="operator-note">Operator note
     <input disabled={busy} maxLength={2000} onChange={(event) => setNote(event.target.value)} value={note} />
   </label>;
@@ -150,8 +155,8 @@ function RequestCard({
     }
     setSaving(true);
     try {
-      if (await onAction(request, action, note.trim() || undefined, assignedPrinter)) {
-        setNote('');
+      if (await onAction(request, action, action === 'assign' ? undefined : note.trim() || undefined, assignedPrinter)) {
+        if (action !== 'assign') setNote('');
         setAssignment(undefined);
         setHistoryRequest(null);
         if (historyOpen) await loadHistory();
@@ -181,7 +186,6 @@ function RequestCard({
         {preflightIssue || unavailableSourceMessage(unavailable?.unavailableReason)}
         {isOperator && !legacySelection && ' Restore the original files, then refresh.'}
       </div>}
-      {canComplete && operatorNote}
       {isOperator && status === 'queued' && !legacySelection && (availablePrinters.length > 0 || request.printer) && <div className="printer-assignment">
         {onlyPrinter && !printerUnavailable
           ? <button className="button button-quiet" disabled={busy} onClick={() => void act('assign', request.printer ? null : onlyPrinter.id)}>
@@ -197,6 +201,63 @@ function RequestCard({
               : printerUnavailable && <small>Choose an available printer or clear the assignment.</small>}
           </>}
       </div>}
+      <div className="job-tools" role="group" aria-label="Request tools">
+        <button type="button" aria-expanded={panel === 'files'} aria-controls={panelId}
+          onClick={() => setPanel(panel === 'files' ? undefined : 'files')}>
+          {sourceAccess ? <><Files size={16} aria-hidden />Files <span className="file-total">{request.selected.length}</span></>
+            : <><Info size={16} aria-hidden />Details</>}
+        </button>
+        <button type="button" aria-label="Request history" aria-expanded={historyOpen} aria-controls={panelId}
+          onClick={() => {
+            setPanel(historyOpen ? undefined : 'history');
+            if (!historyOpen && !historyRequest && !historyLoading) void loadHistory();
+          }}><History size={16} aria-hidden />History</button>
+        {canAddNote && <button type="button" aria-expanded={panel === 'note'} aria-controls={panelId}
+          onClick={() => setPanel(panel === 'note' ? undefined : 'note')}>
+          <NotebookPen size={16} aria-hidden />{note.trim() ? 'Edit note' : 'Add note'}
+        </button>}
+      </div>
+      <div id={panelId} className="job-panel" hidden={!panel || (panel === 'note' && !canAddNote)}>
+        {panel === 'files' && <div className="job-details">
+          {request.optionName && <p>Option: {request.optionName}</p>}
+          {request.profileId && <p>Profile: {request.profileId}</p>}
+          {sourceAccess && request.variantNote && <p>Variant: {request.variantNote}</p>}
+          {sourceAccess && (request.selected.length === 0 ? <p>No source snapshot available</p> :
+            <ul className="request-source-list" aria-label="Requested source snapshots">
+              {request.selected.map(selection => {
+                const downloadUrl = safeSameOriginUrl(selection.downloadUrl);
+                return <li key={`${selection.assetId}-${selection.versionId}`}>
+                  <span>{selection.relativePath || selection.name || selection.assetId}</span>
+                  {selection.variant && <span>{selection.variant}</span>}
+                  <strong>× {selection.count ?? 1}</strong>
+                  {downloadUrl ? <a href={downloadUrl} download>Download version</a> : <small>Exact version unavailable</small>}
+                </li>;
+              })}
+            </ul>)}
+          {request.submissionId && <p>Files confirmed · Submission {request.submissionId.slice(0, 8)}</p>}
+          <p>Last updated: {formatDate(request.updatedAt)}</p>
+        </div>}
+        {historyOpen && <div className="request-history">
+          {historyLoading && <p role="status">Loading request history…</p>}
+          {historyError && <p role="alert">{historyError} <button className="text-button" onClick={() => void loadHistory()} type="button">Retry history</button></p>}
+          {!historyLoading && !historyError && <ol aria-label="Print timeline">
+            {request.submissionId && <SubmissionHistory id={request.submissionId} />}
+            {history.map((entry, index) => <li key={entry.id ?? index}>
+              <strong>{entry.action === 'submit' && request.submissionId ? 'Files confirmed' : requestHistoryLabel(entry)}</strong>
+              {entry.actor?.username && <span> by {entry.actor.username}</span>}
+              {formatDate(entry.createdAt) && <time> · {formatDate(entry.createdAt)}</time>}
+              {sourceAccess && entry.note && <p>{entry.note}</p>}
+            </li>)}
+          </ol>}
+          {!historyLoading && !historyError && !request.submissionId && history.length === 0 && <p>No history has been recorded yet.</p>}
+          {!!historyRequest?.attempts?.length && <><h4>Print attempts</h4><ol>{historyRequest.attempts.map(a => <li key={a.id}>{a.status} · {a.printer?.name || 'Unassigned'} · {formatDate(a.startedAt)}{sourceAccess && a.reason && ` · ${a.reason}`}</li>)}</ol></>}
+        </div>}
+        {canAddNote && panel === 'note' && <>
+          {operatorNote}
+          <small>Saved with your next status change.</small>
+        </>}
+      </div>
+      {canComplete && operatorNote}
       {confirm ? <div className="request-actions" role="group" aria-label="Confirm decision">
         <p>{confirm === 'fail' ? 'End this attempt and record the reason?' : `Confirm this decision for ${request.projectName}?`}</p>
         <button className="button button-primary" disabled={busy || (confirm === 'fail' && !note.trim())} onClick={() => void act(confirm)}>Confirm {confirm}</button>
@@ -218,48 +279,6 @@ function RequestCard({
         {isOperator && status === 'failed' && <><button className="button button-primary" disabled={busy || blocked} onClick={() => void act('retry')}>Retry print</button>
           <button className="button button-quiet" disabled={busy} onClick={() => void act('decline')}>Decline</button></>}
       </div>}
-      <details className="job-details">
-        <summary>{sourceAccess ? 'Details and files' : 'Details'}</summary>
-        {request.submissionId && <p>Files confirmed · Submission {request.submissionId.slice(0, 8)}</p>}
-        {request.optionName && <p>Option: {request.optionName}</p>}
-        {request.profileId && <p>Profile: {request.profileId}</p>}
-        {sourceAccess && request.variantNote && <p>Variant: {request.variantNote}</p>}
-        {request.notes && <p className="notes-text">Notes: {request.notes}</p>}
-        <p>Last updated: {formatDate(request.updatedAt)}</p>
-        {sourceAccess && (request.selected.length === 0 ? <p>No source snapshot available</p> :
-          <ul className="request-source-list" aria-label="Requested source snapshots">
-            {request.selected.map(selection => {
-              const downloadUrl = safeSameOriginUrl(selection.downloadUrl);
-              return <li key={`${selection.assetId}-${selection.versionId}`}>
-                <span>{selection.relativePath || selection.name || selection.assetId}</span>
-                {selection.variant && <span>{selection.variant}</span>}
-                <strong>× {selection.count ?? 1}</strong>
-                {downloadUrl ? <a href={downloadUrl} download>Download version</a> : <small>Exact version unavailable</small>}
-              </li>;
-            })}
-          </ul>)}
-        {!canComplete && operatorNote}
-      </details>
-      <details className="request-history" onToggle={(event) => {
-        const open = event.currentTarget.open;
-        setHistoryOpen(open);
-        if (open && !historyRequest && !historyLoading) void loadHistory();
-      }}>
-          <summary>Request history</summary>
-          {historyLoading && <p role="status">Loading request history…</p>}
-          {historyError && <p role="alert">{historyError} <button className="text-button" onClick={() => void loadHistory()} type="button">Retry history</button></p>}
-          {!historyLoading && !historyError && historyOpen && <ol aria-label="Print timeline">
-            {request.submissionId && <SubmissionHistory id={request.submissionId} />}
-            {history.map((entry, index) => <li key={entry.id ?? index}>
-              <strong>{entry.action === 'submit' && request.submissionId ? 'Files confirmed' : requestHistoryLabel(entry)}</strong>
-              {entry.actor?.username && <span> by {entry.actor.username}</span>}
-              {formatDate(entry.createdAt) && <time> · {formatDate(entry.createdAt)}</time>}
-              {sourceAccess && entry.note && <p>{entry.note}</p>}
-            </li>)}
-          </ol>}
-          {!historyLoading && !historyError && !request.submissionId && history.length === 0 && <p>No history has been recorded yet.</p>}
-          {!!historyRequest?.attempts?.length && <><h4>Print attempts</h4><ol>{historyRequest.attempts.map(a => <li key={a.id}>{a.status} · {a.printer?.name || 'Unassigned'} · {formatDate(a.startedAt)}{sourceAccess && a.reason && ` · ${a.reason}`}</li>)}</ol></>}
-        </details>
     </article>
   );
 }
@@ -314,7 +333,7 @@ function useQueueDraft() {
     if (!queueDirty) return;
     const beforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
     const beforeLink = (event: MouseEvent) => {
-      if (event.target instanceof Element && event.target.closest('a[href]') && !window.confirm('Leave without saving the queue order?')) {
+      if (event.target instanceof Element && event.target.closest('a[href]:not([aria-disabled=true])') && !window.confirm('Leave without saving the queue order?')) {
         event.preventDefault(); event.stopPropagation();
       }
     };
@@ -329,7 +348,7 @@ function useQueueDraft() {
 
 export function RequestsPage({ user }: { user: SessionUser }) {
   const isOperator = user.role === 'operator';
-  const { hash } = useLocation();
+  const { hash, search } = useLocation();
   const navigate = useNavigate();
   const target = /^#(request|submission|import)-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.exec(hash.toLowerCase());
   const kind = target?.[1];
@@ -346,7 +365,8 @@ export function RequestsPage({ user }: { user: SessionUser }) {
   const [closed, setClosed] = useState<PrintReceipt[]>([]);
   const [preflightIssues, setPreflightIssues] = useState<Record<string, string>>({});
   const [settings, setSettings] = useState<PrintSettings>();
-  const [historyPage, setHistoryPage] = useState(isOperator ? 0 : 1);
+  const page = Number(new URLSearchParams(search).get('history'));
+  const historyPage = Number.isInteger(page) && page > 0 && page <= 1000000 ? page : isOperator ? 0 : 1;
   const [historyTotal, setHistoryTotal] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [loadedView, setLoadedView] = useState(0);
@@ -534,10 +554,9 @@ export function RequestsPage({ user }: { user: SessionUser }) {
   const printing = active.filter(r => r.status === 'printing');
 
   function switchView(page: number) {
-    if (hash) navigate({ hash: '' }, { replace: true });
+    navigate({ search: page ? `?history=${page}` : '', hash: '' }, { replace: true });
     setError('');
     setMessage('');
-    setHistoryPage(page);
   }
   function confirmed(requestId: string) {
     navigate(`#request-${requestId}`, { replace: true });
@@ -563,7 +582,7 @@ export function RequestsPage({ user }: { user: SessionUser }) {
   function group(title: string, items: PrintRequest[], receipts: (PendingFulfillment | PrintReceipt)[] = []) {
     if (!items.length && !receipts.length) return null;
     return <section key={title} className="request-list-section" aria-label={title}>
-      <div className="section-heading"><h2>{title}</h2></div>
+      {!(isOperator && title === 'History') && <div className="section-heading"><h2>{title}</h2></div>}
       {[...receipts, ...items].sort((a, b) => title === 'History'
         ? Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id) : 0)
         .map(item => 'status' in item ? job(item) : review(item))}
@@ -577,14 +596,12 @@ export function RequestsPage({ user }: { user: SessionUser }) {
   return (
     <main className="content-wrap requests-page">
       <section className="requests-heading">
-        <h1>{isOperator ? 'Print queue' : 'Your requests'}</h1>
-        <button className="button button-outline" disabled={disabled} onClick={() => { setMessage(''); changed(); }} type="button">Refresh</button>
+        <h1 className="sr-only">{isOperator ? 'Print queue' : 'Your requests'}</h1>
+        {isOperator && <QueueViews current={historyPage ? 'history' : 'active'} disabled={disabled} onSelect={switchView} />}
+        <button className="button button-outline queue-refresh" aria-label="Refresh" title="Refresh" disabled={disabled}
+          onClick={() => { setMessage(''); changed(); }} type="button"><RefreshCw size={18} aria-hidden /><span>Refresh</span></button>
       </section>
       {(error || message) && <p className={`notice ${error ? 'notice-error' : 'notice-success'}`} role={error ? 'alert' : 'status'}>{error || message}</p>}
-      {isOperator && <nav className="operation-tabs" aria-label="Queue views">
-        <button aria-pressed={!historyPage} disabled={disabled} onClick={() => switchView(0)}>Active work</button>
-        <button aria-pressed={!!historyPage} disabled={disabled} onClick={() => switchView(1)}>History</button>
-      </nav>}
       {queueDirty && <div className="order-draft">
         <strong role="status">Save or discard the new order to update prints.</strong>
         <button className="button button-primary" disabled={loading || queueBusy} onClick={() => void saveQueueOrder()}>Save queue order</button>
@@ -622,7 +639,6 @@ export function RequestsPage({ user }: { user: SessionUser }) {
       </>}
       {isOperator && settings && !historyPage && <div className="queue-printers">
         {settings.printers.length > 0 && <PrinterStatusPanel printers={settings.printers} refresh={refresh} />}
-        <Link to="/workshop">Workshop status</Link>
         <Link to="/settings/printers">Manage printers</Link>
         <Link to="/settings/materials">Materials &amp; colors</Link>
       </div>}

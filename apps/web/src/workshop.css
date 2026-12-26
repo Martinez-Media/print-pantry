@@ -1,4 +1,5 @@
 .workshop { padding-block: 2rem; overflow-wrap: anywhere; }
+.workshop .section-nav { margin-bottom: 1.6rem; }
 .workshop h1, .workshop h2 { font-family: var(--serif); }
 .workshop section { padding-block: 1rem; border-top: 1px solid var(--line); }
 .workshop-progress { font-size: clamp(2rem, 5vw, 4rem); margin: .5rem 0; text-transform: capitalize; }
