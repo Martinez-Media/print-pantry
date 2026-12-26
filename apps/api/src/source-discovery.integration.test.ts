@@ -199,6 +199,9 @@ describe('approved existing-source discovery', () => {
     const client = await pool.connect();
     try {
       await client.query('SELECT pg_advisory_lock(hashtextextended($1,98421))', [owner.id]);
+      const read = await server.inject({ url: base(owner.id), headers: headers() });
+      expect(read.statusCode).toBe(200);
+      expect(read.json()).toMatchObject({ links: [], preview: { id: preview.id } });
       expect((await server.inject({ method: 'POST', url: base(owner.id), headers: headers() })).statusCode).toBe(409);
       expect((await approve(preview)).statusCode).toBe(409);
     } finally {

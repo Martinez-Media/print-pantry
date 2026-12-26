@@ -180,16 +180,20 @@ export function registerSourceDiscovery(
 
   server.get<{ Params: { projectId: string } }>('/catalog/projects/:projectId/source-discovery', {
     preHandler: auth.operatorOnly, schema: { params },
-  }, async (request, reply) => operation(request.params.projectId, reply, async (client) => {
-    await inputs(client, request.params.projectId);
-    const latest = await client.query<PreviewRow>(
-      `SELECT snapshot,approved_candidate_ids,applied_at FROM source_discovery_previews
-       WHERE project_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, [request.params.projectId],
-    );
-    const links = await client.query<{ source_url: string }>(
-      'SELECT source_url FROM project_sources WHERE project_id=$1 ORDER BY canonical_url,id', [request.params.projectId]);
-    return { links: links.rows.map(row => row.source_url), preview: latest.rows[0] ? publicPreview(latest.rows[0]) : null } satisfies ProjectSources;
-  }));
+  }, async (request, reply) => {
+    const { projectId } = request.params;
+    if (!isProjectId(projectId)) return reply.code(404).send({ error: 'Project not found' });
+    // Read both lists from one committed snapshot without taking the discovery writer lock.
+    const { rows: [row] } = await pool.query<{ links: string[] } & (PreviewRow | { snapshot: null })>(
+      `SELECT ARRAY(SELECT source_url FROM project_sources WHERE project_id=p.id ORDER BY canonical_url,id) AS links,
+              latest.snapshot,latest.approved_candidate_ids,latest.applied_at
+       FROM projects p LEFT JOIN LATERAL (
+         SELECT snapshot,approved_candidate_ids,applied_at FROM source_discovery_previews
+         WHERE project_id=p.id ORDER BY created_at DESC,id DESC LIMIT 1
+       ) latest ON true WHERE p.id=$1`, [projectId]);
+    if (!row) return reply.code(404).send({ error: 'Project not found' });
+    return { links: row.links, preview: row.snapshot ? publicPreview(row) : null } satisfies ProjectSources;
+  });
 
   server.post<{ Params: { projectId: string; previewId: string }; Body: { candidateIds: string[] } }>(
     '/catalog/projects/:projectId/source-discovery/:previewId/apply', {
