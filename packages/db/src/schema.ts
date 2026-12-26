@@ -291,6 +291,7 @@ export const assets = pgTable('assets', {
   device: bigint('device', { mode: 'number' }),
   contentHash: text('content_hash'),
   currentVersionId: uuid('current_version_id').references((): AnyPgColumn => assetVersions.id),
+  retiredAt: timestamp('retired_at', { withTimezone: true }),
   missingAt: timestamp('missing_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -349,9 +350,29 @@ export const projectWorkspaces = pgTable('project_workspaces', {
   enabledBy: uuid('enabled_by').notNull().references(() => users.id),
   storage: jsonb('storage').notNull(),
   files: jsonb('files').notNull().default([]),
+  reviewId: uuid('review_id'),
   checkedAt: timestamp('checked_at', { withTimezone: true }),
   error: text('error'),
-}, table => [index('project_workspaces_check_idx').on(table.checkedAt, table.projectId)]);
+});
+
+export const projectSnapshots = pgTable('project_snapshots', {
+  id: uuid('id').primaryKey(),
+  projectId: projectIdType('project_id').notNull().references(() => projects.id),
+  base: jsonb('base').notNull(),
+  changes: jsonb('changes').notNull(),
+  storage: jsonb('storage').notNull(),
+  createdBy: uuid('created_by').notNull().references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  decidedBy: uuid('decided_by').references(() => users.id),
+  publishedAt: timestamp('published_at', { withTimezone: true }),
+  discardedAt: timestamp('discarded_at', { withTimezone: true }),
+}, table => [
+  index('project_snapshots_history_idx').on(table.projectId, table.createdAt),
+  uniqueIndex('project_snapshots_pending_idx').on(table.projectId)
+    .where(sql`${table.publishedAt} IS NULL AND ${table.discardedAt} IS NULL`),
+  check('project_snapshots_state_check', sql`
+    num_nonnulls(${table.publishedAt}, ${table.discardedAt}) = num_nonnulls(${table.decidedBy})`),
+]);
 
 export const scanRuns = pgTable('scan_runs', {
   id: uuid('id').primaryKey().defaultRandom(),

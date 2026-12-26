@@ -11,6 +11,7 @@ import { openLibraryFile, openManagedFile } from './files.js';
 import { hashStoredFile, IntakeError, pathKey, portablePath, projectSlug, safeDirectory, storageKey, storeStream } from './import-storage.js';
 import { storedDirectories, syncDirectory, syncDirectoryChain, syncStoredTree } from './publication-storage.js';
 import { assertRestorable, checkEditDirectory, publishedPath } from './project-edit-storage.js';
+import type { SnapshotChange } from './project-snapshots.js';
 export { syncDirectoryChain } from './publication-storage.js';
 
 type Connection = Pick<PoolClient, 'query'>;
@@ -133,6 +134,23 @@ async function assertCatalog(client: Connection, project: LegacyImportProject, i
   const assets = await catalogFiles(client, current.id, lock);
   if (managed && lock) await assertRestorable(client, [current.id]);
   if (managed && verifyRoot) {
+    const snapshots = await client.query<{ id: string; changes: SnapshotChange[] }>(
+      'SELECT id,changes FROM project_snapshots WHERE project_id=$1 AND published_at IS NOT NULL', [current.id]);
+    for (const snapshot of snapshots.rows) {
+      for (const { path, file } of snapshot.changes) {
+        if (!file) continue;
+        const index = assets.findIndex(asset => asset.id === file.assetId);
+        const asset = assets[index];
+        if (!asset || asset.current_version_id !== file.versionId || asset.storage_kind !== 'managed' ||
+            asset.name !== basename(path) || asset.project_relative_path !== path ||
+            asset.relative_path !== `project-edits/${current.id}/${snapshot.id}/${path}` || !healthy(asset, file)) {
+          throw new IntakeError(`Published snapshot identity changed for ${project.name}.`, 409);
+        }
+        const handle = await openManagedFile(verifyRoot, asset);
+        await handle.close();
+        assets.splice(index, 1);
+      }
+    }
     const edits = await client.query<{ id: string; asset_id: string; version_id: string; published_name: string; size_bytes: string; content_hash: string }>(
       `SELECT id,asset_id,version_id,published_name,size_bytes,content_hash FROM project_edits
        WHERE project_id=$1 AND published_at IS NOT NULL`, [current.id]);

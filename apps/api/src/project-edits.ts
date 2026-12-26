@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir } from 'node:fs/promises';
-import { dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
@@ -16,6 +16,7 @@ import { createPreviewLimiter } from './preview-limit.js';
 import { libraryError } from './catalog.js';
 import { idSchema, revisionSchema, uuid } from './print-core.js';
 import { checkEditDirectory, draftPath, editStorage, inspectDraft, publishedPath, removeUnregisteredDraft, type EditOptions } from './project-edit-storage.js';
+import { findSnapshot, openSnapshotFile, publishSnapshot, snapshotHistory } from './project-snapshots.js';
 
 type EditRow = {
   id: string; project_id: string; upload_key: string; ordinal: number; name: string; published_name: string;
@@ -25,7 +26,6 @@ type EditRow = {
 };
 type Upload = {
   projectId: string; actorId: string; name: string; uploadKey: string; expectedRevision: number; stream: Readable;
-  verifySource?: (hash: string, size: number) => Promise<void>;
 };
 const limitUploads = createPreviewLimiter(2, 0);
 const base = '/catalog/projects/:id/edits';
@@ -51,15 +51,17 @@ export async function history(client: PoolClient, projectId: string) {
   const { rows } = await client.query<EditRow>(
     'SELECT * FROM project_edits WHERE project_id=$1 ORDER BY ordinal DESC', [projectId]);
   // Immutable records have exactly one creation and at most one terminal transition.
-  const revision = rows.length + rows.filter(row => row.published_at || row.discarded_at).length;
-  const result: ProjectEdits = { projectId, revision, edits: rows.filter(row => !row.discarded_at).map(row => ({
+  const snapshots = await snapshotHistory(client, projectId);
+  const revision = snapshots.revision + rows.length + rows.filter(row => row.published_at || row.discarded_at).length;
+  const result: ProjectEdits = { projectId, revision, snapshots: snapshots.snapshots, edits: rows.filter(row => !row.discarded_at).map(row => ({
     id: row.id, name: row.name, publishedName: row.published_name, sizeBytes: Number(row.size_bytes),
     contentHash: row.content_hash, createdAt: row.created_at.toISOString(), publishedAt: row.published_at?.toISOString() ?? null,
     assetId: row.asset_id, versionId: row.version_id,
     downloadUrl: row.asset_id ? `/api/catalog/assets/${row.asset_id}/download?versionId=${row.version_id}`
       : `/api/catalog/projects/${projectId}/edits/${row.id}/download`,
   })) };
-  return { rows, result };
+  return { rows, result, count: rows.length + snapshots.count,
+    bytes: rows.reduce((sum, edit) => sum + Number(edit.size_bytes), snapshots.bytes) };
 }
 
 export function checkRevision(result: ProjectEdits, expected: number) {
@@ -100,7 +102,7 @@ export async function ingestProjectEdit(pool: Pool, options: EditOptions, input:
       return await transaction(pool, async client => {
         const currentPath = await project(client, projectId, actorId, true);
         await editStorage(options, currentPath, storage);
-        const { rows, result } = await history(client, projectId);
+        const { rows, result, bytes, count } = await history(client, projectId);
         const prior = rows.find(row => row.upload_key === uploadKey);
         if (prior) {
           if (prior.discarded_at || prior.name !== name || prior.content_hash !== hash || prior.created_by !== actorId) {
@@ -111,8 +113,8 @@ export async function ingestProjectEdit(pool: Pool, options: EditOptions, input:
           return result;
         }
         checkRevision(result, expectedRevision);
-        if (rows.length >= importLimits.files || result.edits.filter(edit => !edit.publishedAt).length >= importLimits.uploads ||
-            rows.reduce((total, edit) => total + Number(edit.size_bytes), size) > importLimits.totalBytes) {
+        if (count >= importLimits.files || result.edits.filter(edit => !edit.publishedAt).length >= importLimits.uploads ||
+            bytes + size > importLimits.totalBytes) {
           throw new IntakeError('Project edit history or private draft limit reached.', 413);
         }
         const used = await catalogNames(client, projectId);
@@ -120,7 +122,6 @@ export async function ingestProjectEdit(pool: Pool, options: EditOptions, input:
         let ordinal = rows[0]?.ordinal ?? 0;
         let label: string;
         do { label = `${name.slice(0, -extension.length)} (edit ${++ordinal})${extension}`; } while (used.has(pathKey(label)));
-        await input.verifySource?.(hash, size);
         await client.query(`INSERT INTO project_edits
           (id,project_id,upload_key,ordinal,name,published_name,content_hash,size_bytes,mtime_ms,storage,created_by)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
@@ -221,6 +222,21 @@ export function registerProjectEdits(server: FastifyInstance, pool: Pool, auth: 
     }));
 
   type Params = { id: string; editId: string };
+  server.get<{ Params: Params & { fileId: string } }>(`${base}/:editId/files/:fileId`, {
+    ...guard, schema: { params: { ...editParams, required: [...editParams.required, 'fileId'],
+      properties: { ...editParams.properties, fileId: idSchema } } },
+  }, (request, reply) => operation(reply, async () => {
+    const { id, editId, fileId } = request.params;
+    const path = await project(pool, id);
+    const draft = await findSnapshot(pool, id, editId);
+    const item = draft?.changes.find(change => change.file?.assetId === fileId);
+    if (!draft || draft.discarded_at || !item?.file) throw new IntakeError('Snapshot file not found.', 404);
+    const { intake } = await editStorage(options, path, draft.storage);
+    const handle = await openSnapshotFile(intake.path, id, item.file);
+    reply.header('Cache-Control', 'private, no-store');
+    reply.type('application/octet-stream').header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(basename(item.path))}`);
+    return reply.send(handle.createReadStream({ start: 0 }));
+  }));
   server.get<{ Params: Params }>(`${base}/:editId/download`, { ...guard, schema: { params: editParams } },
     (request, reply) => operation(reply, async () => {
       const { id, editId } = request.params;
@@ -244,13 +260,22 @@ export function registerProjectEdits(server: FastifyInstance, pool: Pool, auth: 
       const decision = await withLockedClient(pool, libraryMutationLock, client => inTransaction(client, async () => {
         const path = await project(client, id, actor, true);
         const { rows, result } = await history(client, id);
-        const edit = rows.find(row => row.id === editId.toLowerCase());
+        const single = rows.find(row => row.id === editId.toLowerCase());
+        const edit = single ?? await findSnapshot(client, id, editId);
         if (!edit) throw new IntakeError('Edit not found.', 404);
         if (action === 'publish' ? edit.published_at : edit.discarded_at) return { result, published: false };
         if (edit.discarded_at || edit.published_at) throw new IntakeError('Only private drafts can be changed.', 409);
         checkRevision(result, request.body.expectedRevision);
-        if (action === 'publish') await publish(client, options, path, edit, actor);
-        else await client.query('UPDATE project_edits SET discarded_at=now(),discarded_by=$2 WHERE id=$1', [edit.id, actor]);
+        if ('changes' in edit) {
+          if (action === 'publish') await publishSnapshot(client, options, path, edit, actor);
+          else await client.query('UPDATE project_snapshots SET discarded_at=now(),decided_by=$2 WHERE id=$1', [edit.id, actor]);
+          await client.query('UPDATE project_workspaces SET review_id=NULL WHERE project_id=$1', [id]);
+        } else if (action === 'publish') {
+          if (result.snapshots.some(snapshot => !snapshot.publishedAt)) {
+            throw new IntakeError('Publish or discard the workspace snapshot before publishing another file.', 409);
+          }
+          await publish(client, options, path, edit, actor);
+        } else await client.query('UPDATE project_edits SET discarded_at=now(),discarded_by=$2 WHERE id=$1', [edit.id, actor]);
         return { result: (await history(client, id)).result, published: action === 'publish' };
       }), () => { throw new IntakeError('Library changes are in progress. Refresh and retry.', 409); });
       if (decision.published) options.previews?.enqueue(id);

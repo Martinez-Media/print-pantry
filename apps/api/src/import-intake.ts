@@ -153,7 +153,7 @@ async function duplicates(client: PoolClient, row: RequestRow, plan: ImportPlan,
   const content = await client.query<{ project_id: string; name: string; storage_kind: 'managed' | 'legacy'; matching_files: number }>(
     `SELECT p.id AS project_id, ${displayNameSql()} AS name, p.storage_kind, count(DISTINCT a.id)::int AS matching_files
      FROM assets a JOIN projects p ON p.id = a.project_id
-     WHERE a.content_hash = ANY($1::text[]) AND a.missing_at IS NULL AND p.missing_at IS NULL
+     WHERE a.content_hash = ANY($1::text[]) AND a.missing_at IS NULL AND a.retired_at IS NULL AND p.missing_at IS NULL
      GROUP BY p.id, p.name LIMIT 50`, [hashes],
   );
   const found = new Map(matches.map((p) => [p.id, { projectId: p.id, name: p.name, matchingFiles: 0, storageKind: p.storageKind }]));

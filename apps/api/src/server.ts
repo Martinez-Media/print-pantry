@@ -48,7 +48,7 @@ export function buildServer(
         await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title, projects.review_title
           FROM users, print_requests, request_queue_state, projects LIMIT 0`);
         await pool.query('SELECT asset_versions.display_name, library_reviews.revision FROM asset_versions, library_reviews LIMIT 0');
-        await pool.query('SELECT project_edits.published_at, project_workspaces.checked_at FROM project_edits, project_workspaces LIMIT 0');
+        await pool.query('SELECT project_edits.published_at, project_workspaces.review_id, project_snapshots.published_at, assets.retired_at FROM project_edits, project_workspaces, project_snapshots, assets LIMIT 0');
       } else {
         await pool.query('SELECT 1');
       }

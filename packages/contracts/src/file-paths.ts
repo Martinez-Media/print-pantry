@@ -35,7 +35,7 @@ export function isArchiveOrBackup(path: string): boolean {
 
 export function linkedLayout(paths: string[]) {
   const active = paths.filter((path) => !isOsMetadata(path) && !isArchiveOrBackup(path));
-  const model = active.some((path) => /\.(obj|gltf|sldasm|sldprt|iam|ipt|fcstd|catproduct|catpart)$/i.test(path));
+  const model = active.some((path) => /\.(scad|obj|gltf|sldasm|sldprt|iam|ipt|fcstd|catproduct|catpart)$/i.test(path));
   const html = active.some((path) => /\.html?$/i.test(path));
   return { folder: model ? 'models' : html ? 'docs' : null, model, html };
 }

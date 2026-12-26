@@ -153,6 +153,12 @@ describe('bounded original intake and deterministic organization', () => {
     expect(() => validatePlanPaths(plan.files)).toThrow('same destination');
   });
 
+  it('keeps OpenSCAD includes, scripts and documentation together before workspace creation', () => {
+    const paths = ['main.scad', 'lib/parts.scad', 'scripts/build.py', 'README', 'images/guide.png'];
+    const plan = organizeFiles(paths.map(originalPath => ({ id: randomUUID(), originalPath, storedPath: randomUUID(), hash: 'hash', size: 1 })));
+    expect(plan.files.map(file => file.path)).toEqual(paths.map(path => `models/${path}`));
+  });
+
   it('does not let backup model or HTML files force active files into dependency groups', () => {
     const files = ['part.stl', 'cover.png', 'part_backup.obj', 'guide backup.html']
       .map((originalPath) => ({ id: randomUUID(), originalPath, storedPath: randomUUID(), hash: 'hash', size: 1 }));

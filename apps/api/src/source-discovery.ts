@@ -35,7 +35,7 @@ async function inputs(client: PoolClient, id: string): Promise<Inputs> {
   if (!projects.rows[0]) throw new DiscoveryError('Project not found', 404);
   const files = await client.query<Inputs['files'][number]>(
     `SELECT id,relative_path,project_relative_path,current_version_id FROM assets
-     WHERE project_id=$1 AND storage_kind=$2 AND missing_at IS NULL
+     WHERE project_id=$1 AND storage_kind=$2 AND missing_at IS NULL AND retired_at IS NULL
        AND (lower(name) LIKE '%.webloc' OR lower(name) LIKE '%.url'
          OR lower(name) IN ('project.json','metadata.json','agentic-plan.json'))
      ORDER BY relative_path,id LIMIT 101`, [id, projects.rows[0].storage_kind],
