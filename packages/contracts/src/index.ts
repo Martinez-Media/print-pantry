@@ -5,6 +5,16 @@ export type { ProjectEdit, ProjectEdits, ProjectSnapshot, ProjectWorkspaceStatus
 
 // Nine little-endian float64 coordinates per triangle; X-Mesh-Sampled is 0 or 1.
 export const meshMediaType = 'application/vnd.print-pantry.mesh';
+// uint32 LE palette JSON length, UTF-8 palette, one slot byte per face, then the usual doubles.
+export const colorMeshMediaType = 'application/vnd.print-pantry.mesh-colors';
+export const maxModelColors = 64;
+export type ModelColor = { label: string; hex: string };
+export type MeshColors = { palette: ModelColor[]; slots: number[]; approximate?: boolean };
+export const previewColors = ['#86A68D', '#D47A37', '#5175AB', '#C45266', '#D7B747', '#8B6BAA', '#239B9A', '#63646A'];
+export type ModelColorChoice = { assetId: string; versionId: string; slot: number } & (
+  { kind: 'swatch'; swatchId: string; swatchVersion: string } | { kind: 'custom'; hex: string }
+);
+export type RequestedColor = ModelColor & { slot: number; original: string; swatch: PrintSwatch | null };
 
 export type AiProviderKind = 'openai' | 'copilot';
 export type AiModel = { id: string; name: string; vision: boolean | null };
@@ -412,6 +422,7 @@ export interface PrintOption {
 }
 
 export interface SubmitPrintRequest {
+  modelColors?: ModelColorChoice[];
   projectId: string;
   submissionKey?: string;
   selected?: PrintRequestSelection[];
@@ -453,6 +464,7 @@ export type PrintRequestUnavailableReason =
   'project_missing' | 'asset_missing' | 'version_missing' | 'version_not_current' | 'migration_required' | 'not_printable';
 
 export interface PrintRequestFile extends PrintRequestSelection {
+  colors?: RequestedColor[];
   name: string;
   relativePath: string;
   variant: string | null;

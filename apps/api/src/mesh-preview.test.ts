@@ -37,6 +37,17 @@ it('decodes every binary STL face through the limit in batches, even with a soli
   });
 });
 
+it('keeps named ASCII solids independently recolorable without splitting binary facets', async () => {
+  const facet = 'vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0';
+  const bytes = Buffer.from(`solid Frame\n${facet}\nendsolid Frame\nsolid Text\n${facet}\nendsolid Text`);
+  await withMesh(bytes, async handle => {
+    const { colors } = await readStlGeometry(handle, bytes.length, true);
+    expect(colors?.slots).toEqual([0, 1]);
+    expect(colors?.palette.map(color => color.label)).toEqual(['Frame', 'Text']);
+    expect(colors?.palette[0].hex).not.toBe(colors?.palette[1].hex);
+  });
+});
+
 it('retains ASCII STL faces beyond the former sample limit in file order', async () => {
   const facet = 'facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n';
   const last = facet.replace('vertex 0 1 0', 'vertex 0 2.5e1 -1');

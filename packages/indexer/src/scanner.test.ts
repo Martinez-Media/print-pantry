@@ -10,6 +10,7 @@ import sharp from 'sharp';
 import { classifyLibraryExtension, createLibraryIndexer, inspectThreeMfKind, Invalid3mfError, read3mfGeometryFromHandle,
   read3mfRenderGeometryFromHandle, read3mfThumbnail, read3mfThumbnailFromHandle, readThreeMfThumbnail, ScanInProgressError } from './index.js';
 import { inspectThreeMf } from './preview.js';
+import { paintFaces } from './model-colors.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url) throw new Error('TEST_DATABASE_URL must point to an isolated test database');
@@ -347,6 +348,46 @@ describe('read-only catalog reconciliation', () => {
           ? { kind: 'slicer-project', evidence: 'Metadata/project_settings.config' }
           : { kind: 'model', evidence: expect.stringContaining('no recognized slicer') });
       } finally { await handle.close(); }
+    }
+  });
+
+  it('preserves component filament assignments, paint splits and transformed coordinates without changing legacy faces', async () => {
+    const file = join(root, 'paint.3mf');
+    const mesh = (id: number, paint = '') => `<object id="${id}"><mesh><vertices>
+      <vertex x="0" y="0" z="0"/><vertex x="2" y="0" z="0"/><vertex x="0" y="2" z="0"/>
+      </vertices><triangles><triangle v1="0" v2="1" v3="2" ${paint}/></triangles></mesh></object>`;
+    await writeFile(file, zipFixture({
+      '3D/3dmodel.model': Buffer.from(`<model><resources><object id="2"><components>
+        <component path="/3D/Objects/a.model" objectid="1"/><component path="/3D/Objects/a.model" objectid="3"/>
+        <component path="/3D/Objects/a.model" objectid="4" transform="1 0 0 0 1 0 0 0 1 10 0 0"/>
+        </components></object></resources><build><item objectid="2"/></build></model>`),
+      '3D/Objects/a.model': Buffer.from(`<model><resources>${mesh(1)}${mesh(3)}${mesh(4, 'paint_color="80C1"')}</resources></model>`),
+      'Metadata/project_settings.config': Buffer.from('{"filament_colour":["#000000","#BC0900","#12ABCD"]}'),
+      'Metadata/model_settings.config': Buffer.from(`<config><object id="2"><metadata key="extruder" value="1"/>
+        <part id="1"><metadata key="name" value="Frame"/></part><part id="3"><metadata key="name" value="Text"/>
+        <metadata key="extruder" value="2"/></part></object></config>`),
+    }));
+    const handle = await open(file);
+    try {
+      const { triangles, colors, sampled } = await read3mfGeometryFromHandle(handle, true);
+      expect(sampled).toBe(false);
+      expect(colors?.approximate).toBeUndefined();
+      expect(colors?.slots.map(slot => colors.palette[slot])).toEqual([
+        { label: 'Frame', hex: '#000000' }, { label: 'Text', hex: '#BC0900' },
+        { label: 'Filament 3', hex: '#12ABCD' }, { label: 'Filament 2', hex: '#BC0900' },
+      ]);
+      expect(triangles.slice(2)).toEqual([[[11, 1, 0], [10, 2, 0], [10, 0, 0]], [[10, 0, 0], [12, 0, 0], [11, 1, 0]]]);
+      expect((await read3mfGeometryFromHandle(handle)).triangles).toHaveLength(3);
+    } finally { await handle.close(); }
+  });
+
+  it('decodes nested paint in reverse child order, bounding malformed and over-budget trees', () => {
+    const face: Parameters<typeof paintFaces>[0] = [[0, 0, 0], [2, 0, 0], [0, 2, 0]];
+    expect(paintFaces(face, '4802', 3)?.map(leaf => leaf.filament)).toEqual([0, 2, 1]);
+    expect(paintFaces(face, '4484813', 5)?.map(leaf => leaf.filament)).toEqual([2, 1, 2, 1, 1]);
+    expect(paintFaces(face, '44443', 3)).toBeUndefined();
+    for (const invalid of ['C', '4444F', 'xyz', '44', '4'.repeat(4097), '1'.repeat(18)]) {
+      expect(paintFaces(face, invalid, 64)).toBeUndefined();
     }
   });
 

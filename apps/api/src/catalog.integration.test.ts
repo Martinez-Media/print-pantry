@@ -73,8 +73,9 @@ beforeAll(async () => {
     { name: '[Content_Types].xml', bytes: Buffer.from('<Types/>') },
     { name: '3D/3dmodel.model', bytes: Buffer.from(`<model><resources><object id="1"><mesh><vertices>
       <vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/>
-      </vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources>
+      </vertices><triangles><triangle v1="0" v2="1" v3="2" paint_color="481"/></triangles></mesh></object></resources>
       <build><item objectid="1"/></build></model>`) },
+    { name: 'Metadata/project_settings.config', bytes: Buffer.from('{"filament_colour":["#000000","#F03045"]}') },
     { name: 'Metadata/plate_1.jpg', bytes: plate, compressed: true },
   ]));
   await writeFile(path.join(outside, 'private.stl'), 'outside the library');
@@ -292,6 +293,17 @@ describe('authenticated catalog and local files', () => {
       expect(sourcePlate.headers['content-type']).toBe('image/jpeg');
       expect((await sharp(sourcePlate.rawPayload).metadata()).exif).toBeDefined();
       const geometryUrl = `/catalog/assets/${slicer.id}/geometry`;
+      const accept = 'application/vnd.print-pantry.mesh-colors';
+      expect((await server.inject({ url: geometryUrl, headers: { ...headers, accept } })).statusCode).toBe(403);
+      const colored = await server.inject({ url: geometryUrl, headers: { ...sourceHeaders, accept, 'accept-encoding': 'gzip' } });
+      expect(colored.headers['content-type']).toBe(accept);
+      const bytes = gunzipSync(colored.rawPayload);
+      const offset = 4 + bytes.readUInt32LE();
+      expect(JSON.parse(bytes.subarray(4, offset).toString()).palette).toEqual([
+        { label: 'Filament 2', hex: '#F03045' }, { label: 'Filament 1', hex: '#000000' },
+      ]);
+      expect([...bytes.subarray(offset, offset + 2)]).toEqual([0, 1]);
+      expect(bytes.length - offset).toBe(2 * 73);
       expect((await server.inject({ url: geometryUrl, headers })).statusCode).toBe(403);
       expect((await server.inject({ url: geometryUrl, headers: sourceHeaders })).json()).toEqual({
         triangles: [[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], sampled: false,

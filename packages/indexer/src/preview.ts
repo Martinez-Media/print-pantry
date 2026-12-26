@@ -5,6 +5,8 @@ import { setImmediate } from 'node:timers/promises';
 import { SaxesParser } from 'saxes';
 import sharp from 'sharp';
 import yauzl, { type Entry, type ZipFile } from 'yauzl';
+import type { MeshColors, ModelColor } from '@print-pantry/contracts';
+import { colorHex, modelPalette, paintFaces, slicerColors, type SlicerColors } from './model-colors.js';
 
 const MAX_ENTRIES = 4096;
 const MAX_THUMBNAIL_BYTES = 4 * 1024 * 1024;
@@ -289,15 +291,17 @@ class Triples {
   }
 }
 
-type Mesh = { vertexStart: number; vertexCount: number; faceStart: number; faceCount: number };
+type Mesh = { vertexStart: number; vertexCount: number; faceStart: number; faceCount: number;
+  paint?: Map<number, string>; materials?: Map<number, string> };
 type Reference = { part: string; id: string; matrix: Transform3mf };
-type ModelObject = { mesh?: Mesh; components: Reference[] };
-type ModelPart = { objects: Map<string, ModelObject>; build: Reference[] };
+type ModelObject = { mesh?: Mesh; components: Reference[]; name?: string; pid?: string; pindex?: string };
+type ModelPart = { objects: Map<string, ModelObject>; build: Reference[]; materials: Map<string, ModelColor> };
 
 async function parseModel(
-  zip: ZipFile, entry: Entry, vertices: Triples, faces: Triples, budget: { bytes: number; references: number },
+  zip: ZipFile, entry: Entry, vertices: Triples, faces: Triples, budget: { bytes: number; references: number }, colored: boolean,
 ): Promise<ModelPart> {
-  const part: ModelPart = { objects: new Map(), build: [] };
+  const part: ModelPart = { objects: new Map(), build: [], materials: new Map() };
+  let group = '', materialIndex = 0;
   const parser = new SaxesParser();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const stack: string[] = [];
@@ -321,11 +325,25 @@ async function parseModel(
     if (stack.length === 1 && stack[0] !== 'model') throw new Invalid3mfError('3MF model root is missing');
     if (stack.length > 6) return;
     switch (stack.join('/')) {
+      case 'model/resources/basematerials':
+      case 'model/resources/colorgroup':
+        group = colored && attributes.id?.length <= 32 ? attributes.id : '';
+        materialIndex = 0;
+        break;
+      case 'model/resources/basematerials/base':
+      case 'model/resources/colorgroup/color': {
+        const hex = colorHex(attributes.displaycolor ?? attributes.color);
+        const index = materialIndex++;
+        if (group && hex && part.materials.size < 4096) {
+          part.materials.set(`${group}:${index}`, { label: attributes.name?.trim().slice(0, 80) || `Color ${index + 1}`, hex });
+        }
+        break;
+      }
       case 'model/resources/object': {
         if (++budget.references > MAX_MODEL_REFERENCES) throw new Invalid3mfError('3MF model has too many references');
         const id = attributes.id;
         if (!id || part.objects.has(id)) throw new Invalid3mfError('Invalid or duplicate 3MF object ID');
-        object = { components: [] };
+        object = { components: [], name: attributes.name?.trim().slice(0, 80), pid: attributes.pid, pindex: attributes.pindex };
         part.objects.set(id, object);
         break;
       }
@@ -345,6 +363,13 @@ async function parseModel(
           finiteNumber(attributes.v2, 'triangle index'), finiteNumber(attributes.v3, 'triangle index')];
         if (indices.some((index) => !Number.isInteger(index) || index < 0 || index >= mesh!.vertexCount)) {
           throw new Invalid3mfError('3MF triangle references an invalid vertex');
+        }
+        const paint = attributes.paint_color ?? attributes['slic3rpe:mmu_segmentation'];
+        if (colored && paint) (mesh!.paint ??= new Map()).set(faces.length, paint);
+        if (colored && (attributes.p1 || attributes.pid)) {
+          const pid = attributes.pid ?? object!.pid;
+          const index = attributes.p1 ?? object!.pindex ?? '0';
+          if (pid && pid.length <= 32 && index.length <= 32) (mesh!.materials ??= new Map()).set(faces.length, `${pid}:${index}`);
         }
         faces.push(indices);
         mesh!.faceCount++;
@@ -414,14 +439,15 @@ type GeometryMode = 'interactive' | 'render';
 
 async function expandBuild(
   parts: Map<string, ModelPart>, root: ModelPart, vertices: Triples, faces: Triples,
-  mode: GeometryMode,
-): Promise<{ triangles: Triangle3mf[]; sampled: boolean }> {
-  const placements: { mesh: Mesh; matrix: Transform3mf }[] = [];
+  mode: GeometryMode, settings?: SlicerColors,
+): Promise<{ triangles: Triangle3mf[]; sampled: boolean; colors?: MeshColors }> {
+  const palette = settings && modelPalette(settings);
+  const placements: { mesh: Mesh; matrix: Transform3mf; object: ModelObject; reference: Reference; parentId: string }[] = [];
   const maxTriangles = mode === 'render' ? MAX_RENDER_TRIANGLES : MAX_BUILD_TRIANGLES;
   let count = 0;
   let visits = 0;
   const ancestry = new Set<ModelObject>();
-  const visit = async (reference: Reference, parent: Transform3mf) => {
+  const visit = async (reference: Reference, parent: Transform3mf, parentId: string) => {
     if (++visits > MAX_BUILD_VISITS) throw new Invalid3mfError('3MF component expansion exceeds limit');
     if (visits % 2048 === 0) await setImmediate();
     const object = parts.get(reference.part)?.objects.get(reference.id);
@@ -431,38 +457,59 @@ async function expandBuild(
     if (object.mesh) {
       count += object.mesh.faceCount;
       if (count > maxTriangles) throw new Invalid3mfError('3MF build has too many triangles');
-      if (object.mesh.faceCount > 0) placements.push({ mesh: object.mesh, matrix });
+      if (object.mesh.faceCount > 0) placements.push({ mesh: object.mesh, matrix, object, reference, parentId });
     } else {
       ancestry.add(object);
-      for (const component of object.components) await visit(component, matrix);
+      for (const component of object.components) await visit(component, matrix, parentId);
       ancestry.delete(object);
     }
   };
-  for (const item of root.build) await visit(item, identityTransform);
+  for (const item of root.build) await visit(item, identityTransform, item.id);
   if (!count) throw new Invalid3mfError('3MF model has no mesh triangles');
 
   const triangles: Triangle3mf[] = [];
   const limit = mode === 'interactive' && count > MAX_INTERACTIVE_TRIANGLES ? SAMPLE_TRIANGLES : count;
-  let start = 0;
-  for (const { mesh, matrix } of placements) {
+  let start = 0, emitted = 0;
+  let extra = MAX_RENDER_TRIANGLES - limit;
+  let paintBudget = 4 * 1024 * 1024;
+  for (const [index, { mesh, matrix, object, reference, parentId }] of placements.entries()) {
     const end = start + mesh.faceCount;
-    for (let next = Math.floor(triangles.length * count / limit); next < end; next = Math.floor(triangles.length * count / limit)) {
-      const triangle = faces.at(mesh.faceStart + next - start).map((index) =>
+    const slot = palette?.part(parentId, reference.id, index, !!mesh.paint, object.name);
+    const materials = parts.get(reference.part)!.materials;
+    const material = object.pid && materials.get(`${object.pid}:${object.pindex ?? 0}`);
+    for (; emitted < limit && Math.floor(emitted * count / limit) < end; emitted++) {
+      const face = mesh.faceStart + Math.floor(emitted * count / limit) - start;
+      const triangle = faces.at(face).map((index) =>
         transformPoint(vertices.at(mesh.vertexStart + index), matrix)) as Triangle3mf;
       if (!triangle.every((point) => point.every((coordinate) => Number.isFinite(coordinate) && Math.abs(coordinate) <= 1e9))) {
         throw new Invalid3mfError('Invalid transformed 3MF vertex');
       }
-      triangles.push(triangle);
-      if (triangles.length % 2048 === 0) await setImmediate();
+      const code = mesh.paint?.get(face);
+      if (palette && slot) {
+        const painted = code && (paintBudget -= code.length) >= 0 && paintFaces(triangle, code, extra + 1);
+        if (painted) {
+          extra -= painted.length - 1;
+          for (const leaf of painted) {
+            triangles.push(leaf.face);
+            palette.colors.slots.push(slot(leaf.filament));
+          }
+        } else {
+          if (code) palette.colors.approximate = true;
+          const key = mesh.materials?.get(face);
+          palette.colors.slots.push(slot(0, key ? materials.get(key) : material || undefined));
+          triangles.push(triangle);
+        }
+      } else triangles.push(triangle);
+      if (emitted % 2048 === 2047) await setImmediate();
     }
     start = end;
   }
-  return { triangles, sampled: count > limit };
+  return { triangles, sampled: count > limit, ...(palette && { colors: palette.colors }) };
 }
 
 async function readGeometry(
-  handle: FileHandle, mode: GeometryMode,
-): Promise<{ triangles: Triangle3mf[]; sampled: boolean }> {
+  handle: FileHandle, mode: GeometryMode, colored = false,
+): Promise<{ triangles: Triangle3mf[]; sampled: boolean; colors?: MeshColors }> {
   const zip = await openZip(handle);
   const entries = await listEntries(zip);
   const models = entries.filter((entry) => /^3D\/.+\.model$/i.test(entry.fileName));
@@ -476,14 +523,26 @@ async function readGeometry(
   const budget = { bytes: 0, references: 0 };
   for (const model of models) {
     if (parts.has(model.fileName)) throw new Invalid3mfError('3MF archive contains duplicate model parts');
-    parts.set(model.fileName, await parseModel(zip, model, vertices, faces, budget));
+    parts.set(model.fileName, await parseModel(zip, model, vertices, faces, budget, colored));
   }
   const root = models.find((model) => /^3D\/3dmodel\.model$/i.test(model.fileName)) ?? models[0];
-  return expandBuild(parts, parts.get(root.fileName)!, vertices, faces, mode);
+  let skippedSettings = false;
+  const config = async (name: string) => {
+    const entry = entries.find(item => item.fileName.toLowerCase() === `metadata/${name}_settings.config`);
+    if (!entry) return;
+    if (entry.uncompressedSize > 1024 * 1024) {
+      skippedSettings = true;
+      return;
+    }
+    return (await readEntry(zip, entry)).toString('utf8');
+  };
+  const settings = colored ? slicerColors(await config('project'), await config('model')) : undefined;
+  if (settings && skippedSettings) settings.incomplete = true;
+  return expandBuild(parts, parts.get(root.fileName)!, vertices, faces, mode, settings);
 }
 
-export function read3mfGeometryFromHandle(handle: FileHandle) {
-  return readGeometry(handle, 'interactive');
+export function read3mfGeometryFromHandle(handle: FileHandle, colored = false) {
+  return readGeometry(handle, 'interactive', colored);
 }
 
 export function read3mfRenderGeometryFromHandle(handle: FileHandle) {

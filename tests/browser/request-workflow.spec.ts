@@ -1,7 +1,7 @@
 import { lstat, readFile, realpath, rename } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { expect, type Browser, type Locator, type Page } from '@playwright/test';
-import { meshMediaType } from '@print-pantry/contracts';
+import { colorMeshMediaType } from '@print-pantry/contracts';
 import { baseURL, chooseFiles as openProject, signIn, syntheticStorage, test } from './household';
 
 test.describe.configure({ mode: 'serial' });
@@ -138,7 +138,7 @@ test('frames the poster and keeps it usable when WebGL is unavailable', async ({
   });
   const geometry: string[] = [];
   page.on('request', request => {
-    if (request.headers().accept === meshMediaType) geometry.push(request.url());
+    if (request.headers().accept === colorMeshMediaType) geometry.push(request.url());
   });
   await signIn(page, 'syntheticrequester');
   await openProject(page);
