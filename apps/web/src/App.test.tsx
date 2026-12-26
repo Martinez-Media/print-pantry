@@ -155,6 +155,7 @@ function mockApi(role: 'operator' | 'requester' = 'requester', options: { legacy
     if (path === '/api/auth/login') return jsonResponse({ user: { id: 'u-1', username: 'maker', role, canAccessSourceFiles: !options.restricted } });
     if (path === '/api/print-settings') return jsonResponse({ revision: 4, printers: [], swatches: [{id: 'sage', version: 'sage-v1', material: 'PETG', color: 'Sage', hex: '#708070', available: true}] });
     if (path.endsWith('/print-options')) return jsonResponse({ revision: 4, items: options.recommended ? [{ id: 'kit', version: 'kit-v1', name: 'Complete set', available: true, isDefault: true, selected: [] }] : [] });
+    if (path.endsWith('/source-discovery')) return jsonResponse({ links: [], preview: null });
     if (path === '/api/fulfillments') return jsonResponse(method === 'POST' ? { submission: { id: 'pending-1' } } : {items: []});
     if (path === '/api/auth/logout') return jsonResponse(undefined, 204);
     if (path.startsWith('/api/imports?')) return jsonResponse({ items: [], page: 1, pageSize: 12, total: 0 });
@@ -406,7 +407,6 @@ it('opens a bookmarked request and retains drafts across keyboard and pointer ta
   expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Manage', selected: true }));
   expect(window.location.search).toBe('?tab=manage');
   expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Edit metadata' }));
   fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'In progress' } });
   fireEvent.keyDown(screen.getByRole('tab', { name: 'Manage' }), { key: 'ArrowRight' });
   expect(window.location.search).toBe('');
@@ -519,7 +519,6 @@ it('sends only changed metadata against the original snapshot and reloads from p
   fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
   await galleryLink('Reading Lamp');
   await manageDesk();
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
   expect((screen.getByRole('button', { name: 'Save metadata' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'New Designer' } });
   fireEvent.change(screen.getByLabelText('English display title'), { target: { value: '  Updated title ' } });
@@ -540,7 +539,6 @@ it('sends only changed metadata against the original snapshot and reloads from p
 it('keeps a conflicting draft visible but requires explicit reload before another edit', async () => {
   const { fetchMock } = await signIn('operator');
   await manageDesk();
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
   fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'My draft' } });
   fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Project metadata changed.' }, 409));
   fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }));
@@ -549,8 +547,7 @@ it('keeps a conflicting draft visible but requires explicit reload before anothe
   expect((screen.getByRole('button', { name: 'Save metadata' }) as HTMLButtonElement).disabled).toBe(true);
   fetchMock.mockResolvedValueOnce(jsonResponse({ project: { ...detail, designer: 'Another editor', metadataVersion: 'snapshot-2' } }));
   fireEvent.click(screen.getByRole('button', { name: 'Discard draft and reload metadata' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
-  expect(screen.getByDisplayValue('Another editor')).toBeTruthy();
+  expect(await screen.findByDisplayValue('Another editor')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('License'), { target: { value: '' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }));
   await screen.findByText('Project metadata saved.');
@@ -565,7 +562,7 @@ it('does not expose operator actions to household members', async () => {
   await openDesk();
   expect(screen.queryByRole('tab', { name: 'Manage' })).toBeNull();
   expect(screen.queryByRole('tab', { name: 'Workspace' })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Edit metadata' })).toBeNull();
+  expect(screen.queryByRole('textbox', { name: 'Designer' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Add or manage files' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Set project boundary' })).toBeNull();
 });
@@ -573,9 +570,13 @@ it('does not expose operator actions to household members', async () => {
 it.each([false, true])('hides boundary actions for managed projects with isBoundary=%s while keeping metadata editing', async (isBoundary) => {
   const { calls } = await signIn('operator', { storageKind: 'managed', isBoundary });
   await openDesk();
-  expect(screen.queryByRole('button', { name: 'Edit metadata' })).toBeNull();
+  expect(screen.queryByRole('textbox', { name: 'Designer' })).toBeNull();
+  expect(calls.some(({ path }) => path.endsWith('/source-discovery'))).toBe(false);
   projectTab('Manage');
-  expect(screen.getByRole('button', { name: 'Edit metadata' })).toBeTruthy();
+  expect(screen.getByRole('textbox', { name: 'Designer' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Source links' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Print options' })).toBeTruthy();
+  expect(calls.some(({ path, init }) => path.endsWith('/source-discovery') && !init?.method)).toBe(true);
   expect(screen.getByRole('tab', { name: 'Workspace' })).toBeTruthy();
   expect(calls.some(({ path }) => path.endsWith('/edits'))).toBe(false);
   expect(screen.queryByRole('button', { name: 'Set project boundary' })).toBeNull();
@@ -594,7 +595,6 @@ it('does not expose legacy boundary controls even if an outdated detail response
 it('keeps both selections when the editor gets a stale file list after a metadata refresh', async () => {
   const { calls, fetchMock } = await signIn('operator', { storageKind: 'managed' });
   await manageDesk();
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit metadata' }));
   fireEvent.change(screen.getByLabelText('Designer'), { target: { value: 'New designer' } });
   const variant = { ...detail.files[0], id: 'variant', versionId: 'saved', name: 'variant.stl' };
   const other = { ...variant, id: 'other', versionId: 'new', name: 'another.stl' };
@@ -605,8 +605,15 @@ it('keeps both selections when the editor gets a stale file list after a metadat
   const delayed = new Promise<Response>(resolve => { finish = resolve; });
   const edit = { id: 'edit', name: 'tray.stl', publishedName: variant.name, sizeBytes: 200,
     publishedAt: '2026-01-11T10:00:00Z', assetId: variant.id, downloadUrl: '/download' };
-  fetchMock.mockResolvedValueOnce(jsonResponse({ revision: 2, edits: [edit] })).mockReturnValueOnce(delayed)
-    .mockResolvedValueOnce(jsonResponse({})).mockResolvedValueOnce(response([variant, other]));
+  const fallback = fetchMock.getMockImplementation()!;
+  let reads = 0;
+  fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).endsWith('/edits')) return jsonResponse({ revision: 2, edits: [edit] });
+    if (url === '/api/catalog/projects/desk-organizer' && init?.method !== 'PATCH') {
+      return ++reads === 1 ? delayed : response([variant, other]);
+    }
+    return fallback(url, init);
+  });
   projectTab('Workspace');
   await waitFor(() => expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/catalog/projects/desk-organizer'));
   projectTab('Manage');

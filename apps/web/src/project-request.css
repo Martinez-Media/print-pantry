@@ -55,9 +55,7 @@
   outline: 2px solid var(--green);
   outline-offset: 4px;
 }
-#project-manage .operator-actions { justify-content: start; }
-#project-workspace .project-file-editor,
-#project-manage :is(.source-discovery, .operation-panel) {
+#project-workspace .project-file-editor {
   margin: .75rem 0 0;
   padding: 0;
   border: none;
