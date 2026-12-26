@@ -538,15 +538,27 @@ runtime Compose may override. Keep directories at 0700 and files at 0600.
 The Linux server needs `/proc`, stable device/inode identity, hard
 links and directory sync. Do not mount subfolders inside this root.
 
-Rehearse with synthetic files first. Confirm an edited copy creates a
-private draft and a requester cannot see its path. Check errors in the
+Rehearse with synthetic files first. Confirm **Refresh changes** detects
+an edit, explicit selection creates a private draft and a requester cannot see its path. Check errors in the
 project editor. A changed mount or replaced project folder blocks intake;
 restore the original mapping or disconnect, enable a fresh folder and move
 verified working copies there manually. Never repoint database identities.
-Disconnect before removing the override; removing it alone pauses polling.
+Disconnect before removing the override; removing it alone leaves the binding intact.
 Interrupted copies may leave hidden temporary files or unregistered folders;
 inspect them offline. The app never purges working folders. Reset starts a
 new folder and retains the old one, so include disconnected folders in backups.
+
+### Workspace snapshots upgrade (0024)
+
+Use the schema-upgrade procedure, not an image-only update. Verify the 25-entry
+ledger. The migration adds `project_snapshots`, a workspace review ID and
+asset retirement timestamps. It does not move existing files or convert old
+drafts. Existing flat folders stay flat until reset. Stop the old API before
+upgrading so no background checks continue. Rehearse a partial checkout,
+manual refresh, snapshot publication and a prior pinned download on an
+isolated restore. Retain both `project-edits/` trees, the original managed
+files and the database together: unchanged dependencies and earlier print
+requests refer to earlier versions. Roll back only from a coordinated backup.
 
 ## Backup and restore verification
 

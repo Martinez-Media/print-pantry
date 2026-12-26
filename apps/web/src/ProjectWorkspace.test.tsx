@@ -10,7 +10,7 @@ const source: CatalogFile = {
   downloadUrl: '/api/catalog/assets/file/download?versionId=version', previewUrl: null,
 };
 const folder = { id: 'folder', owner: true, layout: 'flat' as const, relativePath: 'project',
-  clientPath: '/Volumes/Test Work/project', files: [], checkedAt: null, error: null };
+  clientPath: '/Volumes/Test Work/project', files: [], checkedAt: null, reviewId: null, error: null };
 function setup(initial: ProjectWorkspaceStatus, file = source) {
   const state = structuredClone(initial);
   const fetch = vi.fn(async (path: string, init: RequestInit) => {
@@ -20,9 +20,13 @@ function setup(initial: ProjectWorkspaceStatus, file = source) {
         state.folder = structuredClone(folder);
         state.copied = 1;
       }
-      if (path.endsWith('/copy')) state.folder!.files.push({ name: file.name, pending: false, error: null,
+      if (path.endsWith('/copy')) state.folder!.files.push({ name: file.name, path: file.name, change: null, error: null,
         clientPath: `${folder.clientPath}/${file.name}` });
-      if (path.endsWith('/refresh')) state.revision++;
+      if (path.endsWith('/refresh')) {
+        state.folder!.reviewId = 'review';
+        state.folder!.files[0].change = 'modified';
+      }
+      if (path.endsWith('/save')) state.revision++;
     }
     return Response.json(state);
   });
@@ -33,7 +37,7 @@ function setup(initial: ProjectWorkspaceStatus, file = source) {
 }
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-it('defers a new draft until the editor is idle, preserves the selected file and stops polling on unmount', async () => {
+it('reads status once without polling and defers a newer revision until the editor is idle', async () => {
   vi.useFakeTimers();
   const fetch = vi.fn(async () => Response.json({ configured: true, folder, revision: 6 }));
   vi.stubGlobal('fetch', fetch);
@@ -51,15 +55,15 @@ it('defers a new draft until the editor is idle, preserves the selected file and
   view.rerender(editor(false));
   expect(onEditsChanged).toHaveBeenCalledTimes(1);
   await act(() => vi.advanceTimersByTimeAsync(15_000));
-  expect(fetch).toHaveBeenCalledTimes(2);
-  expect(onEditsChanged).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(onEditsChanged).toHaveBeenCalledTimes(1);
   view.rerender(editor(false, 6));
   await act(() => vi.advanceTimersByTimeAsync(15_000));
-  expect(onEditsChanged).toHaveBeenCalledTimes(2);
+  expect(onEditsChanged).toHaveBeenCalledTimes(1);
   expect(screen.getByDisplayValue('extra.stl')).toBeTruthy();
   view.unmount();
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it('opts in explicitly, pins the source version and keeps a selectable Mac path when clipboard access fails', async () => {
@@ -69,7 +73,7 @@ it('opts in explicitly, pins the source version and keeps a selectable Mac path 
   fireEvent.change(screen.getByLabelText('Files to copy'), { target: { value: 'empty' } });
   fireEvent.click(enable);
   expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith('/enable'))![1].body as string))
-    .toEqual({ layout: 'flat', expectedRevision: 5 });
+    .toEqual({ layout: 'tree', expectedRevision: 5 });
   fireEvent.click(await screen.findByRole('button', { name: 'Copy to folder' }));
   const copy = await screen.findByRole('button', { name: 'Copy Test part.3mf path' });
   expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith('/copy'))![1].body as string))
@@ -78,8 +82,31 @@ it('opts in explicitly, pins the source version and keeps a selectable Mac path 
   await screen.findByText(/Select the path/);
   expect(screen.getByDisplayValue('/Volumes/Test Work/project/Test part.3mf')).toBeTruthy();
   expect(screen.queryByDisplayValue(source.clientPath!)).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Check folder now' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh changes' }));
+  const change = await screen.findByRole('checkbox', { name: 'modified Test part.3mf' });
+  expect(onEditsChanged).not.toHaveBeenCalled();
+  expect(screen.getByText('Save selected as draft (0)').matches(':disabled')).toBe(true);
+  fireEvent.click(change);
+  fireEvent.click(screen.getByText('Save selected as draft (1)'));
   await waitFor(() => expect(onEditsChanged).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(fetch.mock.calls.find(([path]) => path.endsWith('/save'))![1].body as string))
+    .toEqual({ folderId: 'folder', reviewId: 'review', names: [source.name], expectedRevision: 5 });
+});
+
+it('starts large projects with no selection and copies only chosen dependencies', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ configured: true, revision: 0, folder: null }))
+    .mockResolvedValueOnce(Response.json({ configured: true, revision: 0, folder }));
+  vi.stubGlobal('fetch', fetch);
+  const files: CatalogFile[] = [{ ...source, size: 120 * 1024 ** 2 },
+    { ...source, id: 'script', relativePath: 'lib/build.py', name: 'build.py', fileType: 'other', versionId: 'v2' }];
+  render(<ProjectWorkspace project={{ id: '123', files }} revision={0} operatorId="operator" onEditsChanged={vi.fn()} />);
+  const create = await screen.findByRole('button', { name: 'Create workspace' });
+  expect(create.matches(':disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: /lib\/build.py/ }));
+  fireEvent.click(create);
+  await screen.findByText('Workspace created.');
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ layout: 'tree', expectedRevision: 0,
+    sources: [{ assetId: 'script', versionId: 'v2' }] });
 });
 
 it('uses only this browser’s operator-specific mount for displayed paths and supports resetting the override', async () => {
@@ -125,11 +152,11 @@ it('offers a versioned same-origin download without a mount and never links to a
 it('reports scan failures without exposing stale paths or allowing another operator to ingest', async () => {
   setup({ configured: true, revision: 5, folder: { ...folder, owner: false, error: 'Restore the mount.' } });
   expect((await screen.findByRole('alert')).textContent).toBe('Restore the mount.');
-  expect(screen.queryByRole('button', { name: 'Check folder now' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Refresh changes' })).toBeNull();
   expect(screen.queryByDisplayValue(folder.clientPath)).toBeNull();
 });
 
-it('clears paths and notifies the editor when polling detects a changed account', async () => {
+it('clears paths and notifies the editor when a refresh detects a changed account', async () => {
   vi.useFakeTimers();
   const fetch = vi.fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json({ configured: true, folder, revision: 5 }))
@@ -140,6 +167,7 @@ it('clears paths and notifies the editor when polling detects a changed account'
     onEditsChanged={vi.fn()} onAccessLost={onAccessLost} />);
   await act(() => vi.advanceTimersByTimeAsync(0));
   expect(screen.getByDisplayValue(folder.clientPath)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh changes' }));
   await act(() => vi.advanceTimersByTimeAsync(15_000));
   expect(new Headers(fetch.mock.calls[1][1]?.headers).get('X-Expected-Operator')).toBe('op');
   expect(screen.queryByDisplayValue(folder.clientPath)).toBeNull();

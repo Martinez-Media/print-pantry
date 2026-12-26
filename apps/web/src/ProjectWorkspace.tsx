@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import type { CatalogProjectDetail, ProjectWorkspaceStatus } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl } from './api.js';
 import { useImportOperation } from './useImportOperation.js';
@@ -11,18 +12,21 @@ type Props = {
   operatorId: string;
   revision: number;
   editorBusy?: boolean;
+  pendingSnapshot?: boolean;
   direct?: boolean;
   active?: boolean;
   onEditsChanged: () => void;
   onAccessLost?: () => void;
 };
+type Folder = NonNullable<ProjectWorkspaceStatus['folder']>;
+type Action = 'enable' | 'reset' | 'disconnect' | 'copy' | 'copy-files' | 'refresh' | 'save';
 
 function MacPath({ label, path }: { label: string; path: string }) {
   const [message, setMessage] = useState('');
   async function copy() {
     try {
       await navigator.clipboard.writeText(path);
-      setMessage('Path copied. Paste it in Bambu Studio’s Open dialog.');
+      setMessage('Path copied.');
     } catch {
       setMessage('Clipboard unavailable. Select the path and copy it manually.');
     }
@@ -34,20 +38,92 @@ function MacPath({ label, path }: { label: string; path: string }) {
   </div>;
 }
 
+function FilePicker({ project, setup, blocked, canCopy, submit }: {
+  project: Props['project']; setup: 'enable' | 'reset' | null; blocked: boolean; canCopy: boolean;
+  submit: (action: Action, body: object) => void;
+}) {
+  const files = project.files.filter(file => file.available && file.versionId);
+  const studio = files.filter(file => /^\.(stl|3mf)$/i.test(file.extension));
+  const large = files.length > 50 || files.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 ** 2;
+  const [selected, setSelected] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const fallback = !files.length ? 'empty' : large ? 'custom' : files.length > 1 ? 'all' : files[0].id;
+  const choice = ['all', 'custom', 'studio', 'empty'].includes(selected) || files.some(file => file.id === selected) ? selected : fallback;
+  const selection = choice === 'studio' ? studio : choice === 'all' ? files :
+    files.filter(file => choice === 'custom' ? picked.includes(file.id) : file.id === choice);
+  const total = selection.reduce((sum, file) => sum + file.size, 0);
+  const tooLarge = selection.length > 50 || total > 1024 ** 3 || selection.some(file => file.size > 256 * 1024 ** 2);
+  const sources = selection.map(file => ({ assetId: file.id, versionId: file.versionId }));
+  const download = selection.length === 1 && safeSameOriginUrl(selection[0].downloadUrl);
+  if (!files.length && !setup) return null;
+  return <>
+    {setup && large && <p>Large project. Choose the files you need now, including dependencies. You can copy more later.</p>}
+    <div className="workspace-source">
+      {files.length > 0 && <label>Files to copy
+        <select value={choice} disabled={blocked} onChange={event => setSelected(event.target.value)}>
+          {files.length > 1 && <option value="all">All project files ({files.length})</option>}
+          <option value="custom">Choose files</option>
+          {studio.length > 0 && studio.length < files.length && <option value="studio">STL and 3MF only ({studio.length})</option>}
+          {files.map(file => <option key={file.id} value={file.id}>{file.relativePath ?? file.name}</option>)}
+          {setup && <option value="empty">Empty folder</option>}
+        </select>
+      </label>}
+      {choice === 'custom' && <div className="workspace-picker" role="group" aria-label="Project files">
+        {files.map(file => <label className="workspace-choice" key={file.id}>
+          <input type="checkbox" disabled={blocked || file.size > 256 * 1024 ** 2} checked={picked.includes(file.id)}
+            onChange={event => setPicked(event.target.checked ? [...picked, file.id] : picked.filter(id => id !== file.id))} />
+          <span>{file.relativePath ?? file.name} · <LibraryFileSize value={String(file.size)} />
+            {file.size > 256 * 1024 ** 2 && ' (over 256 MiB)'}</span>
+        </label>)}
+      </div>}
+      {setup ? <button type="button" className="button button-primary" disabled={blocked || tooLarge || (!sources.length && choice !== 'empty')}
+        onClick={() => submit(setup, { layout: 'tree', ...(sources.length && { sources }) })}>
+        {setup === 'reset' ? 'Confirm reset' : 'Create workspace'}
+      </button> : canCopy && sources.length > 0 && <button type="button" className="button button-outline" disabled={blocked || tooLarge}
+        onClick={() => sources.length === 1 ? submit('copy', sources[0]) : submit('copy-files', { sources })}>
+        {sources.length === 1 ? 'Copy to folder' : 'Copy missing files'}
+      </button>}
+      {!setup && download && <a className="button button-outline" href={download} download>Download original</a>}
+      {selection.length > 0 && <small>{selection.length} selected · <LibraryFileSize value={String(total)} /></small>}
+    </div>
+    {tooLarge && <p role="alert">Choose fewer files. Maximum 50 files, 256 MiB each and 1 GiB per copy.</p>}
+  </>;
+}
+
+function Changes({ folder, blocked, pending, submit }: {
+  folder: Folder; blocked: boolean; pending?: boolean; submit: (action: Action, body: object) => void;
+}) {
+  const [names, setNames] = useState<string[]>([]);
+  const changes = folder.files.filter(file => file.change || file.error);
+  if (!changes.length) return <p role="status">No changes at last refresh.</p>;
+  return <div className="workspace-review">
+    <h3>Working changes</h3>
+    <ul>{changes.map(file => <li key={file.name}>
+      <label className="workspace-choice">
+        <input type="checkbox" aria-label={`${file.change ?? 'Unavailable'} ${file.path}`} checked={names.includes(file.name)} disabled={blocked || pending || !!file.error}
+          onChange={event => setNames(event.target.checked ? [...names, file.name] : names.filter(name => name !== file.name))} />
+        <span>{file.change && <strong>{file.change} </strong>}{file.path}
+          {file.path !== file.name && ` (from ${file.name})`}</span>
+      </label>
+      {file.error && <span role="alert">{file.error}</span>}
+    </li>)}</ul>
+    {pending ? <p>Publish or discard the private snapshot below before saving another.</p>
+      : <button type="button" className="button button-primary" disabled={blocked || !names.length}
+        onClick={() => submit('save', { reviewId: folder.reviewId, names })}>Save selected as draft ({names.length})</button>}
+  </div>;
+}
+
 export function ProjectWorkspace(props: Props) {
   return <WorkingFolder key={`${props.project.id}:${props.operatorId}`} {...props} />;
 }
 
-function WorkingFolder({ project, operatorId, revision, editorBusy, direct, active: visible = true, onEditsChanged, onAccessLost }: Props) {
+function WorkingFolder({ project, operatorId, revision, editorBusy, pendingSnapshot, direct, active: visible = true, onEditsChanged, onAccessLost }: Props) {
   const base = `/api/catalog/projects/${encodeURIComponent(project.id)}/workspace`;
   const [status, setStatus] = useState<ProjectWorkspaceStatus>();
   const { busy, run } = useImportOperation(undefined, operatorId);
-  const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [message, setMessage] = useState('');
-  const [selected, setSelected] = useState('');
-  const [layout, setLayout] = useState<'flat' | 'tree'>('flat');
   const [decision, setDecision] = useState<{ action: 'reset' | 'disconnect'; id: string; revision: number }>();
   const [mount] = useState(() => readWorkspaceMount(operatorId));
   const [retry, setRetry] = useState(0);
@@ -58,7 +134,7 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, direct, acti
     if (accessLost && !editorBusy) onAccessLost?.();
   }, [accessLost, editorBusy, onAccessLost]);
   function failed(reason: unknown, notify: (message: string) => void) {
-    if (reason instanceof ApiError && (reason.status === 403 || reason.code === 'account_changed')) {
+    if (reason instanceof ApiError && ([401, 403].includes(reason.status) || reason.code === 'account_changed')) {
       setStatus(undefined);
       setMessage('');
       setAccessLost(true);
@@ -66,160 +142,118 @@ function WorkingFolder({ project, operatorId, revision, editorBusy, direct, acti
     } else notify(errorMessage(reason));
   }
   useEffect(() => {
-    // Retry on the next poll, not every render, if the edit history request failed.
     if (!status?.folder || editorBusy || status.revision <= revision || status === observed.current) return;
     observed.current = status;
     onEditsChanged();
   }, [editorBusy, onEditsChanged, revision, status]);
 
   useEffect(() => {
-    let timer: number;
-    async function load() {
-      const controller = new AbortController();
-      active.current = controller;
-      try {
-        const next = await apiRequest<ProjectWorkspaceStatus>(base, {
-          signal: controller.signal, headers: { 'X-Expected-Operator': operatorId },
-        });
-        if (controller.signal.aborted) return;
-        setStatus(next);
-        setLoadError('');
-        if (next.configured && next.folder) timer = window.setTimeout(load, 15_000);
-      } catch (reason) {
-        if (!controller.signal.aborted) failed(reason, setLoadError);
-      }
-    }
-    if (visible && !busy && !accessLost) void load();
-    return () => { window.clearTimeout(timer); active.current?.abort(); };
-  }, [base, busy, retry, operatorId, accessLost, visible]);
+    if (!visible || accessLost) return;
+    const controller = new AbortController();
+    active.current = controller;
+    apiRequest<ProjectWorkspaceStatus>(base, {
+      signal: controller.signal, headers: { 'X-Expected-Operator': operatorId },
+    }).then(next => {
+      if (controller.signal.aborted) return;
+      setStatus(next);
+      setLoadError('');
+    }).catch(reason => {
+      if (!controller.signal.aborted) failed(reason, setLoadError);
+    });
+    return () => controller.abort();
+  }, [base, retry, operatorId, accessLost, visible, revision]);
 
-  const files = project.files.filter(file => file.available && file.versionId && ['mesh', 'source'].includes(file.fileType));
-  const studio = files.filter(file => /^\.(stl|3mf)$/i.test(file.extension));
   const folder = status?.folder;
   const confirm = decision && decision.id === folder?.id && decision.revision === revision ? decision.action : undefined;
-  const setup = !folder || confirm === 'reset';
-  const choice = selected && (setup || selected !== 'empty') ? selected : files.length > 1 ? 'all' : files[0]?.id;
-  const selection = choice === 'studio' ? studio : choice === 'all' ? files : files.filter(file => file.id === choice);
-  const source = selection[0];
-  const download = safeSameOriginUrl(source?.downloadUrl);
-  const total = selection.reduce((sum, file) => sum + file.size, 0);
-  const tooLarge = selection.length > 50 || total > 1024 ** 3 || selection.some(file => file.size > 256 * 1024 ** 2);
+  const setup = !folder ? 'enable' : confirm === 'reset' ? 'reset' : null;
   const folderPath = folder?.owner && !folder.error && status?.configured
     ? mount.path && folder.relativePath ? `${mount.path}/${folder.relativePath}` : folder.clientPath : null;
-  function submit(action: 'enable' | 'copy' | 'copy-files' | 'refresh' | 'disconnect' | 'reset') {
+  function submit(action: Action, body: object = {}) {
     active.current?.abort();
-    setProgress(action);
     setMessage('');
     setError('');
     void run(signal => apiRequest<ProjectWorkspaceStatus>(`${base}/${action}`, {
       method: 'POST', signal, headers: { 'X-Expected-Operator': operatorId },
-      body: JSON.stringify({ expectedRevision: revision, folderId: folder?.id,
-        ...((action === 'enable' || action === 'reset') && { layout }),
-        ...((action === 'enable' || action === 'reset' || action === 'copy-files') && selection.length > 0 && {
-          sources: selection.map(file => ({ assetId: file.id, versionId: file.versionId })),
-        }),
-        ...(action === 'copy' && { assetId: source.id, versionId: source.versionId }) }),
+      body: JSON.stringify({ expectedRevision: revision, folderId: folder?.id, ...body }),
     }), next => {
       setStatus(next);
       setDecision(undefined);
-      const copied = next.copied ?? 0;
-      const summary = selection.length === 1 && copied === 1 ? `Copied ${source.name}.`
-        : `Copied ${copied} of ${selection.length} files.${copied < selection.length ? ' Existing files were kept.' : ''}`;
       setMessage({
-        enable: selection.length ? summary : 'Workspace created.',
-        reset: `Workspace reset. The old folder was kept.${selection.length ? ` ${summary}` : ''}`,
-        copy: `Copied ${source?.name}.`,
-        'copy-files': summary,
-        refresh: next.folder?.files.some(file => file.pending) ? 'Waiting for saves to finish. Checks continue automatically.' : 'Folder checked.',
-        disconnect: 'Checks stopped. Files and drafts were kept.',
+        enable: 'Workspace created.', reset: 'Workspace reset. The old folder was kept.',
+        copy: 'File copied.', 'copy-files': `Copied ${next.copied} missing files. Existing files were kept.`,
+        refresh: '', save: '',
+        disconnect: 'Workspace disconnected. Files and drafts were kept.',
       }[action]);
     }, reason => {
       setDecision(undefined);
-      failed(reason, message => setError(action === 'copy-files' ? `${message} Check the folder before retrying. Existing files are never replaced.` : message));
+      failed(reason, setError);
+      setRetry(value => value + 1);
     });
   }
 
-  const blocked = busy || editorBusy;
-  if (!loadError && !status) return <p role="status">Checking workspace…</p>;
+  const blocked = busy || !!editorBusy;
+  if (!loadError && !status) return <p role="status">Loading workspace…</p>;
   if (!loadError && !status?.configured && !folder) return direct
     ? <p>Workspace storage isn’t enabled on this server. You can still upload a private draft below.</p> : null;
-  return <section className="project-workspace" aria-label="Bambu Studio working folder">
+  return <section className="project-workspace" aria-label="Working folder">
     {!direct && <h3>Working folder</h3>}
     {loadError && <p role="alert" className="notice notice-error">{loadError}{' '}
       {!accessLost && <button type="button" className="button button-small button-outline" onClick={() => setRetry(n => n + 1)}>Retry</button>}</p>}
     {!loadError && status && <>
       {mount.error && <p role="alert">{mount.error}</p>}
-      {!folder && <p>Edit copies without changing the library. Only STL and 3MF saves become private drafts.</p>}
+      {!folder && <p>Edit a separate copy, then refresh changes when you’re ready. Project subfolders are preserved.</p>}
       {confirm && <div role="alert" className="notice notice-error">
-        <strong>{confirm === 'reset' ? 'Start over in a new folder?' : 'Stop checking this folder?'}</strong>
-        <p>The old folder and all drafts will be kept. Pending saves and future changes there won’t be imported.
+        <strong>{confirm === 'reset' ? 'Start over in a new folder?' : 'Disconnect this folder?'}</strong>
+        <p>The old folder and all drafts will be kept. Unsaved changes won’t carry over.
           {confirm === 'reset' && ' Close your editor and reopen files from the new path.'}</p>
         {folderPath && <p>Old folder: {folderPath}</p>}
       </div>}
-      {status.configured && (!folder || folder.owner) && confirm !== 'disconnect' && <div className="workspace-source">
-        {files.length > 0 && <label>Files to copy
-          <select value={choice} disabled={busy} onChange={event => setSelected(event.target.value)}>
-            {files.length > 1 && <option value="all">All 3D files ({files.length})</option>}
-            {studio.length > 0 && studio.length < files.length && <option value="studio">STL and 3MF only ({studio.length})</option>}
-            {files.map(file => <option key={file.id} value={file.id}>{file.relativePath ?? file.name}</option>)}
-            {setup && <option value="empty">Empty folder</option>}
-          </select>
-        </label>}
-        {setup && <label>Layout
-          <select value={layout} disabled={busy} onChange={event => setLayout(event.target.value === 'tree' ? 'tree' : 'flat')}>
-            <option value="flat">One folder</option>
-            <option value="tree">Keep project subfolders</option>
-          </select>
-        </label>}
-        {setup ? <button type="button" className="button button-primary" disabled={blocked || tooLarge}
-          onClick={() => submit(folder ? 'reset' : 'enable')}>
-          {busy ? 'Preparing…' : folder ? 'Confirm reset' : 'Create workspace'}
-        </button> : folderPath && selection.length > 0 && <button type="button" className="button button-outline"
-          disabled={blocked || tooLarge} onClick={() => submit(selection.length > 1 ? 'copy-files' : 'copy')}>
-          {busy && progress.startsWith('copy') ? 'Copying…' : selection.length > 1 ? 'Copy missing files' : 'Copy to folder'}
-        </button>}
-        {!setup && selection.length === 1 && download && <a className="button button-small button-quiet" href={download} download>Download original</a>}
-        {selection.length > 0 && <small><LibraryFileSize value={String(total)} /></small>}
-      </div>}
-      {tooLarge && confirm !== 'disconnect' && <p role="alert">Choose fewer files. Maximum 50 models, 256 MiB each and 1 GiB per copy.</p>}
-      {confirm && <div className="workspace-actions">
-        {confirm === 'disconnect' && <button type="button" className="button button-outline" disabled={blocked}
-          onClick={() => submit('disconnect')}>Confirm disconnect</button>}
-        <button type="button" className="button button-quiet" disabled={blocked} onClick={() => setDecision(undefined)}>Cancel</button>
-      </div>}
       {folder && !confirm && <>
-        {!status.configured && <p role="alert">Folder checks are off on this server. Download a file and upload your edits instead.</p>}
+        {!status.configured && <p role="alert">Workspace storage is off on this server.</p>}
         {folder.error && <p role="alert" className="notice notice-error">{folder.error}</p>}
-        {status.configured && !folder.owner && <p>Another operator enabled this folder. Saves create private drafts under their account.</p>}
+        {status.configured && !folder.owner && <p>Only the operator who created this workspace can refresh or save changes.</p>}
         {status.configured && folder.owner && <>
-          {!folderPath && !folder.error && <p>No Mac mount is configured. Set your workspace path in Settings → Library.</p>}
+          <div className="workspace-actions">
+            <button className="button button-primary" type="button" disabled={blocked} onClick={() => submit('refresh')}>
+              <RefreshCw size={16} aria-hidden />Refresh changes
+            </button>
+            <span>{folder.checkedAt ? `Last refreshed ${new Date(folder.checkedAt).toLocaleString()}` : 'Changes are checked on demand.'}</span>
+          </div>
+          {folder.reviewId && <Changes key={folder.reviewId} folder={folder} blocked={blocked} pending={pendingSnapshot} submit={submit} />}
+          {!folderPath && !folder.error && <p role="alert">No Mac mount is configured. Set your workspace path in Settings → Library.</p>}
           {folderPath && <>
             <div className="workspace-heading">
-              <strong>Working folder · {folder.layout === 'tree' ? 'Project subfolders' : 'One folder'}</strong>
+              <strong>Working folder</strong>
               <a href="/settings/library#workspace-mount">Change mount path</a>
             </div>
             <MacPath key={folderPath} label="working folder" path={folderPath} />
-            <p>In Bambu Studio, choose File → Open, press Shift+Command+G and paste the path.</p>
+            <p>On Mac, press Shift+Command+G in the Open dialog and paste the path.</p>
           </>}
-          <p>{folder.checkedAt && `Last check: ${new Date(folder.checkedAt).toLocaleTimeString()}. `}Only STL and 3MF saves become drafts, after two checks at least 10 seconds apart.</p>
+          {folder.layout === 'flat' && <p>This older workspace is flat. Reset to use project subfolders.</p>}
         </>}
+      </>}
+      {busy && <p role="status">Updating workspace…</p>}
+      {message && <p role="status">{message}</p>}
+      {error && error !== folder?.error && <p role="alert">{error}</p>}
+      {status.configured && (!folder || folder.owner) && confirm !== 'disconnect' &&
+        <FilePicker key={setup ?? folder?.id} project={project} setup={setup} blocked={blocked} canCopy={!!folderPath} submit={submit} />}
+      {confirm ? <div className="workspace-actions">
+        {confirm === 'disconnect' && <button type="button" className="button button-outline" disabled={blocked}
+          onClick={() => submit('disconnect')}>Confirm disconnect</button>}
+        <button type="button" className="button button-quiet" disabled={blocked} onClick={() => setDecision(undefined)}>Cancel</button>
+      </div> : folder && <>
+        {folderPath && folder.files.length > 0 && <ul>{folder.files.filter(file =>
+          !file.error && file.change !== 'removed' && (mount.path || file.clientPath)).map(file => <li key={file.name}>
+          <strong>{file.name}</strong>
+          <MacPath key={folderPath} label={file.name} path={`${folderPath}/${file.name}`} />
+        </li>)}</ul>}
         <div className="workspace-actions">
-          {status.configured && folder.owner && <button className="button button-small button-outline" type="button" disabled={blocked} onClick={() => submit('refresh')}>
-            {busy && progress === 'refresh' ? 'Checking...' : 'Check folder now'}
-          </button>}
           {status.configured && folder.owner && <button className="button button-small button-quiet" type="button" disabled={blocked}
-            onClick={() => { setLayout(folder.layout); setDecision({ action: 'reset', id: folder.id, revision }); }}>Reset workspace</button>}
+            onClick={() => setDecision({ action: 'reset', id: folder.id, revision })}>Reset workspace</button>}
           <button className="button button-small button-quiet" type="button" disabled={blocked}
             onClick={() => setDecision({ action: 'disconnect', id: folder.id, revision })}>Disconnect and keep files</button>
         </div>
-        {status.configured && folder.owner && folder.files.length > 0 && <ul>{folder.files.map(file => <li key={file.name}>
-          <strong>{file.name}</strong>
-          {file.error ? <span role="alert">{file.error}</span> : file.pending ? <span>Waiting for a stable save</span>
-            : folderPath && <MacPath key={folderPath} label={file.name} path={`${folderPath}/${file.name}`} />}
-        </li>)}</ul>}
       </>}
     </>}
-    {error && <p role="alert" className="notice notice-error">{error}</p>}
-    {message && <p role="status">{message}</p>}
   </section>;
 }

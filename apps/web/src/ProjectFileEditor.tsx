@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import type { CatalogProjectDetail, ProjectEdit, ProjectEdits } from '@print-pantry/contracts';
+import type { CatalogProjectDetail, ProjectEdit, ProjectEdits, ProjectSnapshot } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl } from './api.js';
 import { LibraryFileSize } from './LibraryFileSize.js';
 import { ProjectWorkspace } from './ProjectWorkspace.js';
@@ -13,7 +13,7 @@ type Props = {
   workspaceOpen?: boolean;
   onFilesChanged: (signal: AbortSignal) => Promise<void>;
 };
-type Decision = { edit: ProjectEdit; action: 'publish' | 'discard' };
+type Decision = { edit: ProjectEdit | ProjectSnapshot; action: 'publish' | 'discard' };
 
 export function ProjectFileEditor(props: Props) {
   return <Editor key={`${props.operatorId}:${props.project.id}`} {...props} />;
@@ -32,6 +32,8 @@ function Editor({ project, operatorId, onFilesChanged, workspaceOpen }: Props) {
   const [message, setMessage] = useState('');
   const drafts = edits?.edits.filter(edit => !edit.publishedAt) ?? [];
   const published = edits?.edits.filter(edit => edit.publishedAt) ?? [];
+  const snapshots = edits?.snapshots ?? [];
+  const pending = snapshots.find(snapshot => !snapshot.publishedAt);
 
   function accessLost(message: string) {
     clearFile();
@@ -49,7 +51,7 @@ function Editor({ project, operatorId, onFilesChanged, workspaceOpen }: Props) {
       const next = await request(signal);
       signal.throwIfAborted();
       const known = new Set(project.files.map(item => item.id));
-      if (next.edits.some(edit => edit.assetId && !known.has(edit.assetId))) {
+      if (next.snapshots?.some(snapshot => snapshot.publishedAt) || next.edits.some(edit => edit.assetId && !known.has(edit.assetId))) {
         try { await onFilesChanged(signal); }
         catch (reason) {
           if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
@@ -117,7 +119,39 @@ function Editor({ project, operatorId, onFilesChanged, workspaceOpen }: Props) {
     update(action, signal => apiRequest<ProjectEdits>(`${base}/${encodeURIComponent(edit.id)}/${action}`, {
       method: 'POST', signal, headers: { 'X-Expected-Operator': operatorId },
       body: JSON.stringify({ expectedRevision: edits.revision }),
-    }), action === 'publish' ? `Published ${edit.publishedName}.` : `Discarded ${edit.name}. The private copy is retained.`);
+    }), 'changes' in edit ? action === 'publish' ? 'Project snapshot published.' : 'Draft discarded. Working files were kept.'
+      : action === 'publish' ? `Published ${edit.publishedName}.` : `Discarded ${edit.name}. The private copy is retained.`);
+  }
+
+  function snapshotRow(snapshot: ProjectSnapshot) {
+    const reviewing = decision?.edit.id === snapshot.id;
+    return <li key={snapshot.id}>
+      <div className="edit-line">
+        <strong>{snapshot.publishedAt ? 'Published' : 'Private snapshot'} · {new Date(snapshot.publishedAt ?? snapshot.createdAt).toLocaleString()}</strong>
+        <span>{snapshot.fileCount} files in this version</span>
+      </div>
+      {snapshot.changes.map(item => {
+        const url = item.downloadUrl && safeSameOriginUrl(item.downloadUrl);
+        return <div key={item.path} className="edit-line">
+          <span>{item.change} · {item.path}</span>
+          {url && <a className="button button-quiet" download href={url} aria-label={`Download ${item.path}`}>Download</a>}
+        </div>;
+      })}
+      {!snapshot.publishedAt && (reviewing ? <div className="edit-confirm" role="group" aria-label={`Confirm ${decision.action}`}>
+        <p>{decision.action === 'publish'
+          ? 'Make this version current, including the removals listed above? Existing requests keep their original files. Check any affected print options after publishing.'
+          : 'Discard this snapshot? Working files stay in place.'}</p>
+        <div className="edit-actions">
+          <button type="button" className="button button-primary" disabled={busy} onClick={() => confirm(decision)}>
+            {decision.action === 'publish' ? 'Confirm publication' : 'Confirm discard'}
+          </button>
+          <button type="button" className="button button-quiet" disabled={busy} onClick={() => setDecision(undefined)}>Cancel</button>
+        </div>
+      </div> : <div className="edit-actions">
+        <button type="button" className="button button-primary" disabled={busy} onClick={() => setDecision({ edit: snapshot, action: 'publish' })}>Publish snapshot</button>
+        <button type="button" className="button button-quiet" disabled={busy} onClick={() => setDecision({ edit: snapshot, action: 'discard' })}>Discard snapshot</button>
+      </div>)}
+    </li>;
   }
 
   function row(edit: ProjectEdit) {
@@ -137,7 +171,7 @@ function Editor({ project, operatorId, onFilesChanged, workspaceOpen }: Props) {
           {url ? <a className="button button-outline" download href={url} aria-label={`Download ${edit.publishedName}`}>Download</a>
             : <span>Download unavailable</span>}
           {!edit.publishedAt && !reviewing && <>
-            <button className="button button-primary" type="button" disabled={busy} onClick={() => setDecision({ edit, action: 'publish' })}>Publish</button>
+            <button className="button button-primary" type="button" disabled={busy || !!pending} onClick={() => setDecision({ edit, action: 'publish' })}>Publish</button>
             <button className="button button-quiet" type="button" disabled={busy} onClick={() => setDecision({ edit, action: 'discard' })}>Discard</button>
           </>}
         </div>
@@ -162,16 +196,18 @@ function Editor({ project, operatorId, onFilesChanged, workspaceOpen }: Props) {
       {message && <p className="notice notice-success" role="status">{message}</p>}
       {error && <p className="notice notice-error" role="alert">{error}</p>}
       {edits && <ProjectWorkspace project={project} operatorId={operatorId} revision={edits.revision} editorBusy={busy}
-        direct={workspaceOpen} active={workspaceOpen ?? open}
+        direct={workspaceOpen} active={workspaceOpen ?? open} pendingSnapshot={!!pending}
         onEditsChanged={() => update('refresh', signal => apiRequest<ProjectEdits>(base, { signal }))}
         onAccessLost={() => accessLost('Operator access changed. Reload the page.')} />}
     </>}
+    {pending && <ul>{snapshotRow(pending)}</ul>}
     <div className="edit-line">
       <button className="button button-outline" type="button" aria-expanded={open} disabled={busy} onClick={() => {
         if (!open && !workspaceOpen) reloadEdits();
         setOpen(!open);
       }}>{open ? 'Close file editor' : 'Add or manage files'}</button>
-      {(open || workspaceOpen) && <button className="button button-quiet" type="button" disabled={busy} onClick={reloadEdits}>Refresh files</button>}
+      {(open || workspaceOpen) && (!workspaceOpen || error || !edits) &&
+        <button className="button button-quiet" type="button" disabled={busy} onClick={reloadEdits}>Refresh files</button>}
     </div>
     <div hidden={!open}>
       <div className="edit-upload">
@@ -190,6 +226,10 @@ function Editor({ project, operatorId, onFilesChanged, workspaceOpen }: Props) {
     </div>
     <div hidden={!open && !workspaceOpen}>
       {edits && <>
+        {snapshots.some(snapshot => snapshot.publishedAt) && <>
+          <h3>Project versions</h3>
+          <ul>{snapshots.filter(snapshot => snapshot.publishedAt).map(snapshotRow)}</ul>
+        </>}
         {drafts.length > 0 && <>
           <h3>Private drafts ({drafts.length} of 50)</h3>
           <ul>{drafts.map(row)}</ul>

@@ -62,12 +62,17 @@ application queue; it does not send jobs or commands to the printer.
 
 To create a working folder, call `workspace.get`, then `workspace.enable`
 with the returned revision. The workspace must be enabled in the deployment.
-Choose `layout` (`flat` or `tree`) and optionally include `sources` from
+Keep `layout` at its `tree` default and optionally include `sources` from
 `catalog.get` as `{assetId, versionId}` pairs. Use `workspace.copy_files`
 to add missing files, `workspace.copy` for one version or `workspace.upload`
-for a new draft. Before `workspace.reset` or `workspace.disconnect`, confirm
-that monitoring should stop: the old folder and drafts remain, but pending
-saves there will no longer be imported. Reset creates a fresh folder.
+for a separate STL/3MF draft. Nothing polls the working folder. Use
+`workspace.refresh` with `folderId` and `expectedRevision` to review changes.
+Pass these plus the returned `reviewId` and selected file `names` to
+`workspace.save`. Check removals explicitly. Read `workspace.edits` and use
+the snapshot ID and fresh revision with `workspace.publish` or `workspace.discard`.
+Publication replaces the current file list, preserving previous bytes and
+pinned requests. Confirm before `workspace.reset` or `workspace.disconnect`:
+the old folder and drafts remain but the old path is no longer connected.
 For an import, use `imports.check` and `imports.submit`
 for a supported URL, or `imports.create_local` for local files. Use the
 intake, plan and publish operations to move reviewed files into the catalog.

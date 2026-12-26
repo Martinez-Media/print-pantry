@@ -406,7 +406,7 @@ download-only, never active application-origin content. 3MF containers remain
 intact. Meaningful variants, linked models/textures, and HTML resources retain
 their relative layout conservatively; filenames are not aggressively renamed
 or AI-translated. ZIP and guided imports keep the entire linked tree, including
-sidecars and support files, under `models/` for linked models (including CATIA,
+sidecars and support files, under `models/` for linked models (including OpenSCAD, CATIA,
 SolidWorks and Inventor), or `docs/` for HTML without a linked model. If both
 coexist, `models/` wins. Keep-layout imports retain the original tree instead.
 Linked files cannot be individually renamed, moved or dropped during review.
@@ -510,14 +510,15 @@ storage or removing the save from the project's history limits.
 Alternatively, use a [Bambu Studio working folder](#bambu-studio-working-folders).
 Never edit the managed or intake folders directly. Neither manual uploads
 nor working folders trigger a legacy scan, change the original manifest,
-or rewrite links. Both use `ingestProjectEdit` for private draft intake.
+or rewrite links. Uploads create individual variants; working folders create
+project snapshots.
 
 All edit routes require an operator session, even for a requester who may
 download published files. Use the same origin and host as the application.
 For `/api/catalog/projects/:id/edits`:
 
 1. `GET` returns `ProjectEdits` with a numeric `revision` and newest-first
-   `edits`. The original imported files remain in the ordinary project detail.
+   `edits` and `snapshots`. Project detail shows the current published files.
 2. `POST ?name=plate.3mf&uploadKey=<uuid>&expectedRevision=<revision>` with
    `Content-Type: application/octet-stream` and the raw file body creates a
    private draft. URL-encode the basename. Send `X-Expected-Operator` with
@@ -535,7 +536,7 @@ For `/api/catalog/projects/:id/edits`:
    completed decision has no further effect. Discard hides a draft, retains
    its private bytes for recovery, and cannot remove a published file.
 
-Publication adds a separately selectable file, e.g. `plate (edit 2).3mf`,
+Publishing a manual upload adds a separately selectable file, e.g. `plate (edit 2).3mf`,
 with fresh asset and version IDs. Its version-specific download follows the
 existing source access rules. Each earlier variant and print selection keeps
 its own name, IDs and bytes. Registration updates the catalog immediately and
@@ -567,49 +568,50 @@ absolute Mac path, for example `/Volumes/Pantry Work`. See the
    path**, optionally enter the absolute path of the mounted share, not a project
    directory. This browser stores the override separately per operator; clear it
    to use the server default. It changes displayed and copied paths only.
-   Give write access to trusted operators only. All saves in this folder
-   are attributed to the operator who enabled it, not to a share username.
-2. Choose all available models and CAD sources, just STL and 3MF, a single
-   file, or an empty folder. **One folder** distinguishes duplicate names
-   by variant or number. **Keep project subfolders** preserves managed paths,
-   not necessarily the original download layout. Choose **Create workspace**.
-   **Copy missing files** skips existing paths, including edited files. Copies
-   verify pinned current versions. They exclude documents, scripts such as
-   `build.py`, and printer output. CAD sources such as STEP and OpenSCAD are
-   copy-only; nothing is executed and companion assets may be needed. Copy the file
-   path, then in Bambu Studio choose **File > Open**, press Shift+Command+G
-   and paste. If the clipboard is blocked, select the path manually. Without
-   a Mac mount, download the original and upload the saved file instead.
-3. Save changes or add an STL or 3MF. Only registered project folders are
-   checked, including nested saves in the subfolder layout. No links, backup
-   or temporary names. Use a temporary extension until a long transfer finishes.
-   A file must be unchanged across two checks at least ten seconds apart.
-   **Check folder now** uses the same stability rule; a pending save is not
-   an error. Every 15 seconds the API checks up to four least recently checked
-   folders, up to four changed files and 256 MiB of candidates per folder.
-   Keep each workspace to 50 models and 150 entries including directories
-   and hidden files. Copy at most 1 GiB at a time, 256 MiB per file.
-4. Review the private drafts before publishing. Duplicate project bytes,
-   including discarded drafts, are not imported again, even after a restart.
-   To intentionally resubmit identical bytes, use a manual upload. Deleting
-   a working file never removes drafts or published versions.
-5. **Reset workspace** lets the owner choose a new layout and starting files.
-   **Disconnect and keep files** stops checks without starting over. Confirm
-   only after saving and checking for pending changes: both keep the old
-   directory and drafts, but later saves there are no longer imported. On
-   reset, reopen files from the new path. Disconnect before restoring an import.
+   Give write access to trusted operators only. The owner reviews and saves
+   the changes regardless of which share user wrote them.
+2. **Create workspace** preserves the managed project tree, not necessarily
+   the original download layout. All available files are selected by default
+   up to 100 MiB and 50 files. Larger projects start with **Choose files**.
+   Include any referenced scripts, models and supporting files yourself;
+   dependencies are not inferred. You can also start empty and **Copy missing
+   files** later. Copies verify pinned versions and never replace working files.
+   Keep each workspace to 50 files and 150 entries including directories and
+   hidden files, 1 GiB per copy and 256 MiB per file.
+3. Finish saving, then choose **Refresh changes**. Opening the tab reads
+   cached status only. Neither the server nor browser polls. Refresh compares
+   regular files with current catalog paths, including scripts, README files,
+   CAD and printer output. It ignores hidden, OS, backup and temporary names
+   and rejects links and special files. Scripts are never run. Only previously
+   tracked paths can appear as removed; files you left out are untouched.
+4. Select individual changes and choose **Save selected as draft**. A changed
+   or replaced file requires a fresh review. The private snapshot records
+   the base version IDs and hashes, plus the selected changes. Unchanged
+   dependencies are not recopied. STL and 3MF validation still applies.
+   Publish or discard the pending snapshot before saving another. Publication
+   makes the selected paths current together, including explicit removals.
+   Prior bytes and existing print requests are retained; update affected
+   saved print options manually. Discard keeps local files. Refresh again
+   to review any remaining work.
+5. **Reset workspace** creates a new tree. **Disconnect and keep files**
+   removes only the binding. Both keep old files and drafts. Reopen the new
+   path after resetting. Disconnect before restoring an import.
 
 Operator API: `GET /api/catalog/projects/:id/workspace` returns availability,
 edit revision, folder identity, mapped paths and check results. `POST` to
-`/enable`, `/reset`, `/copy`, `/copy-files`, `/refresh` or `/disconnect` with
+`/enable`, `/reset`, `/copy`, `/copy-files`, `/refresh`, `/save` or `/disconnect` with
 `X-Expected-Operator` and JSON `expectedRevision`. Except for enable, send
 the current `folderId`; copy also requires `assetId` and `versionId`. Enable
-and reset take an optional `layout` (`flat` by default or `tree`) and optional
+and reset take an optional `layout` (`tree` by default; `flat` for compatibility) and optional
 `sources` array of `{assetId, versionId}`. Copy-files requires `sources`, uses
 the current layout and reports `copied`. An interrupted batch may leave
 verified copies in place; check the folder and retry missing files. Only
-the enabling operator can copy, reset or manually check. A disabled operator stops
-intake; another operator can disconnect and start a fresh folder.
+the enabling operator can copy, reset, refresh or save. `/refresh` returns
+`folder.reviewId` and `files` with `change` (`added`, `modified`, `removed`
+or null). `/save` also requires that `reviewId` and a nonempty array `names`
+of reviewed working file names. Read `/edits` and use its existing publish
+or discard commands with the snapshot ID. Another operator can disconnect
+and start a fresh folder.
 
 ## Project IDs
 

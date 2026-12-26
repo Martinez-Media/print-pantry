@@ -35,13 +35,13 @@ test('Manage shows the editable details, linked sources and print sets without n
   }
 });
 
-test('an operator can edit a separate working copy and see the automatic private draft without a legacy scan', async ({ operator, page }, testInfo) => {
+test('an operator reviews local changes, saves selected files and publishes a project snapshot', async ({ operator, page }, testInfo) => {
   test.setTimeout(100_000);
   const { fixture } = await syntheticStorage();
   await openProject(operator, 'Boundary 09');
   const id = new URL(operator.url()).pathname.split('/').at(-1)!;
   await operator.getByRole('tab', { name: 'Workspace' }).click();
-  const panel = operator.getByRole('region', { name: 'Bambu Studio working folder' });
+  const panel = operator.getByRole('region', { name: 'Working folder' });
   const click = (name: string) => panel.getByRole('button', { name, exact: true }).click();
   await click('Create workspace');
   await expect(panel).toContainText('Shift+Command+G');
@@ -65,28 +65,46 @@ test('an operator can edit a separate working copy and see the automatic private
   await signIn(page, 'syntheticrequester');
   await openProject(page, 'Boundary 09');
   await expect(page.getByRole('tab', { name: 'Workspace' })).toHaveCount(0);
-  await expect(page.getByRole('region', { name: 'Bambu Studio working folder' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Working folder' })).toHaveCount(0);
   expect((await page.request.get(`/api/catalog/projects/${id}/workspace`)).status()).toBe(403);
-  await expect(operator.getByText('Proposed name: sample (edit 1).stl')).toBeVisible({ timeout: 65_000 });
-  const { edits } = await read<ProjectEdits>(operator, `catalog/projects/${id}/edits`);
-  expect(edits).toHaveLength(1);
-  expect(edits[0].publishedAt).toBeNull();
-  expect(await (await operator.request.get(edits[0].downloadUrl)).body()).toEqual(edited);
-  expect((await page.request.get(edits[0].downloadUrl)).status()).toBe(403);
+  await writeFile(join(fixture, 'working', folder, 'README'), 'Not ready');
+  await click('Refresh changes');
+  await panel.getByRole('checkbox', { name: /modified sample\.stl/i }).check();
+  await expect(panel.getByRole('checkbox', { name: /added README/i })).not.toBeChecked();
+  const history = () => read<ProjectEdits>(operator, `catalog/projects/${id}/edits`);
+  expect((await history()).snapshots).toHaveLength(0);
+  for (const width of [1365, 390, 320]) {
+    await operator.setViewportSize({ width, height: 844 });
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    await panel.screenshot({ path: testInfo.outputPath(`changes-${width}.png`) });
+  }
+  await click('Save selected as draft (1)');
+  await operator.getByRole('button', { name: 'Publish snapshot' }).click();
+  const { snapshots } = await history();
+  expect(snapshots).toHaveLength(1);
+  expect(snapshots[0].publishedAt).toBeNull();
+  expect(snapshots[0].changes).toHaveLength(1);
+  const draft = snapshots[0].changes[0].downloadUrl!;
+  expect(await (await operator.request.get(draft)).body()).toEqual(edited);
+  expect((await page.request.get(draft)).status()).toBe(403);
+  await operator.getByRole('button', { name: 'Confirm publication' }).click();
+  await expect(operator.getByText('Project snapshot published.')).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'Download original' })).not.toHaveAttribute('href', download!);
   expect(await (await operator.request.get(download!)).body()).toEqual(original);
-  await click('Check folder now');
-  await expect(panel.getByText('Folder checked.')).toBeVisible();
+  await click('Refresh changes');
+  await expect(panel.getByRole('checkbox', { name: /added README/i })).toBeVisible();
+  await expect(panel.getByRole('checkbox')).toHaveCount(1);
   await click('Disconnect and keep files');
   await click('Confirm disconnect');
   await expect(panel.getByRole('button', { name: 'Create workspace' })).toBeVisible();
   expect(await readFile(working)).toEqual(edited);
 });
 
-test('creates a multi-file workspace and resets the layout without deleting previous saves', async ({ operator }) => {
+test('creates a multi-file workspace and resets the selection without deleting previous saves', async ({ operator }) => {
   const { fixture } = await syntheticStorage();
   await openProject(operator, 'Cable Guide');
   await operator.getByRole('tab', { name: 'Workspace' }).click();
-  const panel = operator.getByRole('region', { name: 'Bambu Studio working folder' });
+  const panel = operator.getByRole('region', { name: 'Working folder' });
   const click = (name: string) => panel.getByRole('button', { name, exact: true }).click();
   await expect(panel.getByLabel('Files to copy')).toHaveValue('all');
   await click('Create workspace');
@@ -96,11 +114,10 @@ test('creates a multi-file workspace and resets the layout without deleting prev
   const oldFile = join(fixture, 'working', basename(previous), 'Desk Cable Guide.step');
   await writeFile(oldFile, 'unsaved CAD changes');
   await click('Reset workspace');
-  await expect(panel.getByRole('alert')).toContainText('Pending saves');
+  await expect(panel.getByRole('alert')).toContainText('Unsaved changes');
   await click('Cancel');
   await expect(path).toHaveValue(previous);
   await click('Reset workspace');
-  await panel.getByLabel('Layout').selectOption('tree');
   await panel.getByLabel('Files to copy').selectOption('studio');
   await click('Confirm reset');
   await expect(path).not.toHaveValue(previous);
@@ -108,5 +125,5 @@ test('creates a multi-file workspace and resets the layout without deleting prev
   expect(await readFile(oldFile, 'utf8')).toBe('unsaved CAD changes');
   await click('Disconnect and keep files');
   await click('Confirm disconnect');
-  await expect(panel.getByText('Checks stopped. Files and drafts were kept.')).toBeVisible();
+  await expect(panel.getByText('Workspace disconnected. Files and drafts were kept.')).toBeVisible();
 });

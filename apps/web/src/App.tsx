@@ -28,9 +28,7 @@ type RequestResponse = { request: PrintRequestDetail };
 type Project = CatalogProjectDetail;
 type ProjectResponse = { project: Project };
 
-function withProjectFiles(project: Project, current: Project, incoming: Project): Project {
-  // Published variants are additive. Either concurrent read can finish last.
-  const source = current.files.length > incoming.files.length ? current : incoming;
+function withProjectFiles(project: Project, source: Project): Project {
   return { ...project, files: source.files, assetCount: source.assetCount, previewUrl: source.previewUrl };
 }
 
@@ -188,15 +186,16 @@ const projectTabs = [
 ] as const;
 type ProjectTab = typeof projectTabs[number]['id'];
 
-function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refreshFiles, children, overview }: {
+function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refreshFiles, fileRevision, children, overview }: {
   project: Project; sourceAccess: boolean; operator: boolean; tab: ProjectTab; showRequest: () => void;
   children: React.ReactNode; overview: React.ReactNode;
   refreshFiles: (signal?: AbortSignal) => Promise<void>;
+  fileRevision: number;
 }) {
   const printFiles = project.files.filter((file) => requestableFileTypes.has(file.fileType.toLowerCase()));
   const selectableFiles = printFiles.filter((file) => file.available && file.versionId);
   const [versions, setVersions] = useState(new Map<string, string>());
-  const options = useResource<{ revision: number; items: PrintOption[] }>(`/api/projects/${encodeURIComponent(project.id)}/print-options`);
+  const options = useResource<{ revision: number; items: PrintOption[] }>(`/api/projects/${encodeURIComponent(project.id)}/print-options`, fileRevision);
   const settings = usePrintSettings();
   const [choice, setChoice] = useState<string | null>(null);
   const mode = choice ?? options.data?.items.find(o => o.isDefault && o.available)?.id ?? 'operator';
@@ -432,6 +431,8 @@ function ProjectDetail({
   const [conflict, setConflict] = useState(false);
   const isOperator = user.role === 'operator';
   const title = useRef<HTMLHeadingElement>(null);
+  const fileRead = useRef(0);
+  const [fileRevision, setFileRevision] = useState(0);
 
   useEffect(() => {
     if (loading) return;
@@ -440,16 +441,24 @@ function ProjectDetail({
   }, [loading]);
 
   const loadProject = useCallback(async (signal?: AbortSignal) => {
+    const read = ++fileRead.current;
     const result = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
-    if (!signal?.aborted) setProject(current => current && result.project.metadataVersion !== null
-      ? withProjectFiles(result.project, current, result.project) : result.project);
+    if (!signal?.aborted) {
+      const stale = read !== fileRead.current;
+      setProject(current => current && stale && result.project.metadataVersion !== null
+        ? withProjectFiles(result.project, current) : result.project);
+    }
   }, [projectId]);
 
   async function refreshFiles(signal?: AbortSignal) {
+    const read = ++fileRead.current;
     onMetadataChanged();
     const { project: updated } = await apiRequest<ProjectResponse>(`/api/catalog/projects/${encodeURIComponent(projectId)}`, { signal });
     if (isOperator && updated.metadataVersion === null) throw new ApiError('Operator access changed. Reload the page.', 403);
-    if (!signal?.aborted) setProject(current => current && withProjectFiles(current, current, updated));
+    if (!signal?.aborted && read === fileRead.current) {
+      setProject(current => current && withProjectFiles(current, updated));
+      setFileRevision(read);
+    }
   }
 
   useEffect(() => {
@@ -554,7 +563,7 @@ function ProjectDetail({
             }}><Icon size={18} aria-hidden />{label}</button>)}
         </div>
       </div>
-      <ProjectPrint project={project} sourceAccess={sourceAccess} operator={isOperator} tab={tab}
+      <ProjectPrint project={project} fileRevision={fileRevision} sourceAccess={sourceAccess} operator={isOperator} tab={tab}
         showRequest={() => selectTab('request')} refreshFiles={refreshFiles} overview={<ProjectInfo project={project} sourceAccess={sourceAccess} isOperator={isOperator} />}>
           <MetadataEditor key={editorKey} project={project} onSave={saveMetadata} busy={actionBusy}
             conflict={conflict} onReset={() => { setEditorKey(key => key + 1); setActionError(''); setActionMessage(''); }} />
