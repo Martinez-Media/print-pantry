@@ -457,6 +457,7 @@ export const printOptions = pgTable('print_options', {
 ]);
 
 export const printRequests = pgTable('print_requests', {
+  detail: text('detail').notNull().default('operator'),
   id: uuid('id').primaryKey().defaultRandom(),
   projectId: projectIdType('project_id').notNull().references(() => projects.id),
   projectName: text('project_name').notNull(),

@@ -6,6 +6,7 @@ import { createAuth } from './auth.js';
 import { registerAccounts } from './accounts.js';
 import { registerCatalog, type CatalogOptions } from './catalog.js';
 import { registerRequests } from './requests.js';
+import { registerPreparation } from './print-preparation.js';
 import { registerPrinterStatus } from './printer-status.js';
 import { registerImports } from './imports.js';
 import { registerImportIntake } from './import-intake.js';
@@ -45,7 +46,7 @@ export function buildServer(
     try {
       if (publicOrigin) {
         await assertMigrationHead(pool);
-        await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title, projects.review_title
+        await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title, projects.review_title, print_requests.detail
           FROM users, print_requests, request_queue_state, projects LIMIT 0`);
         await pool.query('SELECT asset_versions.display_name, library_reviews.revision, print_request_files.colors FROM asset_versions, library_reviews, print_request_files LIMIT 0');
         await pool.query('SELECT project_edits.published_at, project_workspaces.review_id, project_snapshots.published_at, assets.retired_at FROM project_edits, project_workspaces, project_snapshots, assets LIMIT 0');
@@ -80,7 +81,8 @@ export function buildServer(
     registerLibraryReview(server, catalog.pool, auth, catalog.managedRoot, ai);
     const modelPalette = registerCatalog(server, catalog, auth, catalog.importStorage?.intakeRoot);
     registerRequests(server, catalog.pool, auth, modelPalette, catalog.managedRoot);
-    registerPrinterStatus(server, catalog.pool, auth, catalog.bambuConfigFile);
+    const observe = registerPrinterStatus(server, catalog.pool, auth, catalog.bambuConfigFile);
+    registerPreparation(server, catalog.pool, auth, catalog.managedRoot, modelPalette, observe);
     registerImports(server, catalog.pool, auth);
     server.addContentTypeParser('application/octet-stream', (_request, stream, done) => done(null, stream));
     registerImportIntake(server, catalog.pool, auth, catalog.root, catalog.importStorage, catalog.previews);

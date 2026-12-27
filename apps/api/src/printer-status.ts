@@ -157,4 +157,5 @@ export function registerPrinterStatus(server: FastifyInstance, pool: Pool, auth:
     const now = Date.now();
     return { printers: matchAttempts(listeners.map(listener => listener.snapshot(now)), rows) };
   });
+  return (id: string) => listeners.find(listener => listener.printerId === id)?.snapshot(Date.now()).status;
 }

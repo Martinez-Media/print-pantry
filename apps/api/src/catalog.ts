@@ -9,7 +9,7 @@ import { clientPath, fileVariant, InvalidLibraryPathError, LibraryUnavailableErr
   openLibraryFile, openManagedFile, validateRelativePath } from './files.js';
 import { InvalidMeshError, maxStlPreviewBytes, MeshChangedError, readStlGeometry } from './mesh-preview.js';
 import { meshResponse, singleColor } from './mesh-response.js';
-import { renderMesh } from './mesh-render.js';
+import { renderColorMask, renderMesh } from './mesh-render.js';
 import { createPreviewCache, previewKey, type Preview } from './preview-cache.js';
 import { createPosterStore } from './poster-store.js';
 import type { PreviewWorker } from './preview-worker.js';
@@ -55,6 +55,7 @@ type DetailRow = ProjectRow & {
   is_boundary: boolean; metadata_version: string;
 };
 type AssetRow = {
+  retired_at: Date | null;
   storage_kind: 'legacy' | 'managed';
   id: string; project_id: string; relative_path: string; project_relative_path: string;
   name: string; kind: string; extension: string; sort_order: number; size_bytes: string | number;
@@ -153,7 +154,7 @@ async function assetById(pool: Pick<Pool, 'query'>, id: string): Promise<AssetRo
   const result = await pool.query<AssetRow>(
     `SELECT a.id, a.project_id, p.storage_kind, a.relative_path, a.project_relative_path, a.name, a.kind,
        a.extension, a.sort_order, a.size_bytes, a.mtime_ms, a.current_version_id,
-       a.missing_at, v.validation_error, v.content_hash FROM assets a JOIN projects p ON p.id = a.project_id
+       a.missing_at, a.retired_at, v.validation_error, v.content_hash FROM assets a JOIN projects p ON p.id = a.project_id
        LEFT JOIN asset_versions v ON v.id = a.current_version_id WHERE a.id = $1
          AND p.storage_kind = 'managed' AND a.storage_kind = 'managed'`,
     [id],
@@ -167,6 +168,8 @@ function assetResponse(row: AssetRow, sourceAccess: boolean, mount?: string) {
     (extension !== '.stl' || Number(row.size_bytes) <= maxStlPreviewBytes);
   return {
     id: row.id, versionId: row.current_version_id, name: row.name,
+    ...(row.kind === 'mesh' && ['.3mf', '.stl'].includes(extension) && row.current_version_id && !row.missing_at &&
+      { printVersion: row.current_version_id }),
     relativePath: sourceAccess ? row.project_relative_path : null,
     variant: sourceAccess ? fileVariant(row.project_relative_path) : null,
     fileType: row.kind, extension: row.extension, size: Number(row.size_bytes),
@@ -223,7 +226,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   const preview = createPreviewLimiter(2, 48);
   const cached = createPreviewCache();
   const palettes = new Map<string, ModelColor[]>();
-  function remember(version: string, colors?: MeshColors) {
+  function remember(version: string, colors?: MeshColors): ModelColor[] {
     const palette = colors?.palette ?? [singleColor];
     if (palettes.size >= 256) palettes.delete(palettes.keys().next().value!);
     palettes.set(version, palette);
@@ -611,6 +614,54 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       return libraryError(reply, error);
     }
   });
+
+  server.get<{ Params: { id: string }; Querystring: { versionId: string; view?: 'front' | 'bottom' | 'top' | 'back' } }>(
+    '/catalog/assets/:id/print-preview', { preHandler: auth.authenticate, schema: { params: idParams, querystring: {
+      type: 'object', additionalProperties: false, required: ['versionId'],
+      properties: { versionId: { type: 'string', pattern: uuid }, view: { type: 'string', enum: ['front', 'bottom', 'top', 'back'] } },
+    } } }, async (request, reply) => {
+      const { versionId, view } = request.query;
+      const asset = await assetById(pool, request.params.id);
+      if (!asset || asset.missing_at || asset.current_version_id !== versionId || asset.retired_at ||
+          asset.kind !== 'mesh' || !['.stl', '.3mf'].includes(asset.extension.toLowerCase())) {
+        return reply.code(410).send({ error: 'This model changed. Refresh the project.' });
+      }
+      reply.header('Cache-Control', 'private, no-store');
+      try {
+        const result = await preview(async () => {
+          const { handle, stats } = await openLibraryFile(managedRoot(), asset.relative_path);
+          try {
+            if (stats.size !== Number(asset.size_bytes) || Math.abs(stats.mtimeMs - Number(asset.mtime_ms)) > 1) {
+              throw new ManagedFileChangedError('The model changed. Refresh the project.');
+            }
+            return await cached(`print-mask:${versionId}:${view ?? 'auto'}`, handle, stats, async () => {
+              const stl = asset.extension.toLowerCase() === '.stl';
+              if (!stl && !options.read3mfGeometry) throw new InvalidMeshError('3MF previews are unavailable.');
+              const mesh = stl ? await readStlGeometry(handle, stats.size, true) : await options.read3mfGeometry!(handle, true);
+              if (mesh.sampled) throw new InvalidMeshError('Use the original preview for this large model.');
+              const palette = remember(versionId, mesh.colors);
+              const slots = mesh.colors?.slots ?? Array<number>(mesh.triangles.length).fill(0);
+              const bounds = palette.map(() => ({ low: Infinity, high: -Infinity }));
+              mesh.triangles.forEach((triangle, i) => {
+                const range = bounds[slots[i]];
+                for (const point of triangle) {
+                  range.low = Math.min(range.low, point[2]);
+                  range.high = Math.max(range.high, point[2]);
+                }
+              });
+              const low = Math.min(...bounds.map(r => r.low)), high = Math.max(...bounds.map(r => r.high));
+              const inlay = high > low && bounds.some(r => r.low <= low + .01 * (high - low) && r.high <= low + .15 * (high - low));
+              const angle = view ?? (inlay ? 'bottom' : 'front');
+              const mask = await renderColorMask(mesh.triangles, slots, angle);
+              return { bytes: Buffer.from(JSON.stringify({ view: angle, palette: palette.map(({ hex, material, suggested }, i) =>
+                ({ hex, material, suggested: stl || suggested, label: `Color ${i + 1}` })), approximate: mesh.colors?.approximate,
+                mask: mask.toString('base64') })), mimeType: 'application/json' };
+            });
+          } finally { await handle.close(); }
+        });
+        return reply.type(result.mimeType).send(result.bytes);
+      } catch (error) { return libraryError(reply, error); }
+    });
 
   server.get<{ Params: { id: string } }>('/catalog/assets/:id/geometry', {
     preHandler: auth.sourceFilesOnly, schema: { params: idParams },

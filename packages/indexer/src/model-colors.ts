@@ -3,18 +3,21 @@ import { maxModelColors, previewColors, type MeshColors, type ModelColor } from 
 import type { Point3mf, Triangle3mf } from './preview.js';
 
 type Part = { name?: string; filament?: number };
-export type SlicerColors = { filaments: string[]; parts: Map<string, Part>; incomplete: boolean };
+export type SlicerColors = { filaments: string[]; materials: string[]; parts: Map<string, Part>; incomplete: boolean; modifiers?: boolean };
 
 export function colorHex(value: unknown) {
   return typeof value === 'string' && /^#[a-f\d]{6}([a-f\d]{2})?$/i.test(value) ? value.slice(0, 7).toUpperCase() : undefined;
 }
 
 export function slicerColors(settings?: string, model?: string): SlicerColors {
-  const colors: SlicerColors = { filaments: [], parts: new Map(), incomplete: false };
+  const colors: SlicerColors = { filaments: [], materials: [], parts: new Map(), incomplete: false };
   if (settings) {
     try {
-      const list: unknown = JSON.parse(settings)?.filament_colour;
+      const config = JSON.parse(settings);
+      const list: unknown = config?.filament_colour;
       if (Array.isArray(list)) colors.filaments = list.slice(0, maxModelColors).map(value => colorHex(value) ?? '');
+      if (Array.isArray(config?.filament_type)) colors.materials = config.filament_type.slice(0, maxModelColors)
+        .map((value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9+ ._-]{1,32}$/.test(value) ? value : '');
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       colors.incomplete = true;
@@ -29,7 +32,10 @@ export function slicerColors(settings?: string, model?: string): SlicerColors {
   parser.on('opentag', ({ name, attributes: a }) => {
     if (++depth > 32 || colors.parts.size > 25_000) throw invalid;
     if (name === 'object') object = a.id;
-    if (name === 'part') part = a.id;
+    if (name === 'part') {
+      if (a.subtype && a.subtype !== 'normal_part') colors.modifiers = true;
+      part = a.id;
+    }
     if (name !== 'metadata' || !object || !a.value || !['name', 'extruder'].includes(a.key)) return;
     const key = `${object}:${part}`;
     const entry = colors.parts.get(key) ?? {};
@@ -86,7 +92,7 @@ export function modelPalette(settings: SlicerColors) {
   const colors: MeshColors = { palette: [], slots: [] };
   const indices = new Map<string, number>();
   if (settings.incomplete) colors.approximate = true;
-  function slot(key: string, label: string, hex?: string) {
+  function slot(key: string, label: string, hex?: string, filament?: number) {
     const found = indices.get(key);
     if (found !== undefined) return found;
     const index = indices.size;
@@ -95,7 +101,9 @@ export function modelPalette(settings: SlicerColors) {
       return 0;
     }
     indices.set(key, index);
-    colors.palette.push({ label, hex: hex || previewColors[index % previewColors.length] });
+    const material = filament && settings.materials[filament - 1];
+    colors.palette.push({ label, hex: hex || previewColors[index % previewColors.length],
+      ...(!hex && { suggested: true }), ...(filament && { filament }), ...(material && { material }) });
     return index;
   }
   function part(parent: string, id: string, index: number, painted: boolean, name?: string) {
@@ -105,10 +113,10 @@ export function modelPalette(settings: SlicerColors) {
     return (paint: number, material?: ModelColor) => {
       if (painted) {
         const number = paint || filament;
-        return slot(`paint:${number}`, `Filament ${number}`, settings.filaments[number - 1]);
+        return slot(`paint:${number}`, `Filament ${number}`, settings.filaments[number - 1], number);
       }
       if (material) return slot(`material:${material.hex}`, material.label, material.hex);
-      return slot(`part:${index}`, label, settings.filaments[filament - 1]);
+      return slot(`part:${index}`, label, settings.filaments[filament - 1], filament);
     };
   }
   return { colors, part };

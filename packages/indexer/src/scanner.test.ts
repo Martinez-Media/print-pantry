@@ -373,8 +373,8 @@ describe('read-only catalog reconciliation', () => {
       expect(sampled).toBe(false);
       expect(colors?.approximate).toBeUndefined();
       expect(colors?.slots.map(slot => colors.palette[slot])).toEqual([
-        { label: 'Frame', hex: '#000000' }, { label: 'Text', hex: '#BC0900' },
-        { label: 'Filament 3', hex: '#12ABCD' }, { label: 'Filament 2', hex: '#BC0900' },
+        { label: 'Frame', hex: '#000000', filament: 1 }, { label: 'Text', hex: '#BC0900', filament: 2 },
+        { label: 'Filament 3', hex: '#12ABCD', filament: 3 }, { label: 'Filament 2', hex: '#BC0900', filament: 2 },
       ]);
       expect(triangles.slice(2)).toEqual([[[11, 1, 0], [10, 2, 0], [10, 0, 0]], [[10, 0, 0], [12, 0, 0], [11, 1, 0]]]);
       expect((await read3mfGeometryFromHandle(handle)).triangles).toHaveLength(3);

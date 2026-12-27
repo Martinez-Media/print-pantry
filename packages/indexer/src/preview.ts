@@ -377,6 +377,9 @@ async function parseModel(
       }
       case 'model/build/item':
       case 'model/resources/object/components/component': {
+        if (colored && ['0', 'false'].includes(attributes.printable)) {
+          throw new Invalid3mfError('Review nonprinting components in the slicer.');
+        }
         if (++budget.references > MAX_MODEL_REFERENCES) throw new Invalid3mfError('3MF model has too many references');
         if (!attributes.objectid) throw new Invalid3mfError('3MF reference has no object ID');
         const path = attributes.path ?? Object.entries(attributes).find(([key]) => key.endsWith(':path'))?.[1];
@@ -537,6 +540,7 @@ async function readGeometry(
     return (await readEntry(zip, entry)).toString('utf8');
   };
   const settings = colored ? slicerColors(await config('project'), await config('model')) : undefined;
+  if (settings?.modifiers) throw new Invalid3mfError('Review modifier volumes in the slicer.');
   if (settings && skippedSettings) settings.incomplete = true;
   return expandBuild(parts, parts.get(root.fileName)!, vertices, faces, mode, settings);
 }

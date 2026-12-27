@@ -160,7 +160,7 @@ export function registerFulfillments(
           if (item.printRequestId) throw new RequestError(409, 'Already fulfilled');
           return create(client, user, {
             projectId, selected, optionId, optionVersion, notes: item.notes, quantity: item.print.quantity,
-            preference: item.print.preference, variantNote: text(variantNote) ?? item.print.variantNote,
+            preference: item.print.preference, detail: item.print.detail, variantNote: text(variantNote) ?? item.print.variantNote,
           }, { id, requesterId: item.requester.id, swatch: item.print.swatch, confirmation, files });
         });
         return { request: value, revision };

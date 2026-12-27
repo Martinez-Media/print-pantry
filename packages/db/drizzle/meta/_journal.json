@@ -183,6 +183,13 @@
       "when": 1798314731552,
       "tag": "0025_request_model_colors",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798340495161,
+      "tag": "0026_print_detail",
+      "breakpoints": true
     }
   ]
 }
