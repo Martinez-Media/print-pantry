@@ -427,25 +427,16 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
         <p>{receipt.next}</p>
         <Link className="button button-primary" to={`${operator ? '/queue' : '/requests'}#${receipt.target}`}>Track this print</Link>
         <button type="button" className="button button-quiet" onClick={() => { setReceipt(undefined); showRequest(); }}>Request another print</button>
-      </div> : <form className="request-form" onSubmit={submit}>
+      </div> : <form className={`request-form${configured && models.length === 1 ? ' single-model' : ''}`} onSubmit={submit}>
           <fieldset className="model-controls" disabled={busy}>
-            <label>Print option<select aria-label="Print option" required value={needsChoice ? '' : mode} onChange={e => chooseMode(e.target.value)}>
-              {needsChoice && <option value="" disabled>Review and choose again</option>}
-              <option value="operator">Let the operator choose</option>
-              {model && <option value={mode}>{modelName(model)}</option>}
-              {options.data?.items.map(o => <option key={o.id} value={o.id} disabled={!o.available}>{o.name}{o.isDefault ? ' (recommended)' : ''}{!o.available ? ' — unavailable' : ''}</option>)}
-              {sourceAccess && selectableFiles.length > 0 && <option value="files">Choose exact files</option>}
-            </select></label>
-            {!!groups.length && <ModelPicker groups={groups} selected={model} disabled={busy}
-              choose={file => chooseMode(`model:${file.printVersion}`)} />}
+            <ModelPicker groups={groups} selected={model} options={options.data?.items ?? []} mode={needsChoice ? '' : mode}
+              canSelectFiles={sourceAccess && selectableFiles.length > 0} choose={chooseMode} disabled={busy} />
             {options.error && <p role="alert">Could not load print options: {options.error} <button type="button" onClick={options.reload}>Retry options</button></p>}
             {outdatedOption && <p role="alert">The files in this option changed. Reload this project or choose another option.</p>}
           </fieldset>
           {selecting && sources}
           {requesting && configured && models.map(file => <PrintModel key={file.versionId} file={file} state={palette}
             showName={!!option} sourceAccess={sourceAccess} onPalette={rememberPalette} />)}
-          {configured && settings.error && <p role="alert">Available colors couldn’t load. <button type="button"
-            onClick={settings.reload}>Retry palette</button></p>}
           {!configured && requestedColors.length > 0 && <div className="requested-colors">
             <strong>Model colors</strong>
             {requestedColors.map(({ choice, hex }, index) => <div key={`${choice.versionId}:${choice.slot}`}>
@@ -456,25 +447,28 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
             </div>)}
             <small>These choices override the default material and color for the listed parts.</small>
           </div>}
-          {invalidColors && <p role="alert">The palette changed. Reset colors or choose another color.</p>}
-          {modelColors.length > maxModelColors && <p role="alert">Choose up to {maxModelColors} model colors per request.</p>}
           {changedFiles && <p role="alert">A selected file changed. Select its new version or{' '}
             <button type="button" className="text-button" onClick={() => setVersions(new Map(selected.map(f => [f.assetId, f.versionId])))}>
               remove changed files
             </button>.</p>}
-          <fieldset disabled={busy} className="print-preferences">
-            <PrintChoices value={intent} onChange={setIntent} settings={settings} hasModelColors={!!requestedColors.length}
-              configureModel={configured} showDetail />
-            <label>Notes<textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} rows={2} value={notes} /></label>
-          </fieldset>
-          {error && <p className="notice notice-error" role="alert">{error}</p>}
-          {!project.available ? <p role="alert">Files unavailable. Ask an operator to restore this project before requesting a print.</p>
-            : <div className="print-summary" aria-label="Request summary" role="group" aria-live="polite">
-              <p>{configured ? [quantity, intent.detail && detailNames[intent.detail], modelColors.length &&
-                `${modelColors.length} ${modelColors.length === 1 ? 'color' : 'colors'}`].filter(Boolean).join(' · ') : summary}</p>
-              {!waiting && !needsChoice && <p>{next}</p>}
-            </div>}
-          <button className="button button-primary" disabled={blocked} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
+          <div className="request-form print-completion">
+            {configured && settings.error && <p role="alert">Available colors couldn’t load. <button type="button"
+              onClick={settings.reload}>Retry palette</button></p>}
+            {invalidColors && <p role="alert">The palette changed. Reset colors or choose another color.</p>}
+            {modelColors.length > maxModelColors && <p role="alert">Choose up to {maxModelColors} model colors per request.</p>}
+            <fieldset disabled={busy} className="print-preferences">
+              <PrintChoices value={intent} onChange={setIntent} settings={settings} hasModelColors={!!requestedColors.length}
+                configureModel={configured} showDetail />
+              <label>Notes<textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} rows={2} value={notes} /></label>
+            </fieldset>
+            {error && <p className="notice notice-error" role="alert">{error}</p>}
+            {!project.available ? <p role="alert">Files unavailable. Ask an operator to restore this project before requesting a print.</p>
+              : !configured && <div className="print-summary" aria-label="Request summary" role="group" aria-live="polite">
+                <p>{summary}</p>
+                {!waiting && !needsChoice && <p>{next}</p>}
+              </div>}
+            <button className="button button-primary" disabled={blocked} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
+          </div>
         </form>}
     </section>
     </div>

@@ -64,5 +64,11 @@ export async function openProject(page: Page, name = 'Desk Tray') {
 export async function chooseFiles(page: Page) {
   await openProject(page);
   await page.getByRole('tab', { name: 'Request' }).click();
-  await page.getByLabel('Print option', { exact: true }).selectOption({ label: 'Choose exact files' });
+  await pickPrintOption(page, 'Choose exact files');
+}
+
+export async function pickPrintOption(page: Page, name: string) {
+  const form = page.getByRole('region', { name: 'Request this print' });
+  await form.getByRole('button', { name: /^(Model |Choose a model )/ }).click();
+  await form.getByRole('button', { name, exact: true }).click();
 }

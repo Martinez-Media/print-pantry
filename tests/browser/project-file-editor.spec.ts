@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect, type Locator, type Page } from '@playwright/test';
 import type { ProjectEdits } from '@print-pantry/contracts';
 import { fixtureZip } from '../../apps/api/src/import-fixture';
-import { openProject, read, signIn, syntheticStorage, test } from './household';
+import { openProject, pickPrintOption, read, signIn, syntheticStorage, test } from './household';
 
 test.setTimeout(90_000);
 
@@ -29,7 +29,7 @@ test('private saves, publication and discard preserve the original and earlier f
   await tab('Manage');
   await operator.getByLabel('Designer', { exact: true }).fill('Unsaved designer');
   await tab('Request');
-  await source(operator).getByLabel('Print option', { exact: true }).selectOption('files');
+  await pickPrintOption(operator, 'Choose exact files');
   const originalRow = source(operator).locator('.request-file-option').filter({ has: operator.getByText('sample.stl', { exact: true }) });
   const original = originalRow.getByRole('checkbox');
   await original.check();
@@ -60,7 +60,7 @@ test('private saves, publication and discard preserve the original and earlier f
   expect((await page.request.get(`/api/${path}`)).status()).toBe(403);
   expect((await page.request.get(first.downloadUrl)).status()).toBe(403);
   await page.getByRole('tab', { name: 'Request' }).click();
-  await source(page).getByLabel('Print option', { exact: true }).selectOption('files');
+  await pickPrintOption(page, 'Choose exact files');
   await expect(source(page).locator('.request-file-option')).toHaveCount(1);
 
   await button('Publish').click();
@@ -82,7 +82,7 @@ test('private saves, publication and discard preserve the original and earlier f
   await tab('Manage');
   await expect(operator.getByLabel('Designer', { exact: true })).toHaveValue('Unsaved designer');
   await page.reload();
-  await source(page).getByLabel('Print option', { exact: true }).selectOption('files');
+  await pickPrintOption(page, 'Choose exact files');
   const newFile = source(page).locator('.request-file-option').filter({ hasText: first.publishedName });
   expect(await download(page, newFile.getByRole('link', { name: 'Download' }))).toEqual(bytes);
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronDown, Search } from 'lucide-react';
-import type { CatalogFile, ModelColor, PrintSettings } from '@print-pantry/contracts';
+import type { CatalogFile, ModelColor, PrintOption, PrintSettings } from '@print-pantry/contracts';
 import { GalleryPreview, InteractivePreview } from './ProjectPreview.js';
 import { safeSameOriginUrl, useResource } from './api.js';
 import type { ModelPaletteState } from './ModelPalette.js';
@@ -9,39 +9,66 @@ import './print-model.css';
 
 type Projection = { palette: ModelColor[]; view: string; mask: string; approximate?: boolean };
 
-export function ModelPicker({ groups, selected, choose, disabled }: {
-  groups: CatalogFile[][]; selected?: CatalogFile; choose: (file: CatalogFile) => void; disabled: boolean;
+function optionName(option: PrintOption) {
+  return `${option.name}${option.isDefault ? ' (recommended)' : ''}${option.available ? '' : ' — unavailable'}`;
+}
+
+export function ModelPicker({ groups, selected, options, mode, canSelectFiles, choose, disabled }: {
+  groups: CatalogFile[][]; selected?: CatalogFile; options: PrintOption[]; mode: string;
+  canSelectFiles: boolean; choose: (mode: string) => void; disabled: boolean;
 }) {
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState(8);
   const toggle = useRef<HTMLButtonElement>(null);
+  const option = options.find(o => o.id === mode);
+  const current = selected ? modelName(selected) : option ? optionName(option)
+    : mode === 'files' ? 'Choose exact files' : mode === 'operator' ? 'Let the operator choose' : 'Review and choose again';
+  const label = mode === 'operator' && groups.length ? 'Choose a model' : 'Model';
   const matches = groups.filter(group => group.some(f => modelName(f).toLowerCase().includes(search.trim().toLowerCase())));
-  function pick(file: CatalogFile) {
-    choose(file);
+  function close() {
     setOpen(false);
+    setSearch('');
+    setLimit(8);
     toggle.current?.focus();
   }
-  return <div className="model-picker">
-    <button ref={toggle} type="button" className="button button-outline" disabled={disabled} aria-expanded={open}
-      onClick={() => setOpen(!open)}>
-      {selected ? 'Change model' : 'Choose a model'} <ChevronDown size={16} aria-hidden />
+  function pick(value: string) {
+    choose(value);
+    close();
+  }
+  const hasChoices = canSelectFiles || groups.length > 0 || options.length > 0;
+  if (!hasChoices && mode === 'operator') return null;
+  return <div className="model-picker" onKeyDown={event => {
+    if (open && event.key === 'Escape') { event.preventDefault(); close(); }
+  }}>
+    <button ref={toggle} type="button" className="model-toggle" disabled={disabled} aria-expanded={open} aria-label={`${label} ${current}`}
+      onClick={() => open ? close() : setOpen(true)}>
+      <span>{label}</span>
+      <strong>{current}</strong><ChevronDown size={18} aria-hidden />
     </button>
-    {open && <div className="model-list">
+    {open && <div className="model-list" role="group" aria-label="Print options">
+      <div className="model-modes">
+        {options.map(o => <button key={o.id} type="button" disabled={!o.available} aria-pressed={mode === o.id}
+          onClick={() => pick(o.id)}>{optionName(o)}</button>)}
+        <button type="button" aria-pressed={mode === 'operator'} onClick={() => pick('operator')}>Let the operator choose</button>
+        {canSelectFiles && <button type="button" aria-pressed={mode === 'files'} onClick={() => pick('files')}>Choose exact files</button>}
+      </div>
       {groups.length > 4 && <label><Search size={16} aria-hidden />
         <input type="search" placeholder="Find a model" aria-label="Find a model" value={search}
           onChange={event => { setSearch(event.target.value); setLimit(8); }}
           onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }} /></label>}
-      {!matches.length && <p role="status">No models match. Try a shorter name.</p>}
+      {!!search && !matches.length && <p role="status">No models match. Try a shorter name.</p>}
       {matches.slice(0, limit).map(([first, ...others], i) => <div key={first.id}>
-        <button className="model-tile" type="button" disabled={disabled} onClick={() => pick(first)}>
+        <button className="model-tile" type="button" disabled={disabled} aria-pressed={first.id === selected?.id}
+          onClick={() => pick(`model:${first.printVersion}`)}>
           <span><GalleryPreview url={first.previewUrl} index={i} /></span>
           <strong>{modelName(first)}</strong>{first.variant && <small> · {first.variant}</small>}
           {first.id === selected?.id && <Check size={17} aria-label="Selected" />}
         </button>
         {!!others.length && <details><summary>Other versions ({others.length})</summary>
           {others.map(file => <button key={file.id} className="text-button" type="button" disabled={disabled}
-            onClick={() => pick(file)}>{modelName(file)} · {file.extension.slice(1).toUpperCase()}</button>)}
+            aria-pressed={file.id === selected?.id} onClick={() => pick(`model:${file.printVersion}`)}>
+            {modelName(file)} · {file.extension.slice(1).toUpperCase()}</button>)}
         </details>}
       </div>)}
       {matches.length > limit && <button type="button" className="text-button" onClick={() => setLimit(limit + 8)}>Show more models</button>}
@@ -61,7 +88,17 @@ function ProjectedModel({ data, hexes, name }: { data: Projection; hexes: string
       const ctx = buffer.getContext('2d');
       if (!ctx) { setError(true); return; }
       ctx.drawImage(image, 0, 0);
-      setSource({ mask: data.mask, image: ctx.getImageData(0, 0, 640, 640) });
+      // Trim the empty edges of the square projection once, not on each recolor.
+      const pixels = ctx.getImageData(0, 0, 640, 640).data;
+      let left = 640, top = 640, right = -1, bottom = -1;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (!pixels[i]) continue;
+        const x = i / 4 % 640, y = Math.floor(i / 4 / 640);
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, y); bottom = Math.max(bottom, y);
+      }
+      if (right < 0) { setError(true); return; }
+      setSource({ mask: data.mask, image: ctx.getImageData(left, top, right - left + 1, bottom - top + 1) });
     };
     image.onerror = () => setError(true);
     image.src = `data:image/png;base64,${data.mask}`;
@@ -73,7 +110,8 @@ function ProjectedModel({ data, hexes, name }: { data: Projection; hexes: string
     const ctx = canvas.current?.getContext('2d');
     if (!ctx) { setError(true); return; }
     const rgb = key.split(',').map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
-    const input = source.image.data, out = ctx.createImageData(640, 640);
+    const { data: input, width, height } = source.image;
+    const out = ctx.createImageData(width, height);
     for (let i = 0; i < input.length; i += 4) {
       const color = rgb[input[i] - 1];
       if (!color) continue;
@@ -84,7 +122,8 @@ function ProjectedModel({ data, hexes, name }: { data: Projection; hexes: string
     ctx.putImageData(out, 0, 0);
   }, [source, data.mask, key]);
   if (error) return <p role="alert">Color preview unavailable. You can still choose colors.</p>;
-  return <canvas ref={canvas} role="img" aria-label={`${name} in your chosen colors`} width="640" height="640" />;
+  return <canvas ref={canvas} role="img" aria-label={`${name} in your chosen colors`}
+    width={source?.image.width ?? 640} height={source?.image.height ?? 640} />;
 }
 
 function ColorRows({ file, state, data, hexes }: {

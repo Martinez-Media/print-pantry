@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import type { CatalogProjectDetail, PrintRequestDetail, PrintSettings, RequesterWork } from '@print-pantry/contracts';
-import { chooseFiles, login, openProject, read, signIn, test } from './household';
+import { chooseFiles, login, openProject, pickPrintOption, read, signIn, test } from './household';
 
 test.setTimeout(90_000);
 
@@ -123,15 +123,14 @@ test('a restricted requester must review changed recommended files and palette b
   await signIn(page, 'syntheticguest');
   await openProject(page, 'Cable Clip');
   await page.getByRole('tab', { name: 'Request' }).click();
-  const select = page.getByLabel('Print option', { exact: true });
-  await expect(select).toHaveValue(option.id);
+  await expect(page.getByRole('button', { name: `Model ${choice.name} (recommended)` })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Download' })).toHaveCount(0);
   expect((await page.request.get(mesh.downloadUrl!)).status()).toBe(403);
   const previous = await read<RequesterWork>(page, 'requests/mine');
   const color = page.getByRole('button', { name: /Color 1/ });
   await color.click();
   await page.getByRole('button', { name: `PLA · ${palette.color}` }).click();
-  await page.getByRole('combobox', { name: 'Detail' }).selectOption('fine');
+  await page.getByText('Fine', { exact: true }).click();
   const changed = await operator.request.put(`${options}/${option.id}`, { data: {
     ...choice, name: newName, selected: [{ ...choice.selected[0], count: 2 }], expectedRevision: (await settings()).revision,
   } });
@@ -140,7 +139,7 @@ test('a restricted requester must review changed recommended files and palette b
   await submit.click();
   await expect(page.getByText(/Print option changed/)).toBeVisible();
   await expect(submit).toBeDisabled();
-  await select.selectOption({ label: `${newName} (recommended)` });
+  await pickPrintOption(page, `${newName} (recommended)`);
   const recolored = await operator.request.put(`/api/swatches/${swatch.id}`, { data: {
     ...palette, color: newColor, expectedRevision: (await settings()).revision,
   } });
@@ -149,7 +148,7 @@ test('a restricted requester must review changed recommended files and palette b
   await expect(page.getByText(/Swatch changed/)).toBeVisible();
   await expect(submit).toBeDisabled();
   expect(await read<RequesterWork>(page, 'requests/mine')).toEqual(previous);
-  await select.selectOption({ label: `${newName} (recommended)` });
+  await pickPrintOption(page, `${newName} (recommended)`);
   await expect(page.getByText(/The palette changed/)).toBeVisible();
   await color.click();
   const pine = page.getByRole('button', { name: `PLA · ${newColor}` });

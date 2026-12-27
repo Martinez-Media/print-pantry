@@ -312,7 +312,7 @@ Requester notes appear on the job. Use **Files** to review exact versions,
 with an approval or other status change.
 Project tabs and queue history can be bookmarked. Bookmarks do not save form inputs.
 
-Use **Choose a model** to browse by picture, keep a recommended set, or
+Open the **Model** picker to browse by picture, keep a recommended set, or
 leave the choice to the operator. A single model can be selected automatically;
 a 3MF is preferred over an equivalent STL, not over unrelated designs.
 Operators can mark a recommended set in **Manage**. Trusted accounts can
@@ -332,7 +332,9 @@ or downloading a file remains a separate, manual slicer workflow.
 **Request** shows the selected model and its colors without requiring a
 source download. Change a color, keep the original or explicitly apply close
 matches from offered stock. Examples on uncolored parts are not inventoried
-filaments. **Detail** is a preference, not a guaranteed nozzle or print time.
+filaments. Choose **Auto** to leave detail to the operator, or select
+**Standard**, **Fine** or **Ultra-fine**. Detail is a preference, not a
+guaranteed nozzle or print time.
 
 After approval and assignment, **Prepare print** reviews the current job and
 suggests only exact material/color matches from fresh loaded AMS slots. For

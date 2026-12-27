@@ -256,7 +256,12 @@ function projectTab(name: string) {
 
 function chooseFiles() {
   projectTab('Request');
-  fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'files' } });
+  pickPrintOption('Choose exact files');
+}
+
+function pickPrintOption(name: string) {
+  fireEvent.click(screen.getByRole('button', { name: /^(Model |Choose a model )/ }));
+  fireEvent.click(screen.getByRole('button', { name }));
 }
 
 it('signs in and shows the authenticated image-first catalog', async () => {
@@ -725,11 +730,20 @@ it('lets a requester customize a painted model without exposing its source or ch
   fireEvent.click(screen.getByText('Use closest available (1)'));
   expect(screen.queryByRole('button', { name: /Rotate in 3D/ })).toBeNull();
   expect(screen.queryByText('Material and color')).toBeNull();
-  fireEvent.change(screen.getByRole('combobox', { name: 'Detail' }), { target: { value: 'fine' } });
+  expect(screen.queryByRole('group', { name: 'Request summary' })).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: 'Fine' }));
+  const quantity = screen.getByRole('spinbutton', { name: 'Quantity' });
+  fireEvent.change(quantity, { target: { value: '1.5' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Decrease quantity' }));
+  expect(quantity).toHaveProperty('value', '1');
+  fireEvent.click(screen.getByRole('button', { name: 'Increase quantity' }));
+  fireEvent.click(screen.getByRole('button', { name: /Model Tall Flower Painted/ }));
+  fireEvent.keyDown(screen.getByRole('group', { name: 'Print options' }), { key: 'Escape' });
+  expect(screen.getByRole('button', { name: /Model Tall Flower Painted/ })).toBe(document.activeElement);
   fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
   await screen.findByText('Print request submitted');
   const payload = JSON.parse(String(calls.find(c => c.path === '/api/requests')?.init?.body));
-  expect(payload).toMatchObject({ model: { id: 'asset-2', printVersion: 'version-2' }, detail: 'fine',
+  expect(payload).toMatchObject({ model: { id: 'asset-2', printVersion: 'version-2' }, detail: 'fine', quantity: 2,
     modelColors: [{ slot: 0, kind: 'swatch', swatchId: 'sage', swatchVersion: 'sage-v1' }, { slot: 1, kind: 'original' }] });
   expect(payload).not.toHaveProperty('selected');
 });
@@ -746,11 +760,11 @@ it('preserves an exact-file draft without submitting it when the operator choose
   expect(screen.getByRole('checkbox', { name: /part-10/ })).toHaveProperty('checked', true);
   expect(summary.textContent).toContain('Parts/part-10.stl');
   expect(summary.textContent).not.toContain('part-2.stl');
-  fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'operator' } });
+  pickPrintOption('Let the operator choose');
   chooseFiles();
   expect(screen.getByRole('checkbox', { name: /part-10/ })).toHaveProperty('checked', true);
   expect(screen.getByRole('button', { name: 'Submit print request' })).toHaveProperty('disabled', false);
-  fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'operator' } });
+  pickPrintOption('Let the operator choose');
   fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
   expect((await screen.findByRole('link', { name: 'Track this print' })).getAttribute('href')).toBe('/queue#submission-pending-1');
   expect(calls.some(c => c.path === '/api/requests')).toBe(false);
@@ -768,11 +782,12 @@ it('keeps the selected swatch visible when collapsing 16 colors and pins it to t
   await openDesk();
   projectTab('Request');
   const toggle = await screen.findByRole('button', { name: 'Show all 16 colors' });
-  expect(screen.getAllByRole('radio')).toHaveLength(2);
+  const palette = within(screen.getByRole('group', { name: 'Material and color' }));
+  expect(palette.getAllByRole('radio')).toHaveLength(2);
   fireEvent.click(toggle);
   fireEvent.click(screen.getByRole('radio', { name: /PLA · Blue 15/ }));
   fireEvent.click(toggle);
-  expect(screen.getAllByRole('radio')).toHaveLength(3);
+  expect(palette.getAllByRole('radio')).toHaveLength(3);
   expect(screen.getByRole('radio', { name: /PLA · Blue 15/ })).toHaveProperty('checked', true);
   expect(screen.getByRole('group', { name: 'Request summary' }).textContent).toContain('PLA · Blue 15');
   fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
@@ -834,7 +849,7 @@ it('shows requester history and permits cancellation before printing', async () 
     const { calls } = await signIn('requester', { restricted: true, recommended: true });
     await openDesk();
     projectTab('Request');
-    await screen.findByRole('option', { name: 'Complete set (recommended)' });
+    await screen.findByRole('button', { name: 'Model Complete set (recommended)' });
     expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
     expect(screen.queryByText('Parts/part-2.stl')).toBeNull();
     expect(screen.queryByRole('button', { name: /Copy project path/ })).toBeNull();
@@ -945,16 +960,17 @@ it('requires explicit review when a recommended set changes during submission', 
   const { fetchMock } = await signIn('requester', { restricted: true, recommended: true });
   await openDesk();
   projectTab('Request');
-  await screen.findByRole('option', { name: 'Complete set (recommended)' });
+  await screen.findByRole('button', { name: 'Model Complete set (recommended)' });
   fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Print option changed' }, 409))
     .mockResolvedValueOnce(jsonResponse({ revision: 5, items: [
       { id: 'kit', version: 'kit-v2', name: 'Revised set', isDefault: true, available: true, selected: [] },
     ] }));
   const submit = screen.getByRole('button', { name: 'Submit print request' });
   fireEvent.click(submit);
-  await screen.findByRole('option', { name: 'Revised set (recommended)' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Model Review and choose again' }));
+  const revised = await screen.findByRole('button', { name: 'Revised set (recommended)' });
   expect(submit.hasAttribute('disabled')).toBe(true);
-  fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'kit' } });
+  fireEvent.click(revised);
   fireEvent.click(submit);
   await screen.findByText('Print request submitted');
   const writes = fetchMock.mock.calls.filter(([path]) => path === '/api/requests');
@@ -965,7 +981,7 @@ it('keeps the direct print key after an uncertain response and starts a new inte
   const { fetchMock } = await signIn('requester', { recommended: true });
   await openDesk();
   projectTab('Request');
-  await screen.findByRole('option', { name: 'Complete set (recommended)' });
+  await screen.findByRole('button', { name: 'Model Complete set (recommended)' });
   const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
   const keys = () => fetchMock.mock.calls.filter(([url]) => url === '/api/requests')
     .map(([, init]) => JSON.parse(String(init?.body)).submissionKey);
