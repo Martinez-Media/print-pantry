@@ -7,18 +7,22 @@ const margin = 0.07;
 
 // Orthographic view from above, with Z up. Store depth in screen units so
 // that small recesses get the same shading regardless of the model's units.
-async function project(triangles: Triangle[]) {
+type Angle = 'front' | 'bottom' | 'top' | 'back';
+
+async function project(triangles: Triangle[], angle?: Angle) {
   const vertices = new Float64Array(triangles.length * 9);
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   let offset = 0;
   for (let i = 0; i < triangles.length; i++) {
     if (i && i % 16384 === 0) await setImmediate();
     for (const [x, y, z] of triangles[i]) {
-      const u = (y - x) / Math.SQRT2;
-      const v = (x + y - 2 * z) / Math.sqrt(6);
+      const horizontal = angle === 'back' ? -x : x;
+      const height = angle === 'back' ? y : -y;
+      const u = angle ? horizontal : (y - x) / Math.SQRT2;
+      const v = angle === 'bottom' ? y : angle === 'top' ? -y : angle ? (height - 3 * z) / Math.sqrt(10) : (x + y - 2 * z) / Math.sqrt(6);
       vertices[offset++] = u;
       vertices[offset++] = v;
-      vertices[offset++] = (x + y + z) / Math.sqrt(3);
+      vertices[offset++] = angle === 'bottom' ? -z : angle === 'top' ? z : angle ? (3 * height + z) / Math.sqrt(10) : (x + y + z) / Math.sqrt(3);
       left = Math.min(left, u);
       right = Math.max(right, u);
       top = Math.min(top, v);
@@ -37,9 +41,10 @@ async function project(triangles: Triangle[]) {
   return { vertices, floor: side * .49 + (bottom - top) * scale / 2 };
 }
 
-async function rasterize(vertices: Float64Array) {
+async function rasterize(vertices: Float64Array, slots?: number[]) {
   const depth = new Float32Array(side * side).fill(-Infinity);
   const light = new Uint8Array(side * side);
+  const regions = slots && new Uint8Array(side * side);
   // Bound overdraw as well as face count: a small file can repeat an
   // entire screen-sized triangle thousands of times.
   let budget = 64_000_000, batch = 0;
@@ -82,11 +87,25 @@ async function rasterize(vertices: Float64Array) {
         if (z > depth[row + x]) {
           depth[row + x] = z;
           light[row + x] = intensity;
+          if (regions && slots) regions[row + x] = slots[i / 9] + 1;
         }
       }
     }
   }
-  return { depth, light };
+  return { depth, light, regions };
+}
+
+// The client can recolor a fixed projection, never the source vertices or depth buffer.
+export async function renderColorMask(triangles: Triangle[], slots: number[], angle: Angle) {
+  const { vertices } = await project(triangles, angle);
+  const { light, regions } = await rasterize(vertices, slots);
+  const pixels = Buffer.alloc(640 * 640 * 3);
+  for (let i = 0; i < 640 * 640; i++) {
+    const p = Math.floor(i / 640) * 2 * side + (i % 640) * 2;
+    pixels[i * 3] = regions![p];
+    pixels[i * 3 + 1] = light[p];
+  }
+  return sharp(pixels, { raw: { width: 640, height: 640, channels: 3 } }).png().toBuffer();
 }
 
 export async function renderMesh(triangles: Triangle[], size: 640 | 960) {

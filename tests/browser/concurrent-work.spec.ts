@@ -128,7 +128,10 @@ test('a restricted requester must review changed recommended files and palette b
   await expect(page.getByRole('link', { name: 'Download' })).toHaveCount(0);
   expect((await page.request.get(mesh.downloadUrl!)).status()).toBe(403);
   const previous = await read<RequesterWork>(page, 'requests/mine');
-  await page.getByRole('radio', { name: `PLA · ${palette.color}` }).check();
+  const color = page.getByRole('button', { name: /Color 1/ });
+  await color.click();
+  await page.getByRole('button', { name: `PLA · ${palette.color}` }).click();
+  await page.getByRole('combobox', { name: 'Detail' }).selectOption('fine');
   const changed = await operator.request.put(`${options}/${option.id}`, { data: {
     ...choice, name: newName, selected: [{ ...choice.selected[0], count: 2 }], expectedRevision: (await settings()).revision,
   } });
@@ -143,21 +146,23 @@ test('a restricted requester must review changed recommended files and palette b
   } });
   expect(recolored.status()).toBe(200);
   await submit.click();
-  await expect(page.getByText(/The palette changed/)).toBeVisible();
-  const pine = page.getByRole('radio', { name: `PLA · ${newColor}` });
-  await expect(pine).toBeVisible();
-  await expect(pine).not.toBeChecked();
+  await expect(page.getByText(/Swatch changed/)).toBeVisible();
+  await expect(submit).toBeDisabled();
   expect(await read<RequesterWork>(page, 'requests/mine')).toEqual(previous);
   await select.selectOption({ label: `${newName} (recommended)` });
-  await pine.check();
+  await expect(page.getByText(/The palette changed/)).toBeVisible();
+  await color.click();
+  const pine = page.getByRole('button', { name: `PLA · ${newColor}` });
+  await expect(pine).toHaveAttribute('aria-pressed', 'false');
+  await pine.click();
   const submitted = page.waitForResponse('**/api/requests');
   await submit.click();
   const result = await submitted;
   expect(result.status()).toBe(201);
   const request = (await result.json()).request;
-  expect(request).toMatchObject({ optionName: newName, color: newColor, selected: [] });
+  expect(request).toMatchObject({ optionName: newName, detail: 'fine', selected: [], requestedColors: [{ hex: palette.hex }] });
   const saved = await read<{ request: PrintRequestDetail }>(operator, `requests/${request.id}`);
-  expect(saved.request.selected).toMatchObject([{ versionId: mesh.versionId, count: 2 }]);
+  expect(saved.request.selected).toMatchObject([{ versionId: mesh.versionId, count: 2, colors: [{ swatch: { color: newColor } }] }]);
 });
 
 test('a conflicting printer edit stays blocked until the operator discards the stale draft', async ({ page, operator }) => {

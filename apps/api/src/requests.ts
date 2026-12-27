@@ -11,7 +11,7 @@ import type {
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import { type Pool, type Connection, RequestError, choiceVersionSchema, errorReply, fileAccess, idParams, idSchema, noteSchema,
-  lockSubmission, mutateQueue, normalizeIntent, preferenceSchema, quantitySchema, readQueue, recordProjectSubmission,
+  detailSchema, lockSubmission, mutateQueue, normalizeIntent, preferenceSchema, quantitySchema, readQueue, recordProjectSubmission,
   revisionSchema, selectionSchema, swatchFor, text, uuid,
   withQueueMutation } from './print-core.js';
 import { assertUnchanged, eligibleType, normalizedSelection, optionFor, preflight, projectName, requestFiles, selectionFiles } from './print-files.js';
@@ -21,6 +21,7 @@ import { receipts, registerFulfillments, submissions } from './fulfillments.js';
 type Client = PoolClient;
 type Auth = ReturnType<typeof createAuth>;
 type RequestRow = {
+  detail: PrintRequestSummary['detail'];
   id: string; project_id: string; project_name: string; requester_id: string;
   username: string; role: User['role']; status: PrintRequestStatus; quantity: number;
   material: string | null; color: string | null; notes: string | null;
@@ -169,7 +170,7 @@ async function fileRows(client: Connection, ids: string[]): Promise<Map<string, 
 }
 
 async function summaries(client: Connection, rows: RequestRow[], user: User): Promise<PrintRequestSummary[]> {
-  const files = await fileRows(client, fileAccess(user) ? rows.map((row) => row.id) : []);
+  const files = await fileRows(client, rows.map((row) => row.id));
   return rows.map((row) => ({
     id: row.id, activeAttemptId: row.active_attempt_id, projectId: row.project_id, projectName: row.project_name,
     requester: { id: row.requester_id, username: row.username, role: row.role },
@@ -177,7 +178,10 @@ async function summaries(client: Connection, rows: RequestRow[], user: User): Pr
     preference: row.preference, swatch: row.swatch, optionName: row.option_name,
     submissionId: row.submission_id, profileId: row.profile_id, printer: row.printer,
     variantNote: fileAccess(user) ? row.variant_note : null,
-    color: row.color, notes: row.notes, selected: files.get(row.id) ?? [],
+    detail: row.detail, color: row.color, notes: row.notes, selected: fileAccess(user) ? files.get(row.id) ?? [] : [],
+    ...(!fileAccess(user) && { requestedColors: files.get(row.id)?.flatMap(file => (file.colors ?? []).map(c => ({
+      label: `Color ${c.slot + 1}`, hex: c.hex, special: !c.swatch && !c.keepOriginal,
+    }))) }),
     queuePosition: row.queue_position, createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   }));
@@ -238,10 +242,13 @@ async function queueView(client: Connection, operator: User): Promise<PrintReque
     items: await summaries(client, rows.rows, operator) };
 }
 
-function directConfirmation(input: SubmitPrintRequest) {
+function directConfirmation(input: SubmitPrintRequest, legacy = false) {
   return {
     kind: 'direct', projectId: input.projectId, quantity: input.quantity,
-    ...(input.modelColors && { modelColors: input.modelColors }),
+    ...(input.detail && { detail: input.detail }), ...(input.model && { model: input.model }),
+    ...(input.modelColors && { modelColors: legacy ? input.modelColors : input.modelColors.map(c =>
+      c.kind === 'custom' ? { ...c, hex: c.hex.toUpperCase() } : c)
+      .sort((a, b) => a.versionId.localeCompare(b.versionId) || a.slot - b.slot) }),
     selected: input.selected ? normalizedSelection(input.selected) : null,
     optionId: input.optionId?.toLowerCase() ?? null, optionVersion: input.optionVersion, variantNote: text(input.variantNote),
     preference: input.preference ? normalizeIntent({ ...input, preference: input.preference }).preference : null,
@@ -255,10 +262,11 @@ const modelColorsSchema = {
     type: 'object', additionalProperties: false, required: ['assetId', 'versionId', 'slot', 'kind'],
     properties: {
       assetId: idSchema, versionId: idSchema, slot: { type: 'integer', minimum: 0, maximum: maxModelColors - 1 },
-      kind: { type: 'string', enum: ['swatch', 'custom'] }, swatchId: idSchema, swatchVersion: choiceVersionSchema,
+      kind: { type: 'string', enum: ['swatch', 'custom', 'original'] }, swatchId: idSchema, swatchVersion: choiceVersionSchema,
       hex: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
     },
     oneOf: [
+      { properties: { kind: { const: 'original' } }, maxProperties: 4 },
       { properties: { kind: { const: 'custom' } }, required: ['hex'], maxProperties: 5 },
       { properties: { kind: { const: 'swatch' } }, required: ['swatchId', 'swatchVersion'], maxProperties: 6 },
     ],
@@ -272,11 +280,11 @@ async function submitDirect(pool: Pool, user: User, input: SubmitPrintRequest, r
       // Replays must not re-resolve a changed option or advance the queue revision.
       await lockSubmission(client, user.id, input.submissionKey);
       const [previous] = (await client.query<{ id: string | null; same: boolean; revision: number }>(
-        `SELECT r.id, r.confirmation=$3::jsonb AS same, q.revision
+        `SELECT r.id, r.confirmation IN ($3::jsonb, $4::jsonb) AS same, q.revision
          FROM import_submissions s LEFT JOIN print_requests r ON r.submission_id=s.id
          CROSS JOIN request_queue_state q
          WHERE s.requester_id=$1 AND s.submission_key=$2 AND q.id=1 FOR SHARE OF q`,
-        [user.id, input.submissionKey, directConfirmation(input)],
+        [user.id, input.submissionKey, directConfirmation(input), directConfirmation(input, true)],
       )).rows;
       if (previous) {
         if (!previous.id || !previous.same) throw new RequestError(409, 'Submission key already used for different content');
@@ -305,9 +313,12 @@ export async function createRequest(
 ) {
   const name = await projectName(client, input.projectId, true);
   const option = await optionFor(client, input);
-  const selected = input.selected ?? option?.selected;
+  const selected = input.model ? [{ assetId: input.model.id, versionId: input.model.printVersion }] : input.selected ?? option?.selected;
   if (!selected) throw new RequestError(400, 'Choose exact files or a named option');
   const files = await selectionFiles(client, input.projectId, selected, true);
+  if (input.model && files.some(f => f.kind !== 'mesh' || !['.3mf', '.stl'].includes(f.extension.toLowerCase()))) {
+    throw new RequestError(400, 'Choose a printable model.');
+  }
   if (fulfillment) assertUnchanged(fulfillment.files, files);
   const colors = new Map<string, RequestedColor[]>();
   for (const choice of input.modelColors ?? []) {
@@ -318,9 +329,10 @@ export async function createRequest(
       throw new RequestError(400, 'Choose each color once for a selected model and version.');
     }
     const stock = choice.kind === 'swatch' ? await swatchFor(client, choice) : null;
-    const hex = choice.kind === 'custom' ? choice.hex.toUpperCase() : stock?.hex;
+    const hex = choice.kind === 'original' ? part.hex : choice.kind === 'custom' ? choice.hex.toUpperCase() : stock?.hex;
     if (!hex) throw new RequestError(409, 'Choose an available model color.');
-    mapped.push({ slot: choice.slot, label: part.label, original: part.hex, swatch: stock, hex });
+    mapped.push({ slot: choice.slot, label: part.label, original: part.hex, swatch: stock, hex,
+      ...(choice.kind === 'original' && { keepOriginal: true }) });
     colors.set(choice.assetId, mapped);
   }
   const swatch = fulfillment ? fulfillment.swatch : await swatchFor(client, input.preference);
@@ -336,12 +348,13 @@ export async function createRequest(
   await client.query(
     `INSERT INTO print_requests
        (id, project_id, project_name, requester_id, status, quantity, material, color, notes, preference,
-        swatch, variant_note, option_name, submission_id, confirmation)
-     VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+        swatch, variant_note, option_name, submission_id, confirmation, detail)
+     VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
     [id, input.projectId, name, fulfillment?.requesterId ?? user.id, input.quantity,
       swatch?.material ?? text(input.material), swatch?.color ?? text(input.color), text(input.notes),
       input.preference ?? null, swatch, text(input.variantNote) ?? option?.variantNote ?? null,
-      option?.name ?? null, submissionId ?? null, confirmation ?? null],
+      option?.name ?? (input.model ? files[0].name.replace(/\.(stl|3mf)$/i, '') : null), submissionId ?? null, confirmation ?? null,
+      input.detail ?? 'operator'],
   );
   for (const file of files) {
     await client.query(
@@ -379,7 +392,9 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
         projectId: { type: 'string', pattern: projectIdPattern }, submissionKey: idSchema,
         selected: selectionSchema, optionId: idSchema, optionVersion: choiceVersionSchema, variantNote: noteSchema,
         preference: preferenceSchema, quantity: quantitySchema,
-        modelColors: modelColorsSchema,
+        modelColors: modelColorsSchema, detail: detailSchema,
+        model: { type: 'object', additionalProperties: false, required: ['id', 'printVersion'],
+          properties: { id: idSchema, printVersion: idSchema } },
         material: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
         color: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
         notes: noteSchema,
@@ -389,8 +404,12 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
     const input = request.body;
     const user = auth.currentUser(request);
     if (!isProjectId(input.projectId)) return reply.code(400).send({ error: 'Invalid project ID' });
-    if (!fileAccess(user) && (input.selected || input.modelColors || !input.optionId)) {
+    if (!fileAccess(user) && (input.selected || (!input.model && !input.optionId) ||
+      (!input.model && input.modelColors && !input.optionVersion))) {
       return reply.code(403).send({ error: 'Choose a named print option or ask the operator to select files' });
+    }
+    if (input.model && (input.selected || input.optionId || input.optionVersion)) {
+      return reply.code(400).send({ error: 'Choose a model or a print option, not both.' });
     }
     if (input.preference && (input.material || input.color)) {
       return reply.code(400).send({ error: 'Choose one print preference instead of entering material or color' });

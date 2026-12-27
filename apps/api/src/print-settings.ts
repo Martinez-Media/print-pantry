@@ -211,7 +211,8 @@ export function registerPrintSettings(server: FastifyInstance, pool: Pool, auth:
         ) AS available FROM print_options o WHERE project_id=$1 ORDER BY is_default DESC, name`, [projectId],
       );
       return { revision, items: result.rows.map(option => ({
-        ...option, version: optionVersion(option), ...(!showFiles && { selected: [], variantNote: null }),
+        ...option, version: optionVersion(option), ...(!showFiles && { selected: [], variantNote: null,
+          models: option.available ? option.selected.map(({ assetId, versionId }) => ({ id: assetId, versionId })) : [] }),
       })) };
     });
   });

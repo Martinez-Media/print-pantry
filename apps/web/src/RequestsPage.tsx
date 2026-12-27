@@ -8,6 +8,8 @@ import type {
 } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl, useResource } from './api.js';
 import { preferenceName } from './PrintChoices.js';
+import { detailNames } from '@print-pantry/contracts';
+import { PreparePrint } from './PreparePrint.js';
 import { formatDate, FulfillmentReview, JobHeader } from './PrintOperations.js';
 import { PrinterStatusPanel } from './PrinterStatus.js';
 import { QueueViews } from './Workshop.js';
@@ -183,12 +185,18 @@ function RequestCard({
           {!isOperator && <p>{blocked && active ? 'An operator needs to check the files.' : nextStep[request.status]}</p>}
         </div>
       </JobHeader>
+      {request.detail && request.detail !== 'operator' && <p>Detail: <strong>{detailNames[request.detail]}</strong></p>}
+      {!sourceAccess && request.optionName && <p>{request.optionName}</p>}
+      {!sourceAccess && !!request.requestedColors?.length && <div className="requested-colors">
+        {request.requestedColors.map((color, i) => <div key={i}><span className="swatch-dot" style={{ backgroundColor: color.hex }} />
+          {color.label} · {color.special && 'Special request · '}{color.hex}</div>)}
+      </div>}
       {hasColors && <div className="requested-colors">
         <strong>Model colors</strong>
         {request.selected.map(file => file.colors?.map(color => <div key={`${file.versionId}:${color.slot}`}>
           <span className="swatch-dot" style={{ backgroundColor: color.hex }} aria-hidden />
           <span>{file.relativePath || file.name} / {color.label}: {color.swatch
-            ? `${color.swatch.material} · ${color.swatch.color}` : 'Special request'} {color.hex}</span>
+            ? `${color.swatch.material} · ${color.swatch.color}` : color.keepOriginal ? 'Original' : 'Special request'} {color.hex}</span>
         </div>))}
       </div>}
       {active && blocked && <div className="source-warning" role="status">
@@ -210,6 +218,8 @@ function RequestCard({
               : printerUnavailable && <small>Choose an available printer or clear the assignment.</small>}
           </>}
       </div>}
+      {isOperator && status === 'queued' && request.printer && !blocked && !changedPrinter && !printerUnavailable &&
+        <PreparePrint request={request} />}
       <div className="job-tools" role="group" aria-label="Request tools">
         <button type="button" aria-expanded={panel === 'files'} aria-controls={panelId}
           onClick={() => setPanel(panel === 'files' ? undefined : 'files')}>

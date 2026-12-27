@@ -1,0 +1,96 @@
+.project-detail .request-form-card:has(.print-model) { max-width: 68rem; }
+.request-form > .model-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+}
+.model-controls label { flex: 1 1 14rem; }
+.model-controls p { flex-basis: 100%; }
+.model-picker:has(.model-list) { flex-basis: 100%; }
+.model-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  margin-top: .75rem;
+  gap: .75rem;
+}
+.model-list > label, .model-list > button, .model-list p, .detail-hint,
+.project-detail .print-choices > label:has(input:not([type])) { grid-column: 1 / -1; }
+.model-list > label, .slot-choices label, .slot-choices > div, .slot-actions, .model-views {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.model-list input { flex: 1; }
+.model-list details { font-size: .85rem; overflow-wrap: anywhere; }
+.model-list details button { display: block; min-height: 44px; text-align: left; }
+.model-tile, .model-views button, .slot-row, .slot-choices > div button {
+  color: var(--green-dark);
+  background: transparent;
+  border: 0;
+  border-radius: .4rem;
+  cursor: pointer;
+  min-height: 44px;
+  padding: .45rem;
+  font: inherit;
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.model-tile { width: 100%; text-align: start; }
+.model-tile span { display: grid; place-items: center; aspect-ratio: 4/3; margin-bottom: .35rem; }
+.model-tile img, .print-picture > img { width: 100%; height: 100%; object-fit: contain; }
+.model-tile:hover, .slot-row:hover, .model-views button:hover, .slot-choices > div button:hover,
+.slot-row[aria-expanded=true], .model-views [aria-pressed=true], .slot-choices > div [aria-pressed=true] { background: var(--sage); }
+.model-views [aria-pressed=true], .slot-choices > div [aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--green); }
+.print-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(20rem, 1fr);
+  gap: clamp(1rem, 3vw, 2rem);
+  align-items: start;
+}
+.print-visual { position: sticky; top: 1rem; }
+.print-picture { display: grid; place-items: center; background: var(--cream); border-radius: .65rem; }
+.print-picture > canvas, .print-picture > img { max-height: 52vh; width: 100%; object-fit: contain; }
+.print-picture .mesh-viewer { width: 100%; }
+.model-views { justify-content: center; gap: .25rem; margin-top: .4rem; }
+.model-views button { text-transform: capitalize; }
+.model-config h3 { margin: 0 0 .65rem; font: 600 1.4rem/1.25 var(--serif); overflow-wrap: anywhere; }
+.model-config .slot-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: .3rem; }
+.model-config .slot-list legend { font: 600 1.4rem/1.25 var(--serif); }
+.slot-row, .slot-choices button, .model-tile { scroll-margin-block: 5rem; }
+.detail-hint, .slot-list p, .slot-row small { font-size: .85rem; color: var(--muted); line-height: 1.45; }
+.slot-item { border-bottom: 1px solid var(--line); }
+.slot-row {
+  display: grid;
+  width: 100%;
+  align-items: center;
+  text-align: start;
+  grid-template-columns: auto minmax(0, .65fr) auto auto minmax(0, 1.3fr) auto;
+  gap: .45rem;
+}
+.slot-row small { display: block; }
+.slot-row .swatch-dot, .slot-choices .swatch-dot { width: 1.35rem; height: 1.35rem; }
+.slot-choices { padding-block: .4rem; }
+.slot-choices button, .slot-actions button { min-height: 44px; }
+.slot-choices > div { gap: .15rem; margin-bottom: .5rem; }
+.slot-choices > div button { display: inline-flex; gap: .35rem; align-items: center; }
+.slot-actions { justify-content: space-between; }
+@media (min-width: 761px) {
+  #project-request .request-form:has(.print-model) .print-preferences {
+    grid-template-columns: minmax(0, 1.1fr) minmax(20rem, 1fr);
+    column-gap: clamp(1rem, 3vw, 2rem);
+  }
+  #project-request .request-form:has(.print-model) .print-summary { display: flex; gap: .8rem; align-items: center; }
+  #project-request .print-summary p + p { margin-top: 0; }
+}
+@media (max-width: 760px) {
+  .print-model { grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+  .print-visual { position: static; }
+  .print-picture > canvas, .print-picture > img { max-height: 33vh; }
+  #project-request button[type=submit] {
+    position: sticky;
+    bottom: max(.5rem, env(safe-area-inset-bottom));
+    z-index: 1;
+    box-shadow: 0 .6rem 0 var(--paper), 0 0 0 .35rem var(--paper);
+  }
+}

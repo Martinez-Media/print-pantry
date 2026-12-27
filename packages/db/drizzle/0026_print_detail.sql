@@ -1,0 +1,1 @@
+ALTER TABLE "print_requests" ADD COLUMN "detail" text DEFAULT 'operator' NOT NULL;

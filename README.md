@@ -312,8 +312,11 @@ Requester notes appear on the job. Use **Files** to review exact versions,
 with an approval or other status change.
 Project tabs and queue history can be bookmarked. Bookmarks do not save form inputs.
 
-Choose an operator-defined print option, explicitly select current managed
-mesh, source or print files, or leave file choice to the operator. Each
+Use **Choose a model** to browse by picture, keep a recommended set, or
+leave the choice to the operator. A single model can be selected automatically;
+a 3MF is preferred over an equivalent STL, not over unrelated designs.
+Operators can mark a recommended set in **Manage**. Trusted accounts can
+also choose exact managed files. Each
 selection records a count per set (1–100, default 1); quantity is the number
 of sets (1–100). A request retains the exact selected
 asset and version IDs, a source-file metadata snapshot, and its preferences
@@ -325,6 +328,22 @@ bytes changed without a rescan, even when file size and modification time
 appear unchanged. Offline or partial NAS scans
 do not erase requests or history. Print Pantry tracks decisions only: opening
 or downloading a file remains a separate, manual slicer workflow.
+
+**Request** shows the selected model and its colors without requiring a
+source download. Change a color, keep the original or explicitly apply close
+matches from offered stock. Examples on uncolored parts are not inventoried
+filaments. **Detail** is a preference, not a guaranteed nozzle or print time.
+
+After approval and assignment, **Prepare print** reviews the current job and
+suggests only exact material/color matches from fresh loaded AMS slots. For
+an X1C or X1 Carbon named printer, download a separate Bambu Studio project
+from a supported Bambu 3MF or up to 16 STLs (64 MiB total). Standard, Fine
+and Ultra-fine start at 0.20, 0.12 and 0.08 mm layers. The operator confirms
+settings and quantity locally. Choose or confirm a color for every unresolved
+part before export; example colors never trigger AMS suggestions. Recheck plate layout, filament profiles,
+purging and supports: custom process settings and toolpaths are not copied.
+If the model or assignments cannot be converted safely, use the originals.
+Print Pantry never slices, loads filament or sends a print.
 
 **Track this print** opens the exact print, even if files still need to be
 chosen. A submitted link and its later print share a tracking destination.
@@ -360,11 +379,13 @@ shows read-only printer reports under your operator sign-in.
 
 The backend serves the following authenticated routes without `/api`; Vite
 rewrites the browser's `/api` prefix. `POST /requests` accepts `projectId`,
-`selected: [{assetId, versionId, count?}]` or `optionId` with `optionVersion`, `quantity`, and optional
-`variantNote`, `preference`, `modelColors` and `notes`. With source access,
+`model: {id, printVersion}`, `selected: [{assetId, versionId, count?}]` (source
+access only) or `optionId` with `optionVersion`, `quantity`, and optional
+`detail`, `variantNote`, `preference`, `modelColors` and `notes`. For a selected model
 send up to 64 overrides as `{assetId, versionId, slot, kind: "swatch",
 swatchId, swatchVersion}` or `{assetId, versionId, slot, kind: "custom",
-hex: "#RRGGBB"}`. Each slot must belong to a selected file version and occur
+hex: "#RRGGBB"}` or `{assetId, versionId, slot, kind: "original"}`.
+Each slot must belong to a selected file version and occur
 only once. The queue snapshots the original color, label and chosen color
 on that file; these choices take precedence over the request default.
 If both option and files are supplied

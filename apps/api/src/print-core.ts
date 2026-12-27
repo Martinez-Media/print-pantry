@@ -3,6 +3,7 @@ import type { FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
 import { transaction, type createPool } from '@print-pantry/db';
 import type { PrintIntent, PrintPreference, PrintSwatch } from '@print-pantry/contracts';
+import { printDetails } from '@print-pantry/contracts';
 import type { User } from './auth.js';
 import { libraryError } from './catalog.js';
 
@@ -33,9 +34,10 @@ export const preferenceSchema = {
     { properties: { kind: { const: 'special' } }, required: ['description'], maxProperties: 2 },
   ],
 } as const;
+export const detailSchema = { type: 'string', enum: printDetails } as const;
 export const intentSchema = {
   type: 'object', additionalProperties: false, required: ['quantity', 'preference'],
-  properties: { quantity: quantitySchema, preference: preferenceSchema, variantNote: noteSchema },
+  properties: { quantity: quantitySchema, preference: preferenceSchema, variantNote: noteSchema, detail: detailSchema },
 } as const;
 
 export class RequestError extends Error {
@@ -61,8 +63,8 @@ export function fileAccess(user: User) {
   return user.role === 'operator' || user.canAccessSourceFiles;
 }
 
-export function normalizeIntent({ quantity, preference, variantNote }: PrintIntent): PrintIntent {
-  return { quantity, variantNote: text(variantNote), preference: preference.kind === 'special'
+export function normalizeIntent({ quantity, preference, variantNote, detail }: PrintIntent): PrintIntent {
+  return { quantity, ...(detail && { detail }), variantNote: text(variantNote), preference: preference.kind === 'special'
     ? { kind: 'special', description: preference.description.trim() } : preference };
 }
 

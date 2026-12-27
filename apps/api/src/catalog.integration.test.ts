@@ -183,6 +183,22 @@ describe('authenticated catalog and local files', () => {
     const submit = (payload: object) => server.inject({ method: 'POST', url: '/requests', headers, payload });
     try {
       expect((await submit({ ...input, selected })).statusCode).toBe(403);
+      const model = { id: mesh.id, printVersion: mesh.printVersion };
+      const url = `/catalog/assets/${mesh.id}/print-preview?versionId=${mesh.printVersion}`;
+      const preview = await server.inject({ url, headers });
+      expect(preview.statusCode, preview.body.slice(0, 90)).toBe(200);
+      expect(Object.keys(preview.json()).sort()).toEqual(['mask', 'palette', 'view']);
+      expect(preview.json().palette[0]).toMatchObject({ label: 'Color 1' });
+      expect((await sharp(Buffer.from(preview.json().mask, 'base64')).metadata()).width).toBe(640);
+      expect((await server.inject({ url: url.replace(mesh.printVersion, randomUUID()), headers })).statusCode).toBe(410);
+      const modelColors = [{ assetId: mesh.id, versionId: mesh.versionId, slot: 0, kind: 'original' }];
+      const print = await submit({ ...input, model, modelColors, detail: 'fine' });
+      expect(print.statusCode, print.body).toBe(201);
+      expect(print.json().request).toMatchObject({ selected: [], detail: 'fine', requestedColors: [
+        { label: 'Color 1', hex: preview.json().palette[0].hex, special: false },
+      ] });
+      expect(print.body).not.toContain(mesh.versionId);
+      expect((await submit({ ...input, model: { ...model, printVersion: randomUUID() } })).statusCode).toBe(410);
       const option = (await pool.query<{ id: string }>(
         'INSERT INTO print_options (project_id,name,is_default,selected,variant_note) VALUES ($1,$2,true,$3,$4) RETURNING id',
         [id, 'Standard set', JSON.stringify(selected), 'Private option note'],
@@ -300,7 +316,7 @@ describe('authenticated catalog and local files', () => {
       const bytes = gunzipSync(colored.rawPayload);
       const offset = 4 + bytes.readUInt32LE();
       expect(JSON.parse(bytes.subarray(4, offset).toString()).palette).toEqual([
-        { label: 'Filament 2', hex: '#F03045' }, { label: 'Filament 1', hex: '#000000' },
+        { label: 'Filament 2', hex: '#F03045', filament: 2 }, { label: 'Filament 1', hex: '#000000', filament: 1 },
       ]);
       expect([...bytes.subarray(offset, offset + 2)]).toEqual([0, 1]);
       expect(bytes.length - offset).toBe(2 * 73);

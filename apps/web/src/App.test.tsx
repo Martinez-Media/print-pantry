@@ -702,7 +702,39 @@ it('refreshes a rejected version without silently selecting the replacement or l
   expect(JSON.parse(String(last?.init?.body)).selected).toEqual([{ assetId: 'asset-2', versionId: 'version-new' }]);
 });
 
-it('inspects a model separately, adds it explicitly, then clears exact files on switching modes', async () => {
+it('lets a requester customize a painted model without exposing its source or changing the other colors', async () => {
+  const { calls, fetchMock } = await signIn('requester', { restricted: true });
+  const fallback = fetchMock.getMockImplementation()!;
+  const files = detail.files.slice(0, 2).map((f, i) => ({ ...f, name: i ? 'SmallFlower.stl' : 'TallFlowerPainted.3mf',
+    extension: i ? '.stl' : '.3mf', printVersion: f.versionId, geometryUrl: null, downloadUrl: null }));
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === '/api/catalog/projects/desk-organizer') return jsonResponse({ project: { ...detail, files } });
+    if (String(url).includes('/print-preview?')) return jsonResponse({ view: 'front', mask: '', palette: [
+      { label: 'Color 1', hex: '#708071', material: 'PETG' }, { label: 'Color 2', hex: '#EF0000', material: 'PLA' },
+    ] });
+    return fallback(url, init);
+  });
+  await openDesk();
+  projectTab('Request');
+  fireEvent.click(screen.getByText('Choose a model'));
+  fireEvent.click(screen.getByText('Tall Flower Painted'));
+  fireEvent.click(await screen.findByText('Color 1'));
+  fireEvent.click(screen.getByText(/Keep original/));
+  expect(screen.queryByText(/Use closest available/)).toBeNull();
+  fireEvent.click(screen.getByText('Reset colors'));
+  fireEvent.click(screen.getByText('Use closest available (1)'));
+  expect(screen.queryByRole('button', { name: /Rotate in 3D/ })).toBeNull();
+  expect(screen.queryByText('Material and color')).toBeNull();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Detail' }), { target: { value: 'fine' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
+  await screen.findByText('Print request submitted');
+  const payload = JSON.parse(String(calls.find(c => c.path === '/api/requests')?.init?.body));
+  expect(payload).toMatchObject({ model: { id: 'asset-2', printVersion: 'version-2' }, detail: 'fine',
+    modelColors: [{ slot: 0, kind: 'swatch', swatchId: 'sage', swatchVersion: 'sage-v1' }, { slot: 1, kind: 'original' }] });
+  expect(payload).not.toHaveProperty('selected');
+});
+
+it('preserves an exact-file draft without submitting it when the operator chooses', async () => {
   const { calls } = await signIn('operator');
   await openDesk();
   fireEvent.change(screen.getByLabelText('3D model'), { target: { value: 'asset-10' } });
@@ -716,8 +748,8 @@ it('inspects a model separately, adds it explicitly, then clears exact files on 
   expect(summary.textContent).not.toContain('part-2.stl');
   fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'operator' } });
   chooseFiles();
-  expect(screen.getByRole('checkbox', { name: /part-10/ })).toHaveProperty('checked', false);
-  expect(screen.getByRole('button', { name: 'Submit print request' })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('checkbox', { name: /part-10/ })).toHaveProperty('checked', true);
+  expect(screen.getByRole('button', { name: 'Submit print request' })).toHaveProperty('disabled', false);
   fireEvent.change(screen.getByLabelText('Print option'), { target: { value: 'operator' } });
   fireEvent.click(screen.getByRole('button', { name: 'Submit print request' }));
   expect((await screen.findByRole('link', { name: 'Track this print' })).getAttribute('href')).toBe('/queue#submission-pending-1');

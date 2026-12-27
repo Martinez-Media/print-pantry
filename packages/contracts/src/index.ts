@@ -8,13 +8,31 @@ export const meshMediaType = 'application/vnd.print-pantry.mesh';
 // uint32 LE palette JSON length, UTF-8 palette, one slot byte per face, then the usual doubles.
 export const colorMeshMediaType = 'application/vnd.print-pantry.mesh-colors';
 export const maxModelColors = 64;
-export type ModelColor = { label: string; hex: string };
+export type ModelColor = { label: string; hex: string; filament?: number; material?: string; suggested?: boolean };
 export type MeshColors = { palette: ModelColor[]; slots: number[]; approximate?: boolean };
 export const previewColors = ['#86A68D', '#D47A37', '#5175AB', '#C45266', '#D7B747', '#8B6BAA', '#239B9A', '#63646A'];
 export type ModelColorChoice = { assetId: string; versionId: string; slot: number } & (
-  { kind: 'swatch'; swatchId: string; swatchVersion: string } | { kind: 'custom'; hex: string }
+  { kind: 'swatch'; swatchId: string; swatchVersion: string } | { kind: 'custom'; hex: string } | { kind: 'original' }
 );
-export type RequestedColor = ModelColor & { slot: number; original: string; swatch: PrintSwatch | null };
+export type RequestedColor = ModelColor & { slot: number; original: string; swatch: PrintSwatch | null; keepOriginal?: boolean };
+export const printDetails = ['operator', 'standard', 'fine', 'ultra'] as const;
+export type PrintDetail = typeof printDetails[number];
+export const detailNames: Record<PrintDetail, string> = {
+  operator: 'Best for this model', standard: 'Standard', fine: 'Fine', ultra: 'Ultra-fine',
+};
+export interface PrintPreparation {
+  printer: Printer;
+  jobName: string;
+  revision: string;
+  detail: PrintDetail;
+  nozzle: number;
+  layerHeight: number;
+  warnings: string[];
+  files: { assetId: string; name: string; slots: {
+    slot: number; label: string; hex: string; needsColor?: boolean; material: string | null; ams: { unit: number; slot: number } | null;
+  }[] }[];
+  canExport: boolean;
+}
 
 export type AiProviderKind = 'openai' | 'copilot';
 export type AiModel = { id: string; name: string; vision: boolean | null };
@@ -328,6 +346,7 @@ export interface CatalogProjectSummary {
 }
 
 export interface CatalogFile {
+  printVersion?: string;
   id: string;
   versionId: string | null;
   name: string;
@@ -390,6 +409,7 @@ export type PrintPreference = { kind: 'operator' } | { kind: 'swatch'; swatchId:
   { kind: 'special'; description: string };
 
 export interface PrintIntent {
+  detail?: PrintDetail;
   quantity: number;
   preference: PrintPreference;
   variantNote?: string | null;
@@ -411,6 +431,7 @@ export interface PrintRequestSelection {
 }
 
 export interface PrintOption {
+  models?: { id: string; versionId: string }[];
   id: string;
   version: string;
   projectId: string;
@@ -422,6 +443,8 @@ export interface PrintOption {
 }
 
 export interface SubmitPrintRequest {
+  detail?: PrintDetail;
+  model?: { id: string; printVersion: string };
   modelColors?: ModelColorChoice[];
   projectId: string;
   submissionKey?: string;
@@ -437,6 +460,8 @@ export interface SubmitPrintRequest {
 }
 
 export interface PrintRequestSummary {
+  detail?: PrintDetail;
+  requestedColors?: { label: string; hex: string; special: boolean }[];
   id: string;
   activeAttemptId: string | null;
   projectId: string;
