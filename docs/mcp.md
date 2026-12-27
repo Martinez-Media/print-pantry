@@ -60,15 +60,22 @@ via `prints.work` and approves with `prints.transition`. Approval assigns
 the sole printer marked available for jobs, if there is exactly one. MCP changes the
 application queue; it does not send jobs or commands to the printer.
 
-`prints.submit` accepts optional `modelColors` for accounts with source
-access. Use only zero-based slots from the exact version's 3D preview;
+`prints.submit` accepts `model: {id, printVersion}` for a current catalog
+STL or 3MF, or a named option. Arbitrary `selected` files still require
+source access. `prints.submit` and `prints.submit_fulfillment` accept optional
+`detail` (`operator`, `standard`, `fine`, `ultra`). For `modelColors`,
+use only zero-based slots from the exact version's preview;
 do not guess a slot from a thumbnail or assume it is an AMS tray number.
 Supply `assetId`, `versionId`, `slot`, and either `kind: "swatch"` with
-`swatchId` and `swatchVersion` from `prints.settings`, or `kind: "custom"`
+`swatchId` and `swatchVersion` from `prints.settings`, `kind: "original"`, or `kind: "custom"`
 with `hex: "#RRGGBB"` for a special request. The same choices must be
 included on retries. `prints.get` returns the saved mappings in
-`selected[].colors` when source access is allowed. Geometry stays binary
-and outside the JSON adapter.
+`selected[].colors` when source access is allowed. Request-only users see
+`requestedColors` without source paths or internal part names.
+`prints.preparation` lets operators review assigned, approved jobs, including
+current matching AMS slots and suggested slicing settings. It has no printer
+side effects. Fixed-angle color masks, geometry and the confirmed 3MF download
+are browser-only and outside the JSON adapter.
 
 To create a working folder, call `workspace.get`, then `workspace.enable`
 with the returned revision. The workspace must be enabled in the deployment.

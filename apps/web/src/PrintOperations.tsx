@@ -6,6 +6,7 @@ import type { CatalogProjectDetail, ConfirmFulfillment, PendingFulfillment, Prin
 import { ApiError, apiRequest, errorMessage, useResource } from './api.js';
 import { preferenceName } from './PrintChoices.js';
 import { GalleryPreview } from './ProjectPreview.js';
+import { detailNames } from '@print-pantry/contracts';
 
 function FileCounts({ project, selected, onChange, thumbnails = false }: {
   project: Pick<CatalogProjectDetail, 'files'>; selected: PrintRequestSelection[]; onChange: (s: PrintRequestSelection[]) => void;
@@ -233,6 +234,7 @@ export function FulfillmentReview({ item, revision, userId, linked, onWithdraw, 
           : 'Choose the files before approving this print.'}</p>
       </div>
     </JobHeader>
+    {item.print.detail && item.print.detail !== 'operator' && <p>Detail: {detailNames[item.print.detail]}</p>}
     {item.print.variantNote && <p>{item.print.variantNote}</p>}
     {item.profileId && <p>Profile {item.profileId}</p>}
     {waiting && !closed && revision !== undefined && <Link to="/imports">Review model links</Link>}

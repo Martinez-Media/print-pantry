@@ -5,7 +5,9 @@ import { RequestsPage } from './RequestsPage.js';
 import { useCatalog } from './useCatalog.js';
 import { FilePreview, GalleryPreview, ProjectPreview } from './ProjectPreview.js';
 import type { ColorEdit, ModelPaletteState } from './ModelPalette.js';
-import { maxModelColors } from '@print-pantry/contracts';
+import { detailNames, maxModelColors, type ModelColor, type ModelColorChoice } from '@print-pantry/contracts';
+import { ModelPicker, PrintModel } from './PrintModel.js';
+import { modelGroups, modelName, primaryModel } from './print-models.js';
 import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
 import { ProjectFileEditor } from './ProjectFileEditor.js';
@@ -200,12 +202,20 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
   const options = useResource<{ revision: number; items: PrintOption[] }>(`/api/projects/${encodeURIComponent(project.id)}/print-options`, fileRevision);
   const settings = usePrintSettings();
   const [choice, setChoice] = useState<string | null>(null);
-  const mode = choice ?? options.data?.items.find(o => o.isDefault && o.available)?.id ?? 'operator';
+  const groups = modelGroups(selectableFiles);
+  const primary = primaryModel(groups);
+  const mode = choice ?? options.data?.items.find(o => o.isDefault && o.available)?.id ??
+    (options.data && primary ? `model:${primary.versionId}` : 'operator');
+  const model = selectableFiles.find(file => file.printVersion && `model:${file.printVersion}` === mode);
   const option = options.data?.items.find(o => o.id === mode && o.available);
-  const needsChoice = mode === 'files' ? !sourceAccess || !selectableFiles.length : mode !== 'operator' && !option;
+  const needsChoice = mode === 'files' ? !sourceAccess || !selectableFiles.length : mode !== 'operator' && !option && !model;
   const waiting = !options.data && !options.error && choice === null;
   const [intent, setIntent] = useState(defaultIntent);
   const [colorEdits, setColorEdits] = useState<ColorEdit[]>([]);
+  const [palettes, setPalettes] = useState(new Map<string, ModelColor[] | null>());
+  const rememberPalette = useCallback((version: string, colors: ModelColor[] | null) => {
+    setPalettes(previous => new Map(previous).set(version, colors));
+  }, []);
   const submission = useSubmissionKey();
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
@@ -215,7 +225,13 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
   const selectedFiles = selectableFiles.filter(file => versions.get(file.id) === file.versionId);
   const changedFiles = mode === 'files' && selectedFiles.length !== versions.size;
   const selected: PrintRequestSelection[] = selectedFiles.map(file => ({ assetId: file.id, versionId: file.versionId! }));
-  const swatch = chosenSwatch(intent.preference, settings.data);
+  const optionModels = option?.models ?? option?.selected.map(s => ({ id: s.assetId, versionId: s.versionId }));
+  const models = model ? [model] : mode === 'files' ? selectedFiles.filter(f => f.printVersion) :
+    selectableFiles.filter(f => optionModels?.some(m => m.id === f.id && m.versionId === f.printVersion));
+  const configured = mode !== 'files' && models.length > 0 && models.length <= 4 &&
+    models.length === (model ? 1 : optionModels?.length);
+  const preference = configured ? { kind: 'operator' as const } : intent.preference;
+  const swatch = chosenSwatch(preference, settings.data);
   const palette: ModelPaletteState = {
     edits: colorEdits, swatches: settings.data?.swatches ?? [], defaultHex: swatch?.hex, busy,
     change(version, slot, edit) {
@@ -226,12 +242,22 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
     },
   };
   const requestedColors = mode === 'operator' ? [] : colorEdits.filter(({ choice }) =>
-    (option?.selected ?? selected).some(item => item.assetId === choice.assetId && item.versionId === choice.versionId));
+    models.some(f => f.id === choice.assetId && f.versionId === choice.versionId) ||
+    (!model && (option?.selected ?? selected).some(item => item.assetId === choice.assetId && item.versionId === choice.versionId)));
+  const modelColors: ModelColorChoice[] = requestedColors.map(edit => edit.choice);
+  if (configured) for (const file of models) {
+    const versionId = file.printVersion!;
+    palettes.get(versionId)?.forEach((part, slot) => {
+      if (modelColors.length < maxModelColors && !part.suggested && !modelColors.some(c => c.versionId === versionId && c.slot === slot)) {
+        modelColors.push({ assetId: file.id, versionId, slot, kind: 'original' });
+      }
+    });
+  }
   const invalidColors = requestedColors.some(({ choice }) => choice.kind === 'swatch' && !chosenSwatch(choice, settings.data));
   const colorSummary = requestedColors.map(({ choice, description, label }) =>
     `${printFiles.find(file => file.id === choice.assetId)?.name} / ${label}: ${description}`);
-  const changedSwatch = intent.preference.kind === 'swatch' && !swatch;
-  const material = changedSwatch ? 'Choose a color again' : preferenceName(intent.preference, swatch).trim() || 'Describe your material or color';
+  const changedSwatch = preference.kind === 'swatch' && !swatch;
+  const material = changedSwatch ? 'Choose a color again' : preferenceName(preference, swatch).trim() || 'Describe your material or color';
   const filesById = new Map(selectableFiles.map(file => [file.id, file]));
   const outdatedOption = sourceAccess && option?.selected.some(s => filesById.get(s.assetId)?.versionId !== s.versionId);
   const parts = sourceAccess ? (option?.selected ?? selected).map(({ assetId, versionId, count = 1 }) => {
@@ -241,15 +267,17 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
   }) : [];
   const print = waiting ? 'Loading print options…' : needsChoice ? 'Choose a print option'
     : mode === 'operator' ? 'Operator chooses files'
+    : model ? modelName(model)
     : [option?.name, ...parts].filter(Boolean).join(' · ') || 'Choose at least one file';
   const quantity = Number.isInteger(intent.quantity) && intent.quantity >= 1 && intent.quantity <= 100
     ? `${intent.quantity} ${intent.quantity === 1 ? 'copy' : 'copies'}` : 'Enter 1–100 copies';
-  const summary = [project.name, quantity, print, `${requestedColors.length ? 'Default material' : 'Material'}: ${material}`,
-    ...colorSummary, intent.variantNote?.trim() || option?.variantNote]
+  const summary = [project.name, quantity, print, intent.detail && detailNames[intent.detail],
+    configured ? undefined : `${requestedColors.length ? 'Default material' : 'Material'}: ${material}`,
+    ...(configured ? requestedColors.map(edit => `${edit.label}: ${edit.description}`) : colorSummary), intent.variantNote?.trim() || option?.variantNote]
     .filter(Boolean).join(' · ');
   const next = mode === 'operator' ? 'An operator will choose the files and review your print.' : 'An operator will review the print.';
   const blocked = busy || needsChoice || waiting || !project.available || changedFiles || changedSwatch || outdatedOption ||
-    invalidColors || requestedColors.length > maxModelColors ||
+    invalidColors || modelColors.length > maxModelColors || (configured && models.some(f => !palettes.has(f.printVersion!))) ||
     (mode === 'files' && !selected.length);
 
   useEffect(() => {
@@ -258,7 +286,6 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
 
   function chooseMode(value: string) {
     setChoice(value);
-    if (value !== 'files') setVersions(new Map());
     setError('');
   }
 
@@ -282,7 +309,7 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
     setBusy(true);
     setError('');
     try {
-      const body = { ...intent, projectId: project.id, ...(notes.trim() ? { notes: notes.trim() } : {}) };
+      const body = { ...intent, preference, projectId: project.id, ...(notes.trim() ? { notes: notes.trim() } : {}) };
       if (mode === 'operator') {
         const payload: SubmitFulfillment = { ...body, submissionKey: submission.keyFor(body) };
         const { submission: saved } = await apiRequest<{ submission: PendingFulfillment }>('/api/fulfillments', {
@@ -292,8 +319,9 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
           summary, notes: body.notes, next: saved.withdrawnAt ? 'This request was withdrawn.'
           : saved.printRequestId ? 'Files confirmed. Check the latest status below.' : next });
       } else {
-        const payload: SubmitPrintRequest = { ...body, ...(option ? { optionId: option.id, optionVersion: option.version } : { selected }),
-          ...(requestedColors.length && { modelColors: requestedColors.map(edit => edit.choice) }) };
+        const payload: SubmitPrintRequest = { ...body, ...(option ? { optionId: option.id, optionVersion: option.version }
+          : model ? { model: { id: model.id, printVersion: model.printVersion! } } : { selected }),
+          ...(modelColors.length && { modelColors }) };
         const result = await apiRequest<RequestResponse>('/api/requests', {
           method: 'POST', body: JSON.stringify({ ...payload, submissionKey: submission.keyFor(payload) }),
         });
@@ -309,7 +337,7 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
       setNotes('');
     } catch (reason) {
       if (reason instanceof ApiError && (reason.status === 409 || reason.status === 410)) {
-        if (option) setChoice('');
+        if (option || (model && (reason.code === 'file_unavailable' || reason.status === 410))) setChoice('');
         options.reload();
         settings.reload();
         if (reason.code === 'file_unavailable' || reason.status === 410) {
@@ -377,10 +405,10 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
     <div id="project-overview" role="tabpanel" aria-labelledby="tab-overview" hidden={tab !== 'overview'} tabIndex={0}>
       <div className="detail-layout">
         <div className="detail-main">
-          <ProjectPreview project={project} sourceAccess={sourceAccess} busy={busy} chosen={versions} optionName={option?.name} palette={palette}
+          <ProjectPreview project={project} sourceAccess={sourceAccess} busy={busy} chosen={mode === 'files' ? versions : undefined} optionName={option?.name} palette={palette}
             onUsePart={file => {
-              chooseMode('files');
-              selectFile(file, true);
+              if (file.printVersion && mode !== 'files') chooseMode(`model:${file.printVersion}`);
+              else { chooseMode('files'); selectFile(file, true); }
               setReceipt(undefined);
               showRequest();
             }} />
@@ -400,18 +428,25 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
         <Link className="button button-primary" to={`${operator ? '/queue' : '/requests'}#${receipt.target}`}>Track this print</Link>
         <button type="button" className="button button-quiet" onClick={() => { setReceipt(undefined); showRequest(); }}>Request another print</button>
       </div> : <form className="request-form" onSubmit={submit}>
-          <fieldset disabled={busy}>
+          <fieldset className="model-controls" disabled={busy}>
             <label>Print option<select aria-label="Print option" required value={needsChoice ? '' : mode} onChange={e => chooseMode(e.target.value)}>
               {needsChoice && <option value="" disabled>Review and choose again</option>}
               <option value="operator">Let the operator choose</option>
+              {model && <option value={mode}>{modelName(model)}</option>}
               {options.data?.items.map(o => <option key={o.id} value={o.id} disabled={!o.available}>{o.name}{o.isDefault ? ' (recommended)' : ''}{!o.available ? ' — unavailable' : ''}</option>)}
               {sourceAccess && selectableFiles.length > 0 && <option value="files">Choose exact files</option>}
             </select></label>
+            {!!groups.length && <ModelPicker groups={groups} selected={model} disabled={busy}
+              choose={file => chooseMode(`model:${file.printVersion}`)} />}
             {options.error && <p role="alert">Could not load print options: {options.error} <button type="button" onClick={options.reload}>Retry options</button></p>}
             {outdatedOption && <p role="alert">The files in this option changed. Reload this project or choose another option.</p>}
           </fieldset>
-          {requesting && sources}
-          {requestedColors.length > 0 && <div className="requested-colors">
+          {selecting && sources}
+          {requesting && configured && models.map(file => <PrintModel key={file.versionId} file={file} state={palette}
+            showName={!!option} sourceAccess={sourceAccess} onPalette={rememberPalette} />)}
+          {configured && settings.error && <p role="alert">Available colors couldn’t load. <button type="button"
+            onClick={settings.reload}>Retry palette</button></p>}
+          {!configured && requestedColors.length > 0 && <div className="requested-colors">
             <strong>Model colors</strong>
             {requestedColors.map(({ choice, hex }, index) => <div key={`${choice.versionId}:${choice.slot}`}>
               <span className="swatch-dot" style={{ backgroundColor: hex }} aria-hidden />
@@ -420,21 +455,23 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
                 onClick={() => palette.change(choice.versionId, choice.slot)}>Remove</button>
             </div>)}
             <small>These choices override the default material and color for the listed parts.</small>
-            {invalidColors && <p role="alert">A filament changed. Remove it or choose another color in the 3D preview.</p>}
-            {requestedColors.length > maxModelColors && <p role="alert">Choose up to {maxModelColors} model colors per request.</p>}
           </div>}
+          {invalidColors && <p role="alert">The palette changed. Reset colors or choose another color.</p>}
+          {modelColors.length > maxModelColors && <p role="alert">Choose up to {maxModelColors} model colors per request.</p>}
           {changedFiles && <p role="alert">A selected file changed. Select its new version or{' '}
             <button type="button" className="text-button" onClick={() => setVersions(new Map(selected.map(f => [f.assetId, f.versionId])))}>
               remove changed files
             </button>.</p>}
-          <fieldset disabled={busy}>
-            <PrintChoices value={intent} onChange={setIntent} settings={settings} hasModelColors={!!requestedColors.length} />
+          <fieldset disabled={busy} className="print-preferences">
+            <PrintChoices value={intent} onChange={setIntent} settings={settings} hasModelColors={!!requestedColors.length}
+              configureModel={configured} showDetail />
             <label>Notes<textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} rows={2} value={notes} /></label>
           </fieldset>
           {error && <p className="notice notice-error" role="alert">{error}</p>}
           {!project.available ? <p role="alert">Files unavailable. Ask an operator to restore this project before requesting a print.</p>
             : <div className="print-summary" aria-label="Request summary" role="group" aria-live="polite">
-              <p>{summary}</p>
+              <p>{configured ? [quantity, intent.detail && detailNames[intent.detail], modelColors.length &&
+                `${modelColors.length} ${modelColors.length === 1 ? 'color' : 'colors'}`].filter(Boolean).join(' · ') : summary}</p>
               {!waiting && !needsChoice && <p>{next}</p>}
             </div>}
           <button className="button button-primary" disabled={blocked} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>

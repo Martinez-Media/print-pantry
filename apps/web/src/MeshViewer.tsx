@@ -167,7 +167,8 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
 
 const dimension = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
 
-export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embedded, onUnavailable, file, palette }: {
+export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embedded, onUnavailable, file, palette, hidePalette }: {
+  hidePalette?: boolean;
   fileName: string; geometry: PreparedMesh; onSnapshot?: (data: string) => void;
   file?: CatalogFile; palette?: ModelPaletteState;
   embedded?: boolean; onUnavailable?: () => void;
@@ -215,7 +216,7 @@ export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embed
         }}><Camera size={18} /></button>}
     </div>
     {mesh.colors?.approximate && <p role="status" className="mesh-state">Some model colors could not be reproduced.</p>}
-    {mesh.colors && file?.versionId && palette && <ModelPalette file={file} state={palette} palette={mesh.colors.palette} hexes={hexes} />}
+    {!hidePalette && mesh.colors && file?.versionId && palette && <ModelPalette file={file} state={palette} palette={mesh.colors.palette} hexes={hexes} />}
     <figcaption id={instructions}>
       <strong>{mesh.dimensions
         ? `X × Y × Z: ${mesh.dimensions.map(value => dimension.format(value)).join(' × ')} model units`

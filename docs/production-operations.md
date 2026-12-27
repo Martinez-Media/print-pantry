@@ -568,6 +568,17 @@ requests. Verify the 26-entry ledger, replay an existing request and check a
 multipart request on an isolated restore. No model files need conversion.
 Do not roll back the images alone.
 
+### Print detail upgrade (0026)
+
+Use the coordinated schema-upgrade procedure, not an image-only update.
+Restore the 26-entry database on an isolated cluster and rehearse 0026 twice.
+Verify a 27-entry ledger, `print_requests.detail = 'operator'` on all existing
+requests, and unchanged selections, colors, versions and queue history.
+On the clone, submit a recolored request without source access and check an
+operator's prepared download against the pinned originals. Review it in
+Studio without slicing or dispatching. No printer connectivity is required.
+Restore the coordinated pre-upgrade backup with its images for rollback.
+
 ## Backup and restore verification
 
 The database and filesystem stores are separate recovery domains. Back up all:
