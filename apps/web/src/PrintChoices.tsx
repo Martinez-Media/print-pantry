@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { Minus, Plus } from 'lucide-react';
 import type { PrintIntent, PrintPreference, PrintSettings, PrintSwatch } from '@print-pantry/contracts';
 import { detailNames, printDetails } from '@print-pantry/contracts';
 import { useResource } from './api.js';
@@ -34,14 +35,28 @@ export function PrintChoices({ value, onChange, settings, hasModelColors, config
   const stale = settings.data && preference.kind === 'swatch' && !chosen;
   const compact = swatches.length > 4 && !stale;
   const visible = compact && !expanded ? chosen ? [chosen] : [] : swatches;
+  const quantity = <input id={`${name}-quantity`} type="number" min={1} max={100} step={1} required value={value.quantity || ''}
+    onChange={e => onChange({ ...value, quantity: Number(e.target.value) })} />;
   return <div className="print-choices">
-    <label>Quantity<input type="number" min={1} max={100} step={1} required value={value.quantity || ''}
-      onChange={e => onChange({ ...value, quantity: Number(e.target.value) })} /></label>
-    {showDetail && <label>Detail<select value={value.detail ?? 'operator'} onChange={e =>
-      onChange({ ...value, detail: printDetails.find(d => d === e.target.value) })}>
-      {printDetails.map(d => <option key={d} value={d}>{detailNames[d]}</option>)}
-    </select></label>}
-    {showDetail && <p className="detail-hint">{({
+    {showDetail ? <div className="print-quantity">
+      <label htmlFor={`${name}-quantity`}>Quantity</label>
+      <div>
+        <button type="button" aria-label="Decrease quantity" disabled={value.quantity <= 1}
+          onClick={() => onChange({ ...value, quantity: Math.min(100, Math.ceil(value.quantity) - 1) })}><Minus size={16} aria-hidden /></button>
+        {quantity}
+        <button type="button" aria-label="Increase quantity" disabled={value.quantity >= 100}
+          onClick={() => onChange({ ...value, quantity: Math.max(1, Math.floor(value.quantity) + 1) })}><Plus size={16} aria-hidden /></button>
+      </div>
+    </div> : <label>Quantity{quantity}</label>}
+    {showDetail && <fieldset className="detail-level" aria-describedby={`${name}-hint`}>
+      <legend>Detail</legend>
+      <div>{printDetails.map(detail => <label key={detail}>
+        <input type="radio" className="sr-only" name={`${name}-detail`} value={detail} checked={(value.detail ?? 'operator') === detail}
+          onChange={() => onChange({ ...value, detail })} />
+        {detail === 'operator' ? 'Auto' : detailNames[detail]}
+      </label>)}</div>
+    </fieldset>}
+    {showDetail && <p id={`${name}-hint`} className="detail-hint">{({
       operator: 'We’ll pick a finish that suits the design.', standard: 'Good for everyday items. Prints faster.',
       fine: 'Smoother curves and sharper details. Takes longer.', ultra: 'For miniatures and tiny lettering. Takes the longest.',
     })[value.detail ?? 'operator']}</p>}

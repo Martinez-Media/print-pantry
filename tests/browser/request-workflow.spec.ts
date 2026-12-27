@@ -2,7 +2,7 @@ import { lstat, readFile, realpath, rename } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { expect, type Browser, type Locator, type Page } from '@playwright/test';
 import { colorMeshMediaType } from '@print-pantry/contracts';
-import { baseURL, chooseFiles as openProject, signIn, syntheticStorage, test } from './household';
+import { baseURL, chooseFiles as openProject, openProject as openOverview, signIn, syntheticStorage, test } from './household';
 
 test.describe.configure({ mode: 'serial' });
 test.setTimeout(90_000);
@@ -75,7 +75,7 @@ test('keeps print controls separated when special requests expand', async ({ ope
     await operator.setViewportSize({ width, height: 844 });
     const form = operator.getByRole('region', { name: 'Request this print' });
     await form.getByLabel('Special request').check();
-    const option = form.getByLabel('Print option', { exact: true });
+    const option = form.getByRole('button', { name: 'Model Choose exact files' });
     expect(await option.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(40);
     await expect(operator.getByRole('heading', { name: 'Print options' })).toBeHidden();
     await expect(form.getByRole('group', { name: 'Request summary' })).toBeVisible();
@@ -104,7 +104,7 @@ async function expectMaterialField(form: Locator) {
 
 async function submit(page: Page, fileName: string, note: string) {
   await page.getByRole('checkbox', { name: new RegExp(fileName, 'i') }).check();
-  await page.getByLabel('Quantity').fill('2');
+  await page.getByRole('spinbutton', { name: 'Quantity' }).fill('2');
   await page.getByRole('radio', { name: 'Special request' }).check();
   await page.getByLabel('Describe your material or color').fill('Sage PLA');
   await page.getByLabel('Notes', { exact: true }).fill(note);
@@ -128,6 +128,45 @@ async function createRequesterContext(browser: Browser, mobile: boolean) {
     acceptDownloads: true,
   });
 }
+
+test('a flat two-color model fits beside the entire request on a laptop and stacks on mobile', async ({ page }, testInfo) => {
+  await signIn(page, 'syntheticrequester');
+  const mask = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 640;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = 'rgb(1,160,0)';
+    ctx.fillRect(40, 170, 560, 300);
+    ctx.fillStyle = 'rgb(2,160,0)';
+    ctx.fillRect(100, 220, 200, 200);
+    return canvas.toDataURL().split(',')[1];
+  });
+  await page.route('**/api/catalog/assets/*/print-preview?*', route => route.fulfill({ json: {
+    mask, view: 'top', palette: [{ label: 'Color 1', hex: '#950051' }, { label: 'Color 2', hex: '#61C680' }],
+  } }));
+  await openOverview(page);
+  await page.getByRole('button', { name: 'Use this part' }).click();
+  const form = page.getByRole('region', { name: 'Request this print' });
+  const canvas = form.getByRole('img', { name: /in your chosen colors/ });
+  await expect(canvas).toHaveAttribute('height', '300');
+  await expect(form.getByRole('group', { name: 'Request summary' })).toHaveCount(0);
+  await form.getByRole('button', { name: 'Increase quantity' }).click();
+  await form.getByText('Fine', { exact: true }).click();
+  const submit = form.getByRole('button', { name: 'Submit print request' });
+  for (const width of [1365, 390, 320]) {
+    await page.setViewportSize({ width, height: 768 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await expect(form.getByRole('spinbutton', { name: 'Quantity' })).toHaveValue('2');
+    await expect(form.getByRole('radio', { name: 'Fine', exact: true })).toBeChecked();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const picture = await canvas.boundingBox();
+    const notes = await form.getByLabel('Notes', { exact: true }).boundingBox();
+    if (width > 760) expect(notes!.x).toBeGreaterThan(picture!.x + picture!.width);
+    else expect(notes!.y).toBeGreaterThan(picture!.y + picture!.height);
+    await page.screenshot({ path: testInfo.outputPath(`request-layout-${width}.png`) });
+  }
+});
 
 test('frames the poster and keeps it usable when WebGL is unavailable', async ({ page }) => {
   await page.addInitScript(() => {

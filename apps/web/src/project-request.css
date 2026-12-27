@@ -90,7 +90,7 @@
 .print-receipt strong { color: var(--green-dark); }
 .print-receipt small { display: block; margin-top: .2rem; }
 .project-detail .print-choices { grid-template-columns: auto minmax(0, 1fr); align-items: end; }
-.project-detail .print-choices fieldset { grid-column: 1 / -1; }
+.project-detail .print-choices fieldset:not(.detail-level) { grid-column: 1 / -1; }
 .project-detail .print-choices input[type=number] { width: 5rem; }
 .print-choices .palette-toggle { display: block; min-height: 40px; margin-bottom: .35rem; }
 .print-choices .choice-list {
