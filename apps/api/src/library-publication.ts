@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import type { PoolClient } from 'pg';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
-import type { LegacyImportProject, LegacyPublicationReport } from '@print-pantry/contracts';
+import { managedManifestPath, type LegacyImportProject, type LegacyPublicationReport } from '@print-pantry/contracts';
 import { openLibraryFile, openManagedFile } from './files.js';
 import { hashStoredFile, IntakeError, pathKey, portablePath, projectSlug, safeDirectory, storageKey, storeStream } from './import-storage.js';
 import { storedDirectories, syncDirectory, syncDirectoryChain, syncStoredTree } from './publication-storage.js';
@@ -227,7 +227,7 @@ function directories(project: LegacyImportProject, filePaths: string[], preserve
 async function verifyManaged(roots: Roots, sessionId: string, project: LegacyImportProject, item: PublicationItem, preserve: boolean) {
   const expected = manifest(sessionId, project, item);
   const root = join(roots.managedRoot, storageKey(item.managedPath));
-  const remaining = new Set(['project.json', ...item.files.map((file) => file.path)]);
+  const remaining = new Set([managedManifestPath, ...item.files.map((file) => file.path)]);
   const folders = directories(project, [...remaining], preserve);
   async function walk(path: string) {
     const absolute = join(root, path);
@@ -243,7 +243,7 @@ async function verifyManaged(roots: Roots, sessionId: string, project: LegacyImp
   }
   await walk('');
   if (remaining.size || folders.size) throw new IntakeError('Managed copy is incomplete.', 409);
-  await verifyFile(roots.managedRoot, `${item.managedPath}/project.json`, { size: expected.length, hash: digest(expected) });
+  await verifyFile(roots.managedRoot, at(item.managedPath, managedManifestPath), { size: expected.length, hash: digest(expected) });
   const stats: Stats[] = [];
   for (const file of item.files) stats.push(await verifyFile(roots.managedRoot, at(item.managedPath, file.path), file));
   return stats;
@@ -281,7 +281,7 @@ export async function prepareManaged(roots: Roots, sessionId: string, project: L
   const bytes = manifest(sessionId, project, item);
   try { await mkdir(destination, { mode: 0o700 }); }
   catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error; }
-  const manifestPath = `${item.managedPath}/project.json`;
+  const manifestPath = at(item.managedPath, managedManifestPath);
   try { await verifyFile(roots.managedRoot, manifestPath, { size: bytes.length, hash: digest(bytes) }); }
   catch (error) {
     if (!absent(error)) throw error;

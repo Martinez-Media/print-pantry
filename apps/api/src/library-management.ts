@@ -12,7 +12,7 @@ import {
 import type { createAuth } from './auth.js';
 import type { CatalogOptions } from './catalog.js';
 import { openLibraryFile, validateRelativePath } from './files.js';
-import { IntakeError, pathKey, portablePath, projectSlug, validatePlanPaths } from './import-storage.js';
+import { IntakeError, pathKey, projectDestinationKey, projectSlug, validatePlanPaths } from './import-storage.js';
 
 type Pool = ReturnType<typeof createPool>;
 export type LibraryProjectRow = {
@@ -122,11 +122,9 @@ export async function inspectLibraryProject(
         const path = relative ? `${relative}/${entry.name}` : entry.name;
         if (isOsMetadata(path) && !known.has(path) && !files.some((file) => file.project_relative_path.startsWith(`${path}/`))) { ignored++; continue; }
         try {
-          portablePath(path);
-          const key = pathKey(path);
+          const key = projectDestinationKey(path);
           if (entryNames.has(key) && entryNames.get(key) !== path) throw new Error('Case or Unicode-normalized destination paths collide');
           entryNames.set(key, path);
-          if (pathKey(path) === 'project.json') throw new Error('project.json is reserved for the managed manifest');
           const stats = await lstat(join(root, project.relativePath, path));
           if (stats.isSymbolicLink()) throw new Error('Symlinks cannot be migrated');
           if (stats.isDirectory()) {

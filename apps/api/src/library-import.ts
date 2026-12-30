@@ -10,7 +10,7 @@ import { classifyLibraryExtension } from '@print-pantry/indexer';
 import type { LegacyImportEntry, LegacyImportProgress, LegacyImportProject, LegacyImportSession, LegacyImportSessions, LegacyPublicationReport } from '@print-pantry/contracts';
 export type { LegacyImportEntry } from '@print-pantry/contracts';
 import { IntakeError, normalizeImportPath, organizeFiles, portablePath, safeDirectory, validatePlanPaths, validateStorage, type ImportStorage } from './import-storage.js';
-import { comparePaths, decodeWordSeparators, isExplicitBackup, isOsMetadata, linkedLayout, matchParts, orderedFiles } from '@print-pantry/contracts';
+import { comparePaths, decodeWordSeparators, isExplicitBackup, isManagedManifestPath, isOsMetadata, linkedLayout, matchParts, orderedFiles } from '@print-pantry/contracts';
 import { englishTitleSchema } from './display-language.js';
 import { openLibraryFile, validateRelativePath } from './files.js';
 import type { createAuth } from './auth.js';
@@ -104,7 +104,7 @@ export function planLegacySelection(
           const name = isExplicitBackup(file.originalPath) ? stem : decodeWordSeparators(stem);
           path = normalizeImportPath([...path.split('/').slice(0, -1), name + extension.toLowerCase()].map(readableName).join('/'));
         }
-        if (!linked && file.originalPath.toLowerCase() === 'project.json') path = 'docs/source-project.json';
+        if (!linked && isManagedManifestPath(file.originalPath)) path = 'docs/source-project.json';
         return { id: file.id, originalPath: file.originalPath, path, size: file.size, hash: null };
       }),
       warnings: linked ? ['Linked resources stay together with unchanged relative names.'] : [], blockers: [],

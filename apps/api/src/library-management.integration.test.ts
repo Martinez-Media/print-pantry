@@ -510,6 +510,27 @@ describe('read-only library management and saved migration dry runs', () => {
       } finally { await fixture.close(); }
     });
 
+    it('keeps a nested project.json editable in a flat folder without allowing a root manifest copy', async () => {
+      const fixture = await workingFolder();
+      try {
+        const nested = await asset(fixture.owner, 'docs/project.json', managedRoot, Buffer.from('{}'));
+        const manifest = await asset(fixture.owner, 'project.json', managedRoot, Buffer.from('{"schemaVersion":1}'));
+        const { directory, command } = await fixture.enable('flat');
+        const copy = (file: typeof nested) => fixture.post('copy', { ...command, assetId: file.id, versionId: file.versionId });
+        expect((await copy(manifest)).statusCode).toBe(400);
+        const result = await copy(nested);
+        expect(result.statusCode, result.body).toBe(200);
+        const [name] = await readdir(directory);
+        expect(name).not.toBe('project.json');
+        await writeFile(join(directory, name), '{"user":true}');
+        const review = (await fixture.post('refresh', command)).json<ProjectWorkspaceStatus>().folder!;
+        expect(review.files).toMatchObject([{ path: nested.path, change: 'modified' }]);
+        const saved = await fixture.post('save', { ...command, reviewId: review.reviewId, names: [name] });
+        expect(saved.statusCode, saved.body).toBe(200);
+        expect((await list(fixture.owner.id)).snapshots[0].changes).toMatchObject([{ path: nested.path }]);
+      } finally { await fixture.close(); }
+    });
+
     it('rejects overlapping roots, stale file contents, links, nested saves, folder swaps and revoked operators', async () => {
       const fixture = await workingFolder();
       const { workspaceRoot, options, owner, original, post, status } = fixture;

@@ -571,8 +571,12 @@ absolute Mac path, for example `/Volumes/Pantry Work`. See the
    Give write access to trusted operators only. The owner reviews and saves
    the changes regardless of which share user wrote them.
 2. **Create workspace** preserves the managed project tree, not necessarily
-   the original download layout. All available files are selected by default
-   up to 100 MiB and 50 files. Larger projects start with **Choose files**.
+   the original download layout. All available editable files are selected by
+   default up to 100 MiB and 50 files. Larger projects start with **Choose files**.
+   The generated root `project.json` stays registered for manual imports but
+   is not a workspace source or part of an editable snapshot. That root name
+   is reserved, even with different capitalization or as a directory. Nested
+   files such as `docs/project.json` remain editable.
    Include any referenced scripts, models and supporting files yourself;
    dependencies are not inferred. You can also start empty and **Copy missing
    files** later. Copies verify pinned versions and never replace working files.
@@ -603,8 +607,9 @@ edit revision, folder identity, mapped paths and check results. `POST` to
 `X-Expected-Operator` and JSON `expectedRevision`. Except for enable, send
 the current `folderId`; copy also requires `assetId` and `versionId`. Enable
 and reset take an optional `layout` (`tree` by default; `flat` for compatibility) and optional
-`sources` array of `{assetId, versionId}`. Copy-files requires `sources`, uses
-the current layout and reports `copied`. An interrupted batch may leave
+`sources` array of `{assetId, versionId}`. Omit the generated root manifest
+from `sources`; explicit requests to copy it are rejected. Copy-files requires
+`sources`, uses the current layout and reports `copied`. An interrupted batch may leave
 verified copies in place; check the folder and retry missing files. Only
 the enabling operator can copy, reset, refresh or save. `/refresh` returns
 `folder.reviewId` and `files` with `change` (`added`, `modified`, `removed`

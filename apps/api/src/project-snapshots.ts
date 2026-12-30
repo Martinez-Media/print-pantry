@@ -2,7 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { PoolClient } from 'pg';
-import type { ProjectSnapshot, WorkspaceChange } from '@print-pantry/contracts';
+import { isManagedManifestPath, type ProjectSnapshot, type WorkspaceChange } from '@print-pantry/contracts';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
 import { openManagedFile } from './files.js';
 import { IntakeError, storageKey, validatePlanPaths } from './import-storage.js';
@@ -19,7 +19,7 @@ type SnapshotRow = {
   created_at: Date; published_at: Date | null; discarded_at: Date | null;
 };
 
-export async function currentVersions(client: PoolClient, id: string) {
+export async function currentEditableVersions(client: PoolClient, id: string) {
   const { rows } = await client.query<Version & { unavailable: boolean }>(
     `SELECT a.project_relative_path AS path,a.id AS "assetId",a.current_version_id AS "versionId",a.content_hash AS hash,
             (a.missing_at IS NOT NULL OR v.id IS NULL OR v.missing_at IS NOT NULL OR a.content_hash IS NULL
@@ -27,7 +27,8 @@ export async function currentVersions(client: PoolClient, id: string) {
      FROM assets a LEFT JOIN asset_versions v ON v.id=a.current_version_id AND v.asset_id=a.id
      WHERE a.project_id=$1 AND a.storage_kind='managed' AND a.retired_at IS NULL ORDER BY a.id`, [id]);
   if (rows.some(row => row.unavailable)) throw new IntakeError('A project file is unavailable. Check the library first.', 409);
-  return rows.map(({ path, assetId, versionId, hash }) => ({ path, assetId, versionId, hash }));
+  return rows.filter(row => !isManagedManifestPath(row.path))
+    .map(({ path, assetId, versionId, hash }) => ({ path, assetId, versionId, hash }));
 }
 
 // A snapshot stores version references, not a second copy of every unchanged dependency.
@@ -75,7 +76,7 @@ export function openSnapshotFile(root: string, projectId: string, file: NonNulla
 
 export async function publishSnapshot(client: PoolClient, options: EditOptions, path: string, draft: SnapshotRow, actor: string) {
   const { project_id: id, base, changes } = draft;
-  if (!isDeepStrictEqual(base, await currentVersions(client, id))) {
+  if (!isDeepStrictEqual(base, await currentEditableVersions(client, id))) {
     throw new IntakeError('The library changed since this draft. Review the latest project and save a fresh snapshot.', 409);
   }
   const { intake, managed } = await editStorage(options, path, draft.storage);

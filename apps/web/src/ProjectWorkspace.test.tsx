@@ -93,6 +93,23 @@ it('opts in explicitly, pins the source version and keeps a selectable Mac path 
     .toEqual({ folderId: 'folder', reviewId: 'review', names: [source.name], expectedRevision: 5 });
 });
 
+it('defaults to all editable files without counting the root manifest or hiding a nested project.json', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ configured: true, revision: 0, folder: null }))
+    .mockResolvedValueOnce(Response.json({ configured: true, revision: 0, folder }));
+  vi.stubGlobal('fetch', fetch);
+  const manifest: CatalogFile = { ...source, id: 'manifest', name: 'Recovery', relativePath: 'project.json',
+    extension: '.json', fileType: 'document', size: 100 * 1024 ** 2 };
+  const nested = { ...manifest, id: 'nested', versionId: 'v2', name: 'project.json', relativePath: 'docs/project.json', size: 20 };
+  render(<ProjectWorkspace project={{ id: '123', files: [manifest, source, nested] }} revision={0} operatorId="operator" onEditsChanged={vi.fn()} />);
+  await screen.findByDisplayValue('All project files (2)');
+  expect(screen.queryByRole('option', { name: 'project.json' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Create workspace' }));
+  await screen.findByText('Workspace created.');
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body)).sources).toEqual([
+    { assetId: source.id, versionId: source.versionId }, { assetId: nested.id, versionId: nested.versionId },
+  ]);
+});
+
 it('starts large projects with no selection and copies only chosen dependencies', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ configured: true, revision: 0, folder: null }))
     .mockResolvedValueOnce(Response.json({ configured: true, revision: 0, folder }));

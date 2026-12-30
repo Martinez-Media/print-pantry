@@ -7,7 +7,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
 import { inTransaction as transaction, libraryMutationLock, withLockedClient, type createPool } from '@print-pantry/db';
 import {
-  isProjectId, projectIdPattern, type LibraryMigrationJob, type LibraryMigrationProjectStatus,
+  isProjectId, managedManifestPath, projectIdPattern, type LibraryMigrationJob, type LibraryMigrationProjectStatus,
   type LibraryReorganizationPlan, type LibraryReorganizationProject,
 } from '@print-pantry/contracts';
 import type { createAuth } from './auth.js';
@@ -147,14 +147,14 @@ async function exists(root: string, path: string) {
 }
 async function verifyCopy(job: Job, item: Item, path: string) {
   const expected = manifest(job, item);
-  const opened = await openLibraryFile(job.managed_root, `${path}/project.json`);
+  const opened = await openLibraryFile(job.managed_root, `${path}/${managedManifestPath}`);
   try {
     if (opened.stats.size > libraryPreviewLimits.bytes) throw new IntakeError('Migration manifest exceeds 8 MiB', 409);
     if (!isDeepStrictEqual(JSON.parse(await opened.handle.readFile('utf8')), expected)) {
       throw new IntakeError("Destination is not this migration's verified copy; it will not be overwritten", 409);
     }
   } finally { await opened.handle.close(); }
-  const remaining = new Set(['project.json', ...item.snapshot.project.files.map((file) => file.destinationPath)]);
+  const remaining = new Set([managedManifestPath, ...item.snapshot.project.files.map((file) => file.destinationPath)]);
   const directories = new Set(item.snapshot.project.directories);
   let visited = 0;
   async function walk(relative: string) {
@@ -323,7 +323,7 @@ export function createLibraryMigrationService(pool: Pool, options: CatalogOption
               if (String(copied.size) !== file.sizeBytes || copied.hash !== file.contentHash) throw new IntakeError('Source changed while copying; legacy location remains authoritative', 409);
             } finally { await source.handle.close(); }
           }
-          await storeStream(Readable.from(manifestBytes), stageRoot, 'project.json', libraryPreviewLimits.bytes);
+          await storeStream(Readable.from(manifestBytes), stageRoot, managedManifestPath, libraryPreviewLimits.bytes);
           await verifyCopy(job, item, stage);
           await sourceInventory(job, item);
           await sourceBytes(job, item);

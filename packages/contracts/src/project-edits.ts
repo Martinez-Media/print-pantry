@@ -1,3 +1,14 @@
+export const managedManifestPath = 'project.json';
+
+// Only the root manifest is system-owned. A nested project.json can be a user dependency.
+export function isManagedManifestPath(path: string): boolean {
+  return path.normalize('NFC').toLowerCase() === managedManifestPath;
+}
+
+export function isReservedProjectPath(path: string): boolean {
+  return isManagedManifestPath(path.split('/', 1)[0]);
+}
+
 export type ProjectEdit = {
   id: string;
   name: string;

@@ -101,6 +101,8 @@ masks, mesh and STL downloads remain browser-only.
 
 To create a working folder, call `workspace.get`, then `workspace.enable`
 with the returned revision. The workspace must be enabled in the deployment.
+Exclude the reserved root `project.json` manifest from workspace sources.
+Nested files such as `docs/project.json` are editable.
 Keep `layout` at its `tree` default and optionally include `sources` from
 `catalog.get` as `{assetId, versionId}` pairs. Use `workspace.copy_files`
 to add missing files, `workspace.copy` for one version or `workspace.upload`

@@ -263,6 +263,8 @@ describe('bounded original intake and deterministic organization', () => {
 
   it('rejects case/Unicode collisions, directory conflicts, and generated-manifest replacement', () => {
     expect(() => validatePlanPaths([], ['PROJECT.json'])).toThrow('reserved');
+    expect(() => validatePlanPaths([{ path: 'Project.JSON/file.md', include: true }])).toThrow('reserved');
+    expect(() => validatePlanPaths([{ path: 'docs/project.json', include: true }])).not.toThrow();
     for (const paths of [['models/A.stl', 'models/a.STL'], ['images/é.png', 'images/e\u0301.png'], ['models/part', 'models/part/a.stl'], ['project.json']]) {
       expect(() => validatePlanPaths(paths.map((path) => ({ path, include: true })))).toThrow();
     }

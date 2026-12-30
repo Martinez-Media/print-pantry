@@ -100,7 +100,8 @@ or a connected working folder.
 
 With [working folders](docs/import-queue.md#bambu-studio-working-folders)
 configured, use **Workspace** to copy the project tree or just the files you
-need. Set your local mount in **Settings → Library**. Nothing watches the
+need. The generated root `project.json` stays in managed storage; nested
+files with that name remain editable. Set your local mount in **Settings → Library**. Nothing watches the
 folder. Choose **Refresh changes**, select additions, edits and removals,
 then **Save selected as draft**. Publishing a snapshot preserves relative
 paths, including scripts and README files. Existing requests keep their pinned

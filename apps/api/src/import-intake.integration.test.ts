@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { createPreviewWorker, previewQueue } from './preview-worker.js';
 import { createPool, runMigrations } from '@print-pantry/db';
-import type { ImportIntakeResult, ImportMetadata, ImportRequest } from '@print-pantry/contracts';
+import type { CatalogProjectDetail, ImportIntakeResult, ImportMetadata, ImportRequest, ProjectEdits, ProjectWorkspaceStatus } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
 import { buildServer } from './server.js';
 import { fixtureZip } from './import-fixture.js';
@@ -91,6 +91,8 @@ afterAll(async () => {
     await pool.query('DELETE FROM import_submissions WHERE request_id = ANY($1::uuid[])', [requestIds]);
     await pool.query('DELETE FROM import_requests WHERE id = ANY($1::uuid[])', [requestIds]);
     await pool.query('DELETE FROM project_sources WHERE project_id = ANY($1::bigint[])', [projectIds]);
+    await pool.query('DELETE FROM project_workspaces WHERE project_id = ANY($1::bigint[])', [projectIds]);
+    await pool.query('DELETE FROM project_snapshots WHERE project_id = ANY($1::bigint[])', [projectIds]);
     await pool.query('UPDATE assets SET current_version_id = NULL WHERE project_id = ANY($1::bigint[])', [projectIds]);
     await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id = ANY($1::bigint[]))', [projectIds]);
     await pool.query('DELETE FROM assets WHERE project_id = ANY($1::bigint[])', [projectIds]);
@@ -309,6 +311,72 @@ describe('operator manual import lifecycle', () => {
     const second = await start();
     expect((await plan(second)).json().intake.plan.duplicates).toMatchObject([{ projectId: published.projectId, matchingFiles: 1 }]);
     expect((await publish(second, false)).statusCode).toBe(409);
+  });
+
+  it('copies a manual import and publishes a partial README checkout without editing its registered manifest', async () => {
+    const id = await accepted();
+    await prepare(id);
+    const bytes = fixtureZip([
+      { name: 'holder.stl', bytes: stl },
+      { name: 'README.md', bytes: Buffer.from('Instructions') },
+      { name: 'docs/project.json', bytes: Buffer.from('{"user":true}') },
+    ]);
+    expect((await upload(id, 'holder.zip', bytes)).statusCode).toBe(200);
+    expect((await plan(id)).statusCode).toBe(200);
+    const published = await publish(id);
+    expect(published.statusCode, published.body).toBe(200);
+    const { projectId, intake } = published.json<ImportIntakeResult>();
+    const base = `/catalog/projects/${projectId}`;
+    const manifest = await readFile(join(managedRoot, intake.publishedPath!, 'project.json'));
+    const workspaceRoot = join(root, 'workspaces');
+    await mkdir(workspaceRoot);
+    const app = buildServer(pool, { ...options, root: undefined, workspaceRoot, importStorage: { intakeRoot, managedRoot } });
+    const operator = { ...headers(), 'x-expected-operator': users[0].id };
+    const catalog = async () => (await app.inject({ url: base, headers: operator })).json<{ project: CatalogProjectDetail }>().project.files;
+    const post = (action: string, payload: object) => app.inject({
+      method: 'POST', url: `${base}/workspace/${action}`, headers: operator, payload: { expectedRevision: 0, ...payload },
+    });
+    try {
+      const files = await catalog();
+      const source = (path: string) => {
+        const file = files.find(file => file.relativePath === path)!;
+        return { assetId: file.id, versionId: file.versionId };
+      };
+      const registered = source('project.json');
+      const sources = [source('README.md'), source('models/holder.stl'), source('docs/project.json')];
+      const rejected = await post('enable', { sources: [...sources, registered] });
+      expect(rejected.statusCode).toBe(400);
+      expect(rejected.json().error).toContain('reserved');
+      expect(await readdir(workspaceRoot)).toEqual([]);
+      const enabled = await post('enable', { sources });
+      expect(enabled.statusCode, enabled.body).toBe(200);
+      const full = enabled.json<ProjectWorkspaceStatus>().folder!;
+      expect((await readdir(join(workspaceRoot, full.relativePath!))).sort()).toEqual(['README.md', 'docs', 'models']);
+      expect(await readFile(join(workspaceRoot, full.relativePath!, 'docs/project.json'), 'utf8')).toBe('{"user":true}');
+
+      const reset = await post('reset', { folderId: full.id, sources: [source('README.md')] });
+      expect(reset.statusCode, reset.body).toBe(200);
+      const partial = reset.json<ProjectWorkspaceStatus>().folder!;
+      const directory = join(workspaceRoot, partial.relativePath!);
+      await writeFile(join(directory, 'README.md'), 'New instructions');
+      await writeFile(join(directory, 'PROJECT.json'), 'Not a replacement');
+      const review = (await post('refresh', { folderId: partial.id })).json<ProjectWorkspaceStatus>().folder!;
+      expect(review.files.find(file => file.path === 'PROJECT.json')?.error).toContain('reserved');
+      const command = { folderId: partial.id, reviewId: review.reviewId };
+      expect((await post('save', { ...command, names: ['PROJECT.json'] })).statusCode).toBe(409);
+      const saved = await post('save', { ...command, names: ['README.md'] });
+      expect(saved.statusCode, saved.body).toBe(200);
+      const edits = (await app.inject({ url: `${base}/edits`, headers: operator })).json<ProjectEdits>();
+      expect(edits.snapshots).toMatchObject([{ fileCount: 3, changes: [{ path: 'README.md', change: 'modified' }] }]);
+      const decision = await app.inject({ method: 'POST', url: `${base}/edits/${edits.snapshots[0].id}/publish`,
+        headers: operator, payload: { expectedRevision: edits.revision } });
+      expect(decision.statusCode, decision.body).toBe(200);
+      const current = await catalog();
+      expect(current.find(file => file.relativePath === 'project.json')).toMatchObject({ id: registered.assetId, versionId: registered.versionId });
+      expect(current.find(file => file.relativePath === 'README.md')!.id).not.toBe(sources[0].assetId);
+      expect(current.find(file => file.relativePath === 'docs/project.json')!.id).toBe(sources[2].assetId);
+      expect(await readFile(join(managedRoot, intake.publishedPath!, 'project.json'))).toEqual(manifest);
+    } finally { await app.close(); }
   });
 
   it('refuses a batch continuation for a different operator before storing any bytes', async () => {
