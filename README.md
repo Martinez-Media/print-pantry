@@ -106,6 +106,31 @@ then **Save selected as draft**. Publishing a snapshot preserves relative
 paths, including scripts and README files. Existing requests keep their pinned
 versions. Manual STL and 3MF uploads still work without a mounted share.
 
+### Customizing an OpenSCAD design
+
+1. Add a `.scad` file to a managed project. For a multi-file design, import
+   the project together so its relative paths are preserved. In **Manage →
+   Customizable designs**, an operator enables a trusted entry file, gives it
+   a friendly name, picks the editable fields and optionally adds named presets.
+   Save the customization. Changes to the design inputs require fresh approval.
+2. On **Overview**, choose **Customize** or select the customizable design
+   in **Request**. Pick a preset or edit the values, then **Generate preview**.
+   Check dimensions and the model in different views. After a change choose
+   **Update preview**; the previous shape cannot be submitted with new values.
+3. Choose color, quantity and detail, then submit normally. The operator
+   receives the chosen parameters and exact generated STL in the queue.
+   It is separate from the shared project. The operator can download that
+   version or use **Prepare print** for a supported printer.
+
+The customizer reads simple top-level strings, booleans, numbers, numeric ranges
+and labelled choices in OpenSCAD Customizer comments. Expressions, vectors,
+hidden fields and declarations after the first module or block are not editable.
+It renders a single-color STL, not a painted project. The renderer includes
+Roboto Regular; other fonts and external libraries may need adjustments.
+Include project-local `.scad` dependencies and use literal relative paths for
+imported STL, SVG, DXF or DAT files. Request-only users see projected images
+and dimensions, not the source or downloadable geometry.
+
 **Settings → Library → Advanced → Selected projects** retains paginated legacy/managed inventory and
 saved reorganization dry runs. Previews preserve existing project IDs and
 internal file layout, flag filesystem/storage blockers, and do not move or

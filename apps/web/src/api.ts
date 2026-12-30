@@ -61,11 +61,12 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   return body as T;
 }
 
-export function useResource<T>(path: string, refresh = 0) {
+export function useResource<T>(path: string | null, refresh = 0) {
   const [result, setResult] = useState<{ key: string; data?: T; error?: string }>();
   const [retry, setRetry] = useState(0);
   const key = `${path}:${refresh}:${retry}`;
   useEffect(() => {
+    if (!path) return;
     const controller = new AbortController();
     apiRequest<T>(path, { signal: controller.signal }).then(data => {
       if (!controller.signal.aborted) setResult({ key, data });

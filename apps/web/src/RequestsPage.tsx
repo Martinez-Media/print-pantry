@@ -185,6 +185,11 @@ function RequestCard({
           {!isOperator && <p>{blocked && active ? 'An operator needs to check the files.' : nextStep[request.status]}</p>}
         </div>
       </JobHeader>
+      {request.customization && <div className="request-parameters">
+        <strong>{request.customization.name}</strong>
+        <p>{Object.entries(request.customization.values).map(([key, value]) =>
+          `${key.replaceAll('_', ' ')}: ${String(value)}`).join(' · ')}</p>
+      </div>}
       {request.detail && request.detail !== 'operator' && <p>Detail: <strong>{detailNames[request.detail]}</strong></p>}
       {!sourceAccess && request.optionName && <p>{request.optionName}</p>}
       {!sourceAccess && !!request.requestedColors?.length && <div className="requested-colors">

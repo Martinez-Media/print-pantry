@@ -77,6 +77,23 @@ current matching AMS slots and suggested slicing settings. It has no printer
 side effects. Fixed-angle color masks, geometry and the confirmed 3MF download
 are browser-only and outside the JSON adapter.
 
+For parametric designs, `prints.customizers` lists the current revision,
+parameter fields and presets. Operators also see disabled generators and
+can use `prints.configure_customizer` to save one generator's name, enabled
+state, exposed keys and presets against that revision. Re-read the list
+after saving. `prints.generate` takes `projectId` in `params` and
+`{generatorId, revision, values}` in `body`. Values must be typed scalars;
+omitted fields take their defaults. It returns a short-lived account-bound
+`id`, `dimensions` in mm and `expiresAt`. No print is submitted by rendering.
+
+Use the returned ID as `previewId` in `prints.submit` with a `submissionKey`
+instead of `model`, `selected` or `optionId`. Optional single-color overrides
+use that same ID for both `assetId` and `versionId`, with `slot: 0` and either
+`swatch` or `custom`. A changed design or expired preview requires a new
+review; an identical retry of a committed submission still returns its receipt.
+`prints.get` includes `customization.name` and `customization.values`. Preview
+masks, mesh and STL downloads remain browser-only.
+
 To create a working folder, call `workspace.get`, then `workspace.enable`
 with the returned revision. The workspace must be enabled in the deployment.
 Keep `layout` at its `tree` default and optionally include `sources` from
