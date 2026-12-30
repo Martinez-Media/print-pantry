@@ -70,7 +70,11 @@ type ScanRow = {
 const uuid = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: uuid } } } as const;
 const projectParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: projectIdPattern } } } as const;
-const previewable = `a.current_version_id IS NOT NULL AND
+const maxImagePreviewBytes = 8 * 1024 * 1024;
+const previewPriority = `CASE WHEN a.kind = 'image' THEN 0 WHEN lower(a.extension) = '.stl' THEN 1 ELSE 2 END`;
+const previewable = `a.current_version_id IS NOT NULL AND a.storage_kind = p.storage_kind AND
+  a.retired_at IS NULL AND a.missing_at IS NULL AND
+  (a.kind <> 'image' OR a.size_bytes <= ${maxImagePreviewBytes}) AND
   (lower(a.extension) <> '.stl' OR a.size_bytes <= ${maxStlPreviewBytes}) AND
   NOT EXISTS (SELECT 1 FROM asset_versions v WHERE v.id = a.current_version_id AND v.validation_error IS NOT NULL)
   AND ((a.kind = 'image' AND lower(a.extension) IN ('.png','.jpg','.jpeg','.gif','.webp'))
@@ -79,11 +83,9 @@ const projectColumns = () => `p.id, ${displayNameSql()} AS name, p.name AS origi
   p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description, p.tags, p.missing_at,
   (SELECT count(*)::int FROM assets a WHERE a.project_id = p.id AND a.retired_at IS NULL AND a.missing_at IS NULL) AS asset_count,
   coalesce(
-    (SELECT a.id FROM assets a WHERE a.id = p.preview_asset_id AND a.project_id = p.id
-       AND a.retired_at IS NULL AND a.missing_at IS NULL AND ${previewable}),
-    (SELECT a.id FROM assets a WHERE a.project_id = p.id AND a.retired_at IS NULL AND a.missing_at IS NULL
-       AND ${previewable} ORDER BY CASE WHEN a.kind = 'image' THEN 0 WHEN lower(a.extension) = '.stl' THEN 1 ELSE 2 END,
-        a.sort_order, a.id LIMIT 1)
+    (SELECT a.id FROM assets a WHERE a.id = p.preview_asset_id AND a.project_id = p.id AND ${previewable}),
+    (SELECT a.id FROM assets a WHERE a.project_id = p.id AND ${previewable}
+       ORDER BY ${previewPriority}, a.sort_order, a.id LIMIT 1)
   ) AS preview_asset_id`;
 const metadataVersionSql = `encode(sha256(convert_to(jsonb_build_array(p.id, p.english_title, p.review_title, p.description,
   p.tags, p.designer, p.source_url, p.license, p.notes)::text, 'UTF8')), 'hex')`;
@@ -150,16 +152,18 @@ async function projectById(pool: Pool, id: string, storageKind = 'managed'): Pro
   return result.rows[0];
 }
 
-async function assetById(pool: Pick<Pool, 'query'>, id: string, viewer?: User): Promise<AssetRow | undefined> {
-  const result = await pool.query<AssetRow>(
-    `SELECT a.id, a.project_id, p.storage_kind, a.relative_path, a.project_relative_path, a.name, a.kind,
+const managedAssets = `SELECT a.id, a.project_id, p.storage_kind, a.relative_path, a.project_relative_path, a.name, a.kind,
        a.extension, a.sort_order, a.size_bytes, a.mtime_ms, a.current_version_id,
        a.missing_at, a.retired_at, v.validation_error, v.content_hash FROM assets a JOIN projects p ON p.id = a.project_id
-       LEFT JOIN asset_versions v ON v.id = a.current_version_id WHERE a.id = $1
-         AND p.storage_kind = 'managed' AND a.storage_kind = 'managed'
+       LEFT JOIN asset_versions v ON v.id = a.current_version_id
+       WHERE p.storage_kind = 'managed' AND a.storage_kind = 'managed'
          AND ($2::uuid IS NULL OR a.relative_path NOT LIKE 'generated/%' OR EXISTS (
            SELECT 1 FROM print_request_files f JOIN print_requests r ON r.id=f.request_id
-           WHERE f.asset_id=a.id AND r.requester_id=$2))`,
+           WHERE f.asset_id=a.id AND r.requester_id=$2))`;
+
+async function assetById(pool: Pick<Pool, 'query'>, id: string, viewer?: User): Promise<AssetRow | undefined> {
+  const result = await pool.query<AssetRow>(
+    `${managedAssets} AND a.id = $1`,
     [id, viewer?.role === 'requester' ? viewer.id : null],
   );
   return result.rows[0];
@@ -168,6 +172,7 @@ async function assetById(pool: Pick<Pool, 'query'>, id: string, viewer?: User): 
 function assetResponse(row: AssetRow, sourceAccess: boolean, mount?: string) {
   const extension = row.extension.toLowerCase();
   const previewEligible = !row.missing_at && (!row.validation_error || extension === '.3mf') &&
+    (row.kind !== 'image' || Number(row.size_bytes) <= maxImagePreviewBytes) &&
     (extension !== '.stl' || Number(row.size_bytes) <= maxStlPreviewBytes);
   return {
     id: row.id, versionId: row.current_version_id, name: row.name,
@@ -508,16 +513,25 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
     }
   });
 
-  async function staticPreview(asset: AssetRow, handle: FileHandle, size: number): Promise<Preview> {
+  async function staticPreview(asset: AssetRow, handle: FileHandle, size: number, original: boolean): Promise<Preview> {
     let image: Preview | null;
     if (asset.kind === 'image') {
-      if (size > 8 * 1024 * 1024) throw new InvalidMeshError('Image is too large to preview');
+      if (size > maxImagePreviewBytes) throw new InvalidMeshError('Image is too large to preview');
       const bytes = Buffer.alloc(size);
       if ((await handle.read(bytes, 0, size, 0)).bytesRead !== size) {
         throw new MeshChangedError('Image changed during preview');
       }
       const mimeType = validatedImageType(bytes);
       if (!mimeType) throw new InvalidMeshError('Image content is unsupported or invalid');
+      // A plausible header and trailer do not guarantee decodable pixels. Restricted
+      // photos are decoded by the resize below; originals still return unchanged bytes.
+      if (original) {
+        try {
+          await sharp(bytes, { limitInputPixels: 16_000_000 }).resize(1, 1, { fastShrinkOnLoad: false }).raw().toBuffer();
+        } catch {
+          throw new InvalidMeshError('Image cannot be rendered as a preview');
+        }
+      }
       image = { bytes, mimeType };
     } else {
       const stl = asset.extension.toLowerCase() === '.stl';
@@ -559,12 +573,34 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       if (backfill !== undefined && store && await store.has(previewKey(variant, stats))) return;
       // An unrestricted standalone photo is the original, not a derivative.
       const primary = () => cached(`${key}:original`, handle, stats,
-        () => staticPreview(asset, handle, stats.size), asset.kind === 'image' ? undefined : store, backfill);
+        () => staticPreview(asset, handle, stats.size, true), asset.kind === 'image' ? undefined : store, backfill);
       if (sourceAccess) return await primary();
       return await cached(variant, handle, stats,
-        async () => restrictedPreview(asset, await primary()), store, backfill);
+        async () => restrictedPreview(asset, asset.kind === 'image'
+          ? await staticPreview(asset, handle, stats.size, false) : await primary()), store, backfill);
     } finally {
       await handle.close();
+    }
+  }
+
+  async function projectPoster<T>(id: string, viewer: User | undefined, render: (asset: AssetRow) => Promise<T>) {
+    if (!isProjectId(id)) return;
+    // Reserve a chance for each format even with many broken photos. Never retry
+    // storage, access, file-change, or admission failures as a different asset.
+    const { rows } = await pool.query<AssetRow>(
+      `${managedAssets} AND p.id = $1 AND ${previewable}
+         AND ($3::boolean OR lower(a.extension) <> '.3mf')
+         AND ($4::boolean OR p.missing_at IS NULL)
+       ORDER BY (a.id = p.preview_asset_id) DESC NULLS LAST,
+         row_number() OVER (PARTITION BY ${previewPriority} ORDER BY a.sort_order, a.id),
+         ${previewPriority}, a.sort_order, a.id LIMIT 4`,
+      [id, viewer?.role === 'requester' ? viewer.id : null, !!options.read3mfThumbnail, !!viewer],
+    );
+    for (const asset of rows) {
+      try { return await render(asset); }
+      catch (error) {
+        if (!(error instanceof InvalidMeshError || error instanceof Invalid3mfError) || asset === rows.at(-1)) throw error;
+      }
     }
   }
 
@@ -572,20 +608,29 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   if (worker && store) {
     server.addHook('onReady', async () => {
       worker.start(async (id, backfill) => {
-        const project = await projectById(pool, id);
-        if (!project?.preview_asset_id || project.missing_at) return;
-        const asset = await assetById(pool, project.preview_asset_id);
-        if (!asset || asset.missing_at || !asset.current_version_id) return;
-        if (asset.extension.toLowerCase() === '.3mf' && !options.read3mfThumbnail) return;
-        // Re-enter the limiter between variants, leaving a slot for interactive requests.
-        if (asset.kind === 'mesh') await preview(() => poster(asset, true, backfill));
-        await preview(() => poster(asset, false, backfill));
+        await projectPoster(id, undefined, async asset => {
+          // Re-enter the limiter between variants, leaving a slot for interactive requests.
+          if (asset.kind === 'mesh') await preview(() => poster(asset, true, backfill));
+          await preview(() => poster(asset, false, backfill));
+        });
       }, store.full, server.log);
     });
     server.addHook('onClose', () => worker.stop());
   }
 
-  async function servePreview(asset: AssetRow, reply: FastifyReply, sourceAccess: boolean) {
+  function sendPreview(reply: FastifyReply, { bytes, mimeType }: Preview) {
+    reply.header('Content-Type', mimeType);
+    reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
+    reply.header('X-Content-Type-Options', 'nosniff');
+    return reply.send(bytes);
+  }
+
+  server.get<{ Params: { id: string } }>('/catalog/assets/:id/preview', {
+    preHandler: auth.authenticate, schema: { params: idParams },
+  }, async (request, reply) => {
+    const user = auth.currentUser(request);
+    const asset = await assetById(pool, request.params.id, user);
+    if (!asset) return reply.code(404).send({ error: 'Asset not found' });
     if (asset.missing_at || !asset.current_version_id) return reply.code(410).send({ error: 'Preview source is unavailable' });
     // 3MF readers validate the current archive, independently of prior thumbnail selection rules.
     if (asset.validation_error && asset.extension.toLowerCase() !== '.3mf') {
@@ -596,23 +641,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       if (asset.kind !== 'image' && extension !== '.stl' && !(extension === '.3mf' && options.read3mfThumbnail)) {
         return reply.code(415).send({ error: 'Preview is not supported for this file type' });
       }
-      const { bytes, mimeType } = await poster(asset, sourceAccess);
-      reply.header('Content-Type', mimeType);
-      reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
-      reply.header('X-Content-Type-Options', 'nosniff');
-      return reply.send(bytes);
-    } catch (error) {
-      return libraryError(reply, error);
-    }
-  }
-
-  server.get<{ Params: { id: string } }>('/catalog/assets/:id/preview', {
-    preHandler: auth.authenticate, schema: { params: idParams },
-  }, async (request, reply) => {
-    const asset = await assetById(pool, request.params.id, auth.currentUser(request));
-    if (!asset) return reply.code(404).send({ error: 'Asset not found' });
-    try {
-      return await preview(() => servePreview(asset, reply, auth.currentUser(request).canAccessSourceFiles));
+      return sendPreview(reply, await preview(() => poster(asset, user.canAccessSourceFiles)));
     } catch (error) {
       return libraryError(reply, error);
     }
@@ -710,13 +739,13 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   server.get<{ Params: { id: string } }>('/catalog/projects/:id/preview', {
     preHandler: auth.authenticate, schema: { params: projectParams },
   }, async (request, reply) => {
-    const project = await projectById(pool, request.params.id);
-    if (!project) return reply.code(404).send({ error: 'Project not found' });
-    if (!project.preview_asset_id) return reply.code(404).send({ error: 'No preview is available' });
-    const asset = await assetById(pool, project.preview_asset_id);
-    if (!asset) return reply.code(404).send({ error: 'Preview asset not found' });
+    const user = auth.currentUser(request);
     try {
-      return await preview(() => servePreview(asset, reply, auth.currentUser(request).canAccessSourceFiles));
+      const image = await projectPoster(request.params.id, user, asset => preview(() => poster(asset, user.canAccessSourceFiles)));
+      if (image) return sendPreview(reply, image);
+      const project = await projectById(pool, request.params.id);
+      if (!project) return reply.code(404).send({ error: 'Project not found' });
+      return reply.code(404).send({ error: 'No preview is available' });
     } catch (error) {
       return libraryError(reply, error);
     }

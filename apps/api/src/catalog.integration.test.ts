@@ -604,6 +604,53 @@ describe('authenticated catalog and local files', () => {
     expect((await scanLibrary()).status).toBe('succeeded');
   });
 
+  it('skips oversized covers without hiding downloads, and retries only render failures for project posters', async () => {
+    const relativePath = `${rootName}/Gadgets/Desk Lamp/cover.png`;
+    const cover = path.join(root, relativePath);
+    const original = await readFile(cover);
+    const headers = { cookie: requesterCookie };
+    const { rows: [asset] } = await pool.query('SELECT project_id FROM assets WHERE relative_path=$1', [relativePath]);
+    const url = `/catalog/projects/${asset.project_id}`;
+    const photo = async () => (await server.inject({ url, headers })).json().project.files
+      .find((file: { name: string }) => file.name === 'cover.png');
+    const read = (url: string, cookie = requesterCookie) => server.inject({ url, headers: { cookie } });
+    const limit = 8 * 1024 * 1024;
+    try {
+      await writeFile(cover, Buffer.concat([original, Buffer.alloc(limit + 1 - original.length)]));
+      expect((await scanLibrary()).status).toBe('succeeded');
+      const large = await photo();
+      expect(large).toMatchObject({ available: true, size: limit + 1, previewUrl: null, downloadUrl: expect.any(String) });
+      expect((await read(`/catalog/assets/${large.id}/preview`)).statusCode).toBe(422);
+      expect((await read(large.downloadUrl.replace('/api/', '/'))).rawPayload.length).toBe(limit + 1);
+      expect((await read(`${url}/preview`)).headers['content-type']).toBe('image/webp');
+      await pool.query("UPDATE assets SET retired_at=now() WHERE project_id=$1 AND kind='mesh'", [asset.project_id]);
+      try {
+        expect((await read(url)).json().project.previewUrl).toBeNull();
+        expect((await read(`${url}/preview`)).statusCode).toBe(404);
+      } finally {
+        await pool.query("UPDATE assets SET retired_at=NULL WHERE project_id=$1 AND kind='mesh'", [asset.project_id]);
+      }
+
+      // The scanner accepts this PNG header and the container has an IEND, but no pixel data.
+      await writeFile(cover, Buffer.concat([original.subarray(0, 33), original.subarray(-12)]));
+      expect((await scanLibrary()).status).toBe('succeeded');
+      const malformed = await photo();
+      expect(malformed.previewUrl).toBeTruthy();
+      for (const cookie of [requesterCookie, restrictedCookie]) {
+        expect((await read(`/catalog/assets/${malformed.id}/preview`, cookie)).statusCode).toBe(422);
+        const fallback = await read(`${url}/preview`, cookie);
+        expect(fallback.statusCode).toBe(200);
+        expect(fallback.headers['content-type']).toBe('image/webp');
+        expect((await sharp(fallback.rawPayload).metadata()).width).toBe(cookie === restrictedCookie ? 640 : 960);
+      }
+      await writeFile(cover, original);
+      expect((await read(`${url}/preview`)).statusCode).toBe(409);
+    } finally {
+      await writeFile(cover, original);
+      await scanLibrary();
+    }
+  });
+
   it('renders a 3MF without an embedded image and shares the result only within the same access level', async () => {
     const id = (await pool.query("SELECT id FROM assets WHERE project_id=$1 AND name='slicer.3mf'", [projectId])).rows[0].id;
     const thumbnail = vi.fn(async () => null);
