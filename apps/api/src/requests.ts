@@ -530,6 +530,7 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
   }, async (request, reply) => {
     const user = auth.currentUser(request);
     const { action, expectedRevision, printerId, attemptId } = request.body;
+    const requestId = request.params.id.toLowerCase();
     const note = text(request.body.note);
     if (action !== 'cancel' && user.role !== 'operator') {
       return reply.code(403).send({ error: 'Operator access required' });
@@ -551,14 +552,14 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
           if (expectedRevision !== undefined && state.revision !== expectedRevision) {
             throw new RequestError(409, 'Queue changed; refresh before retrying', state.revision);
           }
-          return { revision: state.revision, selection: await requestFiles(client, request.params.id, false) };
+          return { revision: state.revision, selection: await requestFiles(client, requestId, false) };
         }) : null;
       if (checked) await preflight(root, checked.selection.files);
       const guard = expectedRevision ?? (action === 'start' ? checked?.revision : undefined);
       const { value, revision } = await withQueueMutation(pool, guard, async (client, state) => {
         const result = await client.query<Pick<RequestRow, 'requester_id' | 'status' | 'queue_position' | 'printer'>>(
           'SELECT requester_id, status, queue_position, printer FROM print_requests WHERE id = $1 FOR UPDATE',
-          [request.params.id],
+          [requestId],
         );
         const row = result.rows[0];
         if (!row) throw new RequestError(404, 'Request not found');
@@ -571,15 +572,15 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
           throw new RequestError(409, `Cannot ${action} a ${row.status} request; refresh its status`, state.revision);
         }
         if (action === 'decline' && row.status === 'queued') {
-          const files = (await fileRows(client, [request.params.id])).get(request.params.id);
+          const files = (await fileRows(client, [requestId])).get(requestId);
           if (!files?.some((file) => file.unavailableReason === 'not_printable')) {
             throw new RequestError(409, 'Only legacy non-printable selections can be declined after approval', state.revision);
           }
         }
-        if (action === 'start' && state.selected_next_id !== request.params.id) {
+        if (action === 'start' && state.selected_next_id !== requestId) {
           throw new RequestError(409, 'Select this queued request as next before starting it', state.revision);
         }
-        if (checked) assertUnchanged(checked.selection, await requestFiles(client, request.params.id, true));
+        if (checked) assertUnchanged(checked.selection, await requestFiles(client, requestId, true));
         const leavingQueue = row.status === 'queued' && action !== 'assign';
         const before = leavingQueue ? await queued(client) : [];
         const position = action === 'assign' ? row.queue_position
@@ -600,35 +601,35 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
           const attempt = await client.query(
             `INSERT INTO print_attempts (request_id, printer_id, printer, status)
              VALUES ($1,$2,$3,'printing') ON CONFLICT DO NOTHING`,
-            [request.params.id, printer?.id ?? null, printer],
+            [requestId, printer?.id ?? null, printer],
           );
           if (!attempt.rowCount) throw new RequestError(409, 'Printer or request already has a running attempt');
         } else if (endsAttempt) {
           const attempt = await client.query(
             `UPDATE print_attempts SET status=$2, ended_at=clock_timestamp(), reason=$3
              WHERE request_id=$1 AND status='printing' AND id=$4`,
-            [request.params.id, transition.to, action === 'fail' ? note : null, attemptId],
+            [requestId, transition.to, action === 'fail' ? note : null, attemptId],
           );
           if (!attempt.rowCount) throw new RequestError(409, 'Print attempt changed; review the current attempt', state.revision);
         }
         await client.query(
           `UPDATE print_requests SET status = $2, queue_position = $3, printer=$4, updated_at = now() WHERE id = $1`,
-          [request.params.id, transition.to, position, printer],
+          [requestId, transition.to, position, printer],
         );
         if (leavingQueue) {
-          if (state.selected_next_id === request.params.id) {
+          if (state.selected_next_id === requestId) {
             await client.query('UPDATE request_queue_state SET selected_next_id = NULL WHERE id = 1');
-            await history(client, request.params.id, user.id,
+            await history(client, requestId, user.id,
               'select_next', 'queued', 'queued', null, null, 'Selection cleared');
           }
-          await reorder(client, before.filter((item) => item.id !== request.params.id).map((item) => item.id), user.id);
+          await reorder(client, before.filter((item) => item.id !== requestId).map((item) => item.id), user.id);
         }
-        await history(client, request.params.id, user.id, action, row.status, transition.to,
+        await history(client, requestId, user.id, action, row.status, transition.to,
           row.queue_position, position, action === 'assign' ? printer?.name ?? 'Unassigned' : note);
         if (action === 'approve' && !row.printer && printer) {
-          await history(client, request.params.id, user.id, 'assign', 'queued', 'queued', position, position, printer.name);
+          await history(client, requestId, user.id, 'assign', 'queued', 'queued', position, position, printer.name);
         }
-        return detail(client, user, request.params.id);
+        return detail(client, user, requestId);
       });
       return { request: value, revision };
     } catch (error) {

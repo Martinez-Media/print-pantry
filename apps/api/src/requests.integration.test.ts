@@ -122,7 +122,9 @@ describe('MCP requests', () => {
       const transition = (await call('discover', { operation: 'prints.transition' })).structuredContent.operation;
       expect(transition.inputSchema.properties.body.properties.action.enum).toContain('cancel');
       const nextRevision = await selectNext(id);
-      const cancel = (expectedRevision: number) => execute('prints.transition', { params: { id }, body: { action: 'cancel', expectedRevision } });
+      const cancel = (expectedRevision: number) => execute('prints.transition', {
+        params: { id: id.toUpperCase() }, body: { action: 'cancel', expectedRevision },
+      });
       expect((await cancel(expectedRevision)).structuredContent.status).toBe(409);
       const canceled = (await cancel(nextRevision)).structuredContent.data.request;
       expect(canceled.status).toBe('canceled');
