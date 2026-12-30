@@ -581,7 +581,10 @@ Restore the coordinated pre-upgrade backup with its images for rollback.
 
 ### OpenSCAD customization upgrade (0027)
 
-This requires the coordinated schema-upgrade procedure. Rehearse migration
+This requires the coordinated schema-upgrade procedure. Complete or cancel
+outstanding legacy library migrations and adoptions before upgrading, including
+verified copies awaiting activation. Adding `projects.scad` changes the project
+inventory fingerprint, so regenerate any pending dry runs afterward. Rehearse migration
 0027 on an isolated restore (ledger 27 to 28). Check that `projects.scad`
 and `print_requests.customization` start null, that existing selections and
 queue history are unchanged, and that a custom request still downloads its

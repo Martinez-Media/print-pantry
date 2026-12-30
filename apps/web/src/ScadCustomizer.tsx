@@ -38,7 +38,7 @@ function Fields({ fields, values, onChange }: {
                 value={Number(value)} onChange={e => set(e.target.valueAsNumber)} />}
               <input type="number" id={control} min={f.min} max={f.max} step={f.step ?? 'any'} required
                 aria-invalid={!!error} aria-describedby={error ? `${control}-error` : description}
-                value={String(value)} onChange={e => set(e.target.value === '' ? '' : e.target.valueAsNumber)} />
+                value={typeof value === 'number' ? value : ''} onChange={e => set(e.target.value === '' ? '' : e.target.valueAsNumber)} />
             </div> : <input type="text" id={control} aria-describedby={description} maxLength={f.maxLength ?? 256} value={String(value)}
               onChange={e => set(e.target.value)} />}
           {f.hint && <small id={description}>{f.hint}</small>}

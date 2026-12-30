@@ -81,19 +81,21 @@ difference() {
   await expect(page.getByText(/Previous preview/)).toBeVisible();
   await expect(page.getByText('≈ 85 × 25 × 3 mm')).toHaveCount(0);
   await page.getByRole('spinbutton', { name: 'Width in mm' }).fill('75');
-  await depth.fill('25.123');
+  await depth.clear();
+  await depth.pressSequentially('25.053');
+  await expect(depth).toHaveValue('25.053');
   await expect(submit).toBeDisabled();
   await page.getByRole('tab', { name: 'Overview' }).click();
   await page.getByRole('tab', { name: 'Request' }).click();
   await expect(page.getByRole('spinbutton', { name: 'Width in mm' })).toHaveValue('75');
   await page.setViewportSize({ width: 390, height: 850 });
   await page.getByRole('button', { name: 'Update preview' }).click();
-  await expect(page.getByText('≈ 75 × 25.12 × 3 mm')).toBeInViewport({ timeout: 35_000 });
+  await expect(page.getByText('≈ 75 × 25.05 × 3 mm')).toBeInViewport({ timeout: 35_000 });
   await page.getByRole('button', { name: 'View updated preview' }).click();
   await expect(page.getByRole('group', { name: /Luggage Tag preview/i })).toBeFocused();
   await expect(page.getByText(/Previous preview/)).toHaveCount(0);
   expect(renders).toHaveLength(2);
-  await expect(depth).toHaveValue('25.123');
+  await expect(depth).toHaveValue('25.053');
   await expect(submit).toBeEnabled();
   for (const width of [1365, 390]) {
     await page.setViewportSize({ width, height: 850 });
@@ -106,7 +108,7 @@ difference() {
   const { request } = await (await sent).json();
   expect(request.selected).toEqual([]);
   const saved = await read<{ request: PrintRequestDetail }>(operator, `requests/${request.id}`);
-  expect(saved.request.customization?.values).toEqual({ width: 75, depth: 25.123, hole: true });
+  expect(saved.request.customization?.values).toEqual({ width: 75, depth: 25.053, hole: true });
   const url = saved.request.selected[0].downloadUrl!;
   expect((await page.request.get(url)).status()).toBe(403);
   const stl = await operator.request.get(url);
