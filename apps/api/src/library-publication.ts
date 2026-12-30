@@ -252,7 +252,8 @@ async function verifyManaged(roots: Roots, sessionId: string, project: LegacyImp
 const digest = (buffer: Buffer) => createHash('sha256').update(buffer).digest('hex');
 
 // Link a synced temporary file into place without ever replacing an existing destination.
-export async function putVerifiedFile(root: string, destination: string, stream: Readable, size: number, expectedHash?: string | null) {
+export async function putVerifiedFile(root: string, destination: string, stream: Readable, size: number,
+  expectedHash?: string | null, onCreated?: (identity: Stats) => void) {
   storageKey(destination);
   const temporary = `.pantry-temporary/${randomUUID()}`;
   try {
@@ -260,7 +261,11 @@ export async function putVerifiedFile(root: string, destination: string, stream:
     if (stored.size !== size || (expectedHash && stored.hash !== expectedHash)) throw new IntakeError('File contents changed. Nothing will be overwritten.', 409);
     const directory = dirname(destination);
     await safeDirectory(root, directory === '.' ? '' : directory);
-    try { await link(join(root, temporary), join(root, destination)); }
+    const identity = onCreated && await lstat(join(root, temporary));
+    try {
+      await link(join(root, temporary), join(root, destination));
+      if (identity) onCreated(identity);
+    }
     catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error; }
     await verifyFile(root, destination, stored);
     // The link and every newly created parent must survive before the worker records progress.

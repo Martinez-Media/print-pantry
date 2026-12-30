@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import { lstat, unlink } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
 import { Readable } from 'node:stream';
@@ -31,6 +32,7 @@ type Generated = ScadPreview & {
   owner: string; projectId: string; key: string; bytes: Buffer; revision: string;
   customization: ScadSelection & { generatorId: string; renderer: string; versions: string[] };
 };
+export type PinnedDesign = { assetId: string; versionId: string; customization: Generated['customization'] };
 const base = '/projects/:projectId/customizers';
 const params = { type: 'object', required: ['projectId'], properties: { projectId: { type: 'string', pattern: projectIdPattern } } };
 const revision = { type: 'string', pattern: '^[a-f0-9]{64}$' };
@@ -283,30 +285,46 @@ export function registerScad(server: FastifyInstance, pool: Pool, auth: ReturnTy
   return async (client: PoolClient, user: User, projectId: string, previewId: string) => {
     const entry = find(previewId, user);
     if (entry.projectId !== projectId) throw stale();
-    await projectName(client, projectId, true);
-    const rule = (await inventory(client, projectId)).rules.find(r => r.id === entry.customization.generatorId);
-    if (!rule || choiceVersion(rule) !== entry.revision) throw stale();
     if (!root) throw new RequestError(503, 'Managed library unavailable.');
+    // Different submission keys may intentionally reuse the same preview. Serialize only that file.
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 98423))', [previewId]);
+    async function checkApproval(lock: boolean) {
+      if (lock) await projectName(client, projectId, true);
+      const rule = (await inventory(client, projectId)).rules.find(r => r.id === entry.customization.generatorId);
+      if (!rule || choiceVersion(rule) !== entry.revision) throw stale();
+    }
+    await checkApproval(false);
     const hash = createHash('sha256').update(entry.bytes).digest('hex');
     const path = `generated/${projectId}/${previewId}/custom.stl`;
     // Retired assets are available to pinned requests, never added to the current project tree.
     const prior = await client.query<{ id: string; current_version_id: string }>(
       `SELECT id,current_version_id FROM assets WHERE relative_path=$1 AND storage_kind='managed'
         AND project_id=$2 AND retired_at IS NOT NULL AND content_hash=$3`, [path, projectId, hash]);
-    if (prior.rows.length) {
-      await putVerifiedFile(root, path, Readable.from([entry.bytes]), entry.bytes.length, hash);
-      return { assetId: prior.rows[0].id, versionId: prior.rows[0].current_version_id, customization: entry.customization };
-    }
-    const assetId = randomUUID(), versionId = randomUUID();
-    const filename = `Custom-${previewId.slice(0, 8)}.stl`;
-    await putVerifiedFile(root, path, Readable.from([entry.bytes]), entry.bytes.length, hash);
-    const stats = await lstat(join(root, path));
-    const mtime = Math.trunc(stats.mtimeMs);
+    const absolute = join(root, path);
+    let created: Stats | undefined;
     async function rollback() {
-      const current = await lstat(join(root!, path));
-      if (current.dev === stats.dev && current.ino === stats.ino) await unlink(join(root!, path));
+      if (!created || prior.rows.length) return;
+      const current = await lstat(absolute);
+      if (current.dev === created.dev && current.ino === created.ino) await unlink(absolute);
     }
+    let stats: Stats;
     try {
+      await putVerifiedFile(root, path, Readable.from([entry.bytes]), entry.bytes.length, hash, identity => { created = identity; });
+      stats = await lstat(absolute);
+    } catch (error) {
+      await rollback();
+      if (error instanceof IntakeError) throw new RequestError(error.status, 'Generated file storage unavailable. Check the library.');
+      throw error;
+    }
+    async function register(): Promise<PinnedDesign> {
+      find(previewId, user);
+      await checkApproval(true);
+      if (prior.rows.length) {
+        return { assetId: prior.rows[0].id, versionId: prior.rows[0].current_version_id, customization: entry.customization };
+      }
+      const assetId = randomUUID(), versionId = randomUUID();
+      const filename = `Custom-${previewId.slice(0, 8)}.stl`;
+      const mtime = Math.trunc(stats.mtimeMs);
       await client.query(`INSERT INTO assets (id, project_id, storage_kind, relative_path, project_relative_path,
       name, kind, extension, size_bytes, mtime_ms, inode, device, content_hash, retired_at)
       VALUES ($1,$2,'managed',$3,$4,$4,'mesh','.stl',$5,$6,$7,$8,$9,now())`,
@@ -314,10 +332,8 @@ export function registerScad(server: FastifyInstance, pool: Pool, auth: ReturnTy
       await client.query('INSERT INTO asset_versions (id,asset_id,content_hash,size_bytes,mtime_ms) VALUES ($1,$2,$3,$4,$5)',
         [versionId, assetId, hash, stats.size, mtime]);
       await client.query('UPDATE assets SET current_version_id=$2 WHERE id=$1', [assetId, versionId]);
-      return { assetId, versionId, customization: entry.customization, rollback };
-    } catch (error) {
-      await rollback();
-      throw error;
+      return { assetId, versionId, customization: entry.customization };
     }
+    return { register, rollback };
   };
 }

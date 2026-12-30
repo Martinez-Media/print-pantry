@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { hashPassword, tokenHash } from './auth.js';
 import { mcpOperations } from './mcp-operations.js';
 import * as storage from './files.js';
+import * as publication from './library-publication.js';
 import { buildServer } from './server.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -342,11 +343,30 @@ describe('request submission and ownership', () => {
       const payload = { previewId, projectId, submissionKey: randomUUID(), quantity: 2, detail: 'fine',
         modelColors: [{ assetId: previewId, versionId: previewId, slot: 0, kind: 'custom', hex: '#123abc' }] };
       expect((await post('/requests', payload, otherCookie)).statusCode).toBe(410);
+      const before = await queue();
+      const put = publication.putVerifiedFile;
+      const duringWrite = vi.spyOn(publication, 'putVerifiedFile').mockImplementationOnce(async (...args) => {
+        const hash = await put(...args);
+        await pool.query('SELECT id FROM request_queue_state WHERE id=1 FOR UPDATE NOWAIT');
+        expect((await save(revision, false)).statusCode).toBe(200);
+        return hash;
+      });
+      try {
+        const rejected = await post('/requests', payload, requesterCookie);
+        expect(rejected.statusCode, rejected.body).toBe(409);
+        expect(rejected.json().error).toContain('design or its options changed');
+        expect(await queue()).toEqual(before);
+        await expect(stat(`${root}/generated/${projectId}/${previewId}/custom.stl`)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally { duringWrite.mockRestore(); }
+      expect((await save((await get(base)).json().revision, true)).statusCode).toBe(200);
       const response = await post('/requests', payload, requesterCookie);
       expect(response.statusCode, response.body).toBe(201);
       const request = response.json().request;
       requestIds.push(request.id);
       expect(request).toMatchObject({ selected: [], customization: { name: 'Block', values: { width: 40 } } });
+      const retry = await post('/requests', { ...payload, submissionKey: randomUUID(),
+        preference: { kind: 'swatch', swatchId: randomUUID(), swatchVersion: 'unavailable' } }, requesterCookie);
+      expect(retry.statusCode).toBe(409);
       expect((await save(revision, false)).statusCode).toBe(200);
       expect((await post('/requests', { ...payload, submissionKey: randomUUID() }, requesterCookie)).statusCode).toBe(409);
       expect((await post('/requests', payload, requesterCookie)).json().request.id).toBe(request.id);

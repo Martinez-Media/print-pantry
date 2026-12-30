@@ -17,7 +17,7 @@ import { type Pool, type Connection, RequestError, choiceVersionSchema, errorRep
 import { assertUnchanged, eligibleType, normalizedSelection, optionFor, preflight, projectName, requestFiles, selectionFiles } from './print-files.js';
 import { availablePrinter, registerPrintSettings, settings } from './print-settings.js';
 import { receipts, registerFulfillments, submissions } from './fulfillments.js';
-import { registerScad } from './scad.js';
+import { registerScad, type PinnedDesign } from './scad.js';
 import { singleColor } from './mesh-response.js';
 
 type Client = PoolClient;
@@ -313,21 +313,17 @@ async function submitDirect(pool: Pool, user: User, input: SubmitPrintRequest, r
       if (!palette) throw new RequestError(409, 'Model colors changed. Refresh the project.', undefined, 'file_unavailable');
       palettes.set(choice.versionId, palette);
     }
-    const { value, revision } = await mutateQueue(client, undefined, async tx => {
-      if (input.previewId) {
-        if ((input.modelColors?.length ?? 0) > 1) throw new RequestError(400, 'Choose one color per generated part.');
-        await swatchFor(tx, input.preference);
-        const color = input.modelColors?.[0];
-        if (color?.kind === 'swatch') await swatchFor(tx, color);
-      }
-      const generated = input.previewId ? await pin(tx, user, input.projectId, input.previewId) : undefined;
-      try { return await createRequest(tx, user, input, undefined, palettes, generated); }
-      catch (error) {
-        await generated?.rollback?.();
-        throw error;
-      }
-    });
-    return { request: value, revision, created: true };
+    if (input.previewId && (input.modelColors?.length ?? 0) > 1) throw new RequestError(400, 'Choose one color per generated part.');
+    const staged = input.previewId ? await pin(client, user, input.projectId, input.previewId) : undefined;
+    try {
+      const { value, revision } = await mutateQueue(client, undefined, async tx =>
+        createRequest(tx, user, input, undefined, palettes, await staged?.register()));
+      return { request: value, revision, created: true };
+    } catch (error) {
+      // The transaction owner commits after this block. An uncertain COMMIT must retain the STL.
+      await staged?.rollback();
+      throw error;
+    }
   });
 }
 
@@ -336,7 +332,7 @@ export async function createRequest(
   fulfillment?: { id: string; requesterId: string; swatch: PrintSwatch | null; confirmation: object;
     files: Awaited<ReturnType<typeof selectionFiles>> },
   palettes?: Map<string, ModelColor[]>,
-  generated?: Awaited<ReturnType<PinPreview>>,
+  generated?: PinnedDesign,
 ) {
   const name = await projectName(client, input.projectId, true);
   const option = await optionFor(client, input);
