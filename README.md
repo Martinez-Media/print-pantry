@@ -114,7 +114,9 @@ versions. Manual STL and 3MF uploads still work without a mounted share.
    Customizable designs**, an operator enables a trusted entry file, gives it
    a friendly name and picks the editable fields. Add units and short hints
    where useful. Named presets can include one recommended starting point.
-   Save the customization. Changes to the design inputs require fresh approval.
+   Saving one design preserves other unsaved drafts on the page. If the
+   source inventory or the same rule changed, review your draft before
+   discarding it and reloading. Design input changes require fresh approval.
 2. On **Overview**, choose **Customize** or select the customizable design
    in **Request**. Pick a preset or use the recommended one, personalize any
    text and optionally open **Adjust dimensions and options**. Without a

@@ -42,7 +42,7 @@ export interface ScadGenerator {
   id: string; name: string; fields: ScadField[]; presets: ScadPreset[];
   enabled: boolean; exposed: string[]; issue?: string;
 }
-export interface ScadCatalog { revision: string; generators: ScadGenerator[] }
+export interface ScadCatalog { revision: string; sourceRevision?: string; generators: ScadGenerator[] }
 export interface ScadInput { generatorId: string; revision: string; values: ScadValues }
 export interface ScadPreview {
   id: string; dimensions: number[]; expiresAt: string;

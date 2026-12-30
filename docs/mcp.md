@@ -81,7 +81,9 @@ side effects. Fixed-angle color masks, geometry and the confirmed 3MF download
 are browser-only and outside the JSON adapter.
 
 For parametric designs, `prints.customizers` lists the current revision,
-parameter fields and presets. Operators also see disabled generators and
+parameter fields and presets. Operators also see a `sourceRevision` that
+changes with the input inventory, separate from rule edits. Use the full
+`revision` for writes. Operators also see disabled generators and
 can use `prints.configure_customizer` to save one generator's name, enabled
 state, exposed keys and presets against that revision. Optional `guidance`
 is a list of `{key, unit?, hint?}` for distinct exposed fields; only numbers

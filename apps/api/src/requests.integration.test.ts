@@ -317,9 +317,14 @@ describe('request submission and ownership', () => {
       expect((await configure({ ...rule, guidance: [{ key: 'secret_size', unit: 'mm' }] })).structuredContent.status).toBe(400);
       expect((await configure({ ...rule, presets: [...rule.presets, { ...rule.presets[0], name: 'Other' }] })).structuredContent.status).toBe(400);
       expect((await configure(rule)).structuredContent.status).toBe(200);
+      const updated = (await execute('prints.customizers', { params: { projectId } })).structuredContent.data;
+      expect(updated.sourceRevision).toMatch(/^[a-f0-9]{64}$/);
+      expect(updated.sourceRevision).toBe(list.sourceRevision);
+      expect(updated.revision).not.toBe(list.revision);
     } finally { await mcp.close(); }
     expect((await save(list.revision, false)).statusCode).toBe(409);
     const active = await get(base, requesterCookie);
+    expect(active.json()).not.toHaveProperty('sourceRevision');
     expect(active.json().generators[0]).toMatchObject({ fields: rule.guidance, presets: rule.presets });
     expect(active.body).not.toContain('secret_size');
     const { revision } = active.json();

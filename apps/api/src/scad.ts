@@ -59,7 +59,7 @@ async function inventory(client: Connection, projectId: string) {
   const versions = new Set(rows.filter(f => !f.missing).map(f => f.version));
   const rules = project.scad?.rules.filter(rule => rule.renderer === rendererVersion &&
     rule.versions.every(version => versions.has(version))) ?? [];
-  return { rules, rows, revision: choiceVersion(source, project.scad) };
+  return { rules, rows, sourceRevision: source, revision: choiceVersion(source, project.scad) };
 }
 
 async function readSource(root: string | undefined, file: Source) {
@@ -169,7 +169,7 @@ export function registerScad(server: FastifyInstance, pool: Pool, auth: ReturnTy
           generators.push({ id: file.id, name: file.path, enabled: false, exposed: [], fields: [], presets: [], issue: error.message });
         }
       }
-      return { revision: data.revision, generators } satisfies ScadCatalog;
+      return { revision: data.revision, ...(operator && { sourceRevision: data.sourceRevision }), generators } satisfies ScadCatalog;
     } catch (error) { return failure(reply, error); }
   });
   server.put<{ Params: Params; Body: Rule & { revision: string; enabled: boolean } }>(base, {

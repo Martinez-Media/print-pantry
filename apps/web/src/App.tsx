@@ -4,11 +4,11 @@ import { Box, FolderOpen, ListChecks, Printer, SlidersHorizontal } from 'lucide-
 import { RequestsPage } from './RequestsPage.js';
 import { useCatalog } from './useCatalog.js';
 import { FilePreview, GalleryPreview, ProjectPreview } from './ProjectPreview.js';
-import type { ColorEdit, ModelPaletteState } from './ModelPalette.js';
-import { detailNames, maxModelColors, type ModelColor, type ModelColorChoice } from '@print-pantry/contracts';
+import { maxModelColors } from '@print-pantry/contracts';
 import { ModelPicker, PrintModel } from './PrintModel.js';
-import { Customize, EmptyDesign, generatedFile, GeneratorSettings, initialDesign, type DesignDraft } from './ScadCustomizer.js';
-import { modelGroups, modelName, primaryModel } from './print-models.js';
+import { Customize, EmptyDesign, GeneratorSettings } from './ScadCustomizer.js';
+import { requestableFileTypes, usePrintConfiguration } from './usePrintConfiguration.js';
+import { usePrintSubmission } from './usePrintSubmission.js';
 import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
 import { ProjectFileEditor } from './ProjectFileEditor.js';
@@ -18,26 +18,19 @@ import { SessionGate } from './SessionGate.js';
 import { Workshop } from './Workshop.js';
 import { LibraryImport } from './LibraryImport.js';
 import { LibraryReviewPage } from './LibraryReview.js';
-import type {
-  CatalogFile, CatalogProjectDetail, CatalogProjectSummary, PendingFulfillment, PrintOption, PrintRequestDetail, PrintRequestSelection,
-  ScadCatalog, ScadPreview, SessionUser as User, SubmitFulfillment, SubmitPrintRequest,
-} from '@print-pantry/contracts';
-import { ApiError, apiRequest, errorMessage, safeSameOriginUrl, useResource } from './api.js';
-import { useSubmissionKey } from './useSubmissionKey.js';
-import { chosenSwatch, defaultIntent, preferenceName, PrintChoices, usePrintSettings } from './PrintChoices.js';
+import type { CatalogProjectDetail, CatalogProjectSummary, SessionUser as User } from '@print-pantry/contracts';
+import { ApiError, apiRequest, errorMessage, safeSameOriginUrl } from './api.js';
+import { PrintChoices } from './PrintChoices.js';
 import { OptionEditor } from './PrintOperations.js';
 import './project-request.css';
 import './project-manage.css';
 
-type RequestResponse = { request: PrintRequestDetail };
 type Project = CatalogProjectDetail;
 type ProjectResponse = { project: Project };
 
 function withProjectFiles(project: Project, source: Project): Project {
   return { ...project, files: source.files, assetCount: source.assetCount, previewUrl: source.previewUrl };
 }
-
-const requestableFileTypes = new Set(['mesh', 'source', 'print']);
 
 function formatSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return 'Size unavailable';
@@ -197,222 +190,25 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
   refreshFiles: (signal?: AbortSignal) => Promise<void>;
   fileRevision: number;
 }) {
-  const printFiles = project.files.filter((file) => requestableFileTypes.has(file.fileType.toLowerCase()));
-  const selectableFiles = printFiles.filter((file) => file.available && file.versionId);
-  const [versions, setVersions] = useState(new Map<string, string>());
-  const options = useResource<{ revision: number; items: PrintOption[] }>(`/api/projects/${encodeURIComponent(project.id)}/print-options`, fileRevision);
-  const settings = usePrintSettings();
-  const customPath = `/api/projects/${encodeURIComponent(project.id)}/customizers`;
-  const hasDesigns = selectableFiles.some(f => f.extension.toLowerCase() === '.scad');
-  const custom = useResource<ScadCatalog>(hasDesigns ? customPath : null, fileRevision);
-  const generators = custom.data?.generators.filter(g => g.enabled) ?? [];
-  const [drafts, setDrafts] = useState<Record<string, DesignDraft>>({});
-  const [generating, setGenerating] = useState(false);
+  const requesting = tab === 'request';
+  const config = usePrintConfiguration(project, sourceAccess, fileRevision, requesting);
+  const { printFiles, selectableFiles, versions, selectFile, changedFiles, removeChangedFiles, options, settings,
+    custom, customPath, generators, design, mode, setChoice, groups, model, option, models, needsChoice, waiting,
+    configured, intent, setIntent, requestedColors, colorSummary, invalidColors, outdatedOption, rememberPalette,
+    modelColors, summary, next } = config;
+  const { generator, draft, preview, generating, visual, showPreview, updateDraft } = design;
+  const { notes, setNotes, error, clearError, receipt, receiptRef, dismissReceipt, busy, blocked, submit } =
+    usePrintSubmission(config, refreshFiles);
+  const palette = { ...config.palette, busy };
   const [customMessage, setCustomMessage] = useState('');
-  const [choice, setChoice] = useState<string | null>(null);
-  const groups = modelGroups(selectableFiles);
-  const primary = primaryModel(groups);
-  const mode = choice ?? options.data?.items.find(o => o.isDefault && o.available)?.id ??
-    (options.data && generators.length === 1 && !groups.length ? `custom:${generators[0].id}`
-      : options.data && primary ? `model:${primary.versionId}` : 'operator');
-  const generator = generators.find(g => mode === `custom:${g.id}`);
-  const draftKey = `${project.id}:${custom.data?.revision}:${mode}`;
-  const draft = drafts[draftKey] ?? initialDesign(generator);
-  const visual = useRef<HTMLDivElement>(null);
-  const focusPreview = useRef(false);
-  function showPreview() {
-    visual.current?.focus({ preventScroll: true });
-    visual.current?.scrollIntoView({ block: 'nearest' });
-  }
-  const updateDraft = (next: DesignDraft) => setDrafts(previous => ({ ...previous, [draftKey]: next }));
-  const preview = generator && draft.preview && generatedFile(generator.name, draft.preview.id, sourceAccess);
-  const model = selectableFiles.find(file => file.printVersion && `model:${file.printVersion}` === mode);
-  const option = options.data?.items.find(o => o.id === mode && o.available);
-  const needsChoice = mode === 'files' ? !sourceAccess || !selectableFiles.length : mode !== 'operator' && !option && !model && !generator;
-  const waiting = choice === null && ((!options.data && !options.error) || (hasDesigns && !custom.data && !custom.error));
-  const [intent, setIntent] = useState(defaultIntent);
-  const [colorEdits, setColorEdits] = useState<ColorEdit[]>([]);
-  const [palettes, setPalettes] = useState(new Map<string, ModelColor[] | null>());
-  const rememberPalette = useCallback((version: string, colors: ModelColor[] | null) => {
-    setPalettes(previous => new Map(previous).set(version, colors));
-  }, []);
-  const submission = useSubmissionKey();
-  const [notes, setNotes] = useState('');
-  const [error, setError] = useState('');
-  const [receipt, setReceipt] = useState<{ target: string; reference: string; summary: string; next: string; notes?: string }>();
-  const receiptRef = useRef<HTMLDivElement>(null);
-  const [busy, setBusy] = useState(false);
-  const selectedFiles = selectableFiles.filter(file => versions.get(file.id) === file.versionId);
-  const changedFiles = mode === 'files' && selectedFiles.length !== versions.size;
-  const selected: PrintRequestSelection[] = selectedFiles.map(file => ({ assetId: file.id, versionId: file.versionId! }));
-  const optionModels = option?.models ?? option?.selected.map(s => ({ id: s.assetId, versionId: s.versionId }));
-  const models = generator ? preview ? [preview] : [] : model ? [model] : mode === 'files' ? selectedFiles.filter(f => f.printVersion) :
-    selectableFiles.filter(f => optionModels?.some(m => m.id === f.id && m.versionId === f.printVersion));
-  const configured = !!generator || mode !== 'files' && models.length > 0 && models.length <= 4 &&
-    models.length === (model ? 1 : optionModels?.length);
-  const preference = configured ? { kind: 'operator' as const } : intent.preference;
-  const swatch = chosenSwatch(preference, settings.data);
-  const palette: ModelPaletteState = {
-    edits: colorEdits, swatches: settings.data?.swatches ?? [], defaultHex: swatch?.hex, busy,
-    change(version, slot, edit) {
-      setColorEdits(previous => {
-        const other = previous.filter(item => item.choice.versionId !== version || (slot !== undefined && item.choice.slot !== slot));
-        return edit ? [...other, edit] : other;
-      });
-    },
-  };
-  const requestedColors = mode === 'operator' ? [] : colorEdits.filter(({ choice }) =>
-    models.some(f => f.id === choice.assetId && f.versionId === choice.versionId) ||
-    (!model && !generator && (option?.selected ?? selected).some(item => item.assetId === choice.assetId && item.versionId === choice.versionId)));
-  const modelColors: ModelColorChoice[] = requestedColors.map(edit => edit.choice);
-  if (configured) for (const file of models) {
-    const versionId = file.printVersion!;
-    palettes.get(versionId)?.forEach((part, slot) => {
-      if (modelColors.length < maxModelColors && !part.suggested && !modelColors.some(c => c.versionId === versionId && c.slot === slot)) {
-        modelColors.push({ assetId: file.id, versionId, slot, kind: 'original' });
-      }
-    });
-  }
-  const invalidColors = requestedColors.some(({ choice }) => choice.kind === 'swatch' && !chosenSwatch(choice, settings.data));
-  const colorSummary = requestedColors.map(({ choice, description, label }) =>
-    `${printFiles.find(file => file.id === choice.assetId)?.name} / ${label}: ${description}`);
-  const changedSwatch = preference.kind === 'swatch' && !swatch;
-  const material = changedSwatch ? 'Choose a color again' : preferenceName(preference, swatch).trim() || 'Describe your material or color';
-  const filesById = new Map(selectableFiles.map(file => [file.id, file]));
-  const outdatedOption = sourceAccess && option?.selected.some(s => filesById.get(s.assetId)?.versionId !== s.versionId);
-  const parts = sourceAccess ? (option?.selected ?? selected).map(({ assetId, versionId, count = 1 }) => {
-    const file = filesById.get(assetId);
-    if (!file || file.versionId !== versionId) return 'Version unavailable';
-    return `${file.relativePath || file.name}${count > 1 ? ` × ${count} per copy` : ''}`;
-  }) : [];
-  const print = waiting ? 'Loading print options…' : needsChoice ? 'Choose a print option'
-    : mode === 'operator' ? 'Operator chooses files'
-    : generator ? [generator.name, ...generator.fields.filter(f => generator.exposed.includes(f.key)).map(f =>
-      `${f.label}: ${String(draft.values[f.key] ?? f.defaultValue)}${f.unit ? ` ${f.unit}` : ''}`)].join(' · ')
-    : model ? modelName(model)
-    : [option?.name, ...parts].filter(Boolean).join(' · ') || 'Choose at least one file';
-  const quantity = Number.isInteger(intent.quantity) && intent.quantity >= 1 && intent.quantity <= 100
-    ? `${intent.quantity} ${intent.quantity === 1 ? 'copy' : 'copies'}` : 'Enter 1–100 copies';
-  const summary = [project.name, quantity, print, intent.detail && detailNames[intent.detail],
-    configured ? undefined : `${requestedColors.length ? 'Default material' : 'Material'}: ${material}`,
-    ...(configured ? requestedColors.map(edit => `${edit.label}: ${edit.description}`) : colorSummary), intent.variantNote?.trim() || option?.variantNote]
-    .filter(Boolean).join(' · ');
-  const next = mode === 'operator' ? 'An operator will choose the files and review your print.' : 'An operator will review the print.';
-  const blocked = busy || generating || (!!generator && (!preview || !!draft.dirty || !palettes.get(preview.id))) ||
-    needsChoice || waiting || !project.available || changedFiles || changedSwatch || outdatedOption ||
-    invalidColors || modelColors.length > maxModelColors || (configured && models.some(f => !palettes.has(f.printVersion!))) ||
-    (mode === 'files' && !selected.length);
-
-  useEffect(() => {
-    if (receipt) receiptRef.current?.focus();
-  }, [receipt]);
-
-  useEffect(() => {
-    if (!generating && focusPreview.current) {
-      focusPreview.current = false;
-      if (tab === 'request') showPreview();
-    }
-  }, [generating, tab]);
 
   function chooseMode(value: string) {
     setChoice(value);
-    setError('');
+    clearError();
   }
 
-  async function generate() {
-    if (!generator || !custom.data || generating) return;
-    setChoice(mode);
-    setGenerating(true);
-    setError('');
-    try {
-      const result = await apiRequest<ScadPreview>(`${customPath}/preview`, { method: 'POST',
-        body: JSON.stringify({ generatorId: generator.id, revision: custom.data.revision, values: draft.values }) });
-      focusPreview.current = true;
-      updateDraft({ ...draft, preview: result, dirty: false, error: undefined });
-      if (preview && result.id !== preview.id) {
-        setColorEdits(previous => previous.filter(e => e.choice.versionId !== result.id).map(e =>
-          e.choice.versionId !== preview.id ? e : { ...e, choice: { ...e.choice, assetId: result.id, versionId: result.id } }));
-      }
-    } catch (reason) {
-      updateDraft({ ...draft, dirty: true, error: errorMessage(reason) });
-    } finally { setGenerating(false); }
-  }
-
-  function selectFile(file: CatalogFile, checked: boolean) {
-    setVersions(current => {
-      const next = new Map(current);
-      if (checked && file.versionId) next.set(file.id, file.versionId);
-      else next.delete(file.id);
-      return next;
-    });
-  }
-
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (blocked) return;
-    if (!Number.isInteger(intent.quantity) || intent.quantity < 1 || intent.quantity > 100) {
-      setError('Quantity must be a whole number from 1 to 100.');
-      return;
-    }
-
-    setBusy(true);
-    setError('');
-    try {
-      const body = { ...intent, preference, projectId: project.id, ...(notes.trim() ? { notes: notes.trim() } : {}) };
-      if (mode === 'operator') {
-        const payload: SubmitFulfillment = { ...body, submissionKey: submission.keyFor(body) };
-        const { submission: saved } = await apiRequest<{ submission: PendingFulfillment }>('/api/fulfillments', {
-          method: 'POST', body: JSON.stringify(payload),
-        });
-        setReceipt({ target: `submission-${saved.id}`, reference: `Submission ${saved.id.slice(0, 8)}`,
-          summary, notes: body.notes, next: saved.withdrawnAt ? 'This request was withdrawn.'
-          : saved.printRequestId ? 'Files confirmed. Check the latest status below.' : next });
-      } else {
-        const payload: SubmitPrintRequest = { ...body, ...(preview ? { previewId: preview.id }
-          : option ? { optionId: option.id, optionVersion: option.version }
-          : model ? { model: { id: model.id, printVersion: model.printVersion! } } : { selected }),
-          ...(modelColors.length && { modelColors }) };
-        const result = await apiRequest<RequestResponse>('/api/requests', {
-          method: 'POST', body: JSON.stringify({ ...payload, submissionKey: submission.keyFor(payload) }),
-        });
-        setReceipt({ target: `request-${result.request.id}`, reference: `Request ${result.request.id.slice(0, 8)}`,
-          summary, notes: body.notes,
-          next: result.request.status === 'requested' ? next : 'Check the latest status below.' });
-      }
-      submission.clear();
-      setVersions(new Map());
-      setChoice(null);
-      setIntent(defaultIntent);
-      setColorEdits([]);
-      setDrafts({});
-      setNotes('');
-    } catch (reason) {
-      if (reason instanceof ApiError && (reason.status === 409 || reason.status === 410)) {
-        if (generator) {
-          updateDraft({ ...draft, dirty: true });
-          custom.reload();
-        }
-        if (option || (model && (reason.code === 'file_unavailable' || reason.status === 410))) setChoice('');
-        options.reload();
-        settings.reload();
-        if (reason.code === 'file_unavailable' || reason.status === 410) {
-          try {
-            await refreshFiles();
-          } catch (refreshError) {
-            setError(`Could not refresh this project. Reload before submitting again. ${errorMessage(refreshError)}`);
-            return;
-          }
-        }
-      }
-      setError(`Could not submit this request: ${errorMessage(reason)}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const requesting = tab === 'request';
   const controls = generator && <Customize generator={generator} draft={draft} change={next => { setChoice(mode); updateDraft(next); }}
-    generate={generate} busy={busy} generating={generating} sourceAccess={sourceAccess} showPreview={showPreview} />;
+    generate={() => { clearError(); void config.generate(); }} busy={busy} generating={generating} sourceAccess={sourceAccess} showPreview={showPreview} />;
   const customError = custom.error && <p role="alert">Could not load customizable designs: {custom.error}{' '}
     <button type="button" className="text-button" onClick={custom.reload}>Retry designs</button></p>;
   const selecting = requesting && mode === 'files';
@@ -444,7 +240,7 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
             </div>}
           </div>
           {file.available && <FilePreview file={file} palette={palette} />}
-          {requesting && colorEdits.some(edit => edit.choice.versionId === file.versionId) &&
+          {requesting && palette.edits.some(edit => edit.choice.versionId === file.versionId) &&
             !requestedColors.some(edit => edit.choice.versionId === file.versionId) &&
             <p className="small-note">Preview only. Select this file to include its colors.</p>}
         </div>;
@@ -457,10 +253,11 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
       <div className="manage-options">
         {customError}
         {customMessage && <p role="status">{customMessage}</p>}
-        {custom.data && <GeneratorSettings catalog={custom.data} path={customPath} saved={() => {
-          setCustomMessage('Customization saved. Review the design in Request.');
-          custom.reload();
-        }} />}
+        {config.editorCatalog && <GeneratorSettings key={customPath} catalog={config.editorCatalog} current={config.editorCurrent}
+          path={customPath} reload={custom.reload} saved={() => {
+            setCustomMessage('Customization saved. Review the design in Request.');
+            custom.reload();
+          }} />}
         <OptionEditor project={project} options={options.data?.items ?? []} revision={options.data?.revision}
           onSaved={() => { if (option) setChoice(''); options.reload(); }} />
         {!options.data && !options.error && <p role="status">Loading print options…</p>}
@@ -474,11 +271,11 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
             onUsePart={file => {
               if (file.printVersion && mode !== 'files') chooseMode(`model:${file.printVersion}`);
               else { chooseMode('files'); selectFile(file, true); }
-              setReceipt(undefined);
+              dismissReceipt();
               showRequest();
             }} />
           {generators.map(g => <button key={g.id} className="button button-primary" type="button" disabled={busy || generating}
-            onClick={() => { chooseMode(`custom:${g.id}`); setReceipt(undefined); showRequest(); }}>
+            onClick={() => { chooseMode(`custom:${g.id}`); dismissReceipt(); showRequest(); }}>
             <SlidersHorizontal size={16} aria-hidden /> Customize {g.name}
           </button>)}
           {tab === 'overview' && sources}
@@ -495,7 +292,7 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
         {receipt.notes && <p className="notes-text">Notes: {receipt.notes}</p>}
         <p>{receipt.next}</p>
         <Link className="button button-primary" to={`${operator ? '/queue' : '/requests'}#${receipt.target}`}>Track this print</Link>
-        <button type="button" className="button button-quiet" onClick={() => { setReceipt(undefined); showRequest(); }}>Request another print</button>
+        <button type="button" className="button button-quiet" onClick={() => { dismissReceipt(); showRequest(); }}>Request another print</button>
       </div> : <form className={`request-form${generator || (configured && models.length === 1) ? ' single-model' : ''}`} onSubmit={submit}>
           <fieldset className="model-controls" disabled={busy || generating}>
             <ModelPicker groups={groups} selected={model} options={options.data?.items ?? []} generators={generators} mode={needsChoice ? '' : mode}
@@ -525,7 +322,7 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
             <small>These choices override the default material and color for the listed parts.</small>
           </div>}
           {changedFiles && <p role="alert">A selected file changed. Select its new version or{' '}
-            <button type="button" className="text-button" onClick={() => setVersions(new Map(selected.map(f => [f.assetId, f.versionId])))}>
+            <button type="button" className="text-button" onClick={removeChangedFiles}>
               remove changed files
             </button>.</p>}
           <div className="request-form print-completion">
@@ -711,7 +508,7 @@ function ProjectDetail({
             }}><Icon size={18} aria-hidden />{label}</button>)}
         </div>
       </div>
-      <ProjectPrint project={project} fileRevision={fileRevision} sourceAccess={sourceAccess} operator={isOperator} tab={tab}
+      <ProjectPrint key={project.id} project={project} fileRevision={fileRevision} sourceAccess={sourceAccess} operator={isOperator} tab={tab}
         showRequest={() => selectTab('request')} refreshFiles={refreshFiles} overview={<ProjectInfo project={project} sourceAccess={sourceAccess} isOperator={isOperator} />}>
           <MetadataEditor key={editorKey} project={project} onSave={saveMetadata} busy={actionBusy}
             conflict={conflict} onReset={() => { setEditorKey(key => key + 1); setActionError(''); setActionMessage(''); }} />
