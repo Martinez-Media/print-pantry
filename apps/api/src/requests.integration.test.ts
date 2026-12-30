@@ -206,7 +206,8 @@ beforeAll(async () => {
   await writeFile(path.join(root, prefix, 'Gadgets', 'Other', 'files', 'other.stl'), 'solid other\nendsolid other');
   await writeFile(path.join(root, prefix, 'Gadgets', 'Other', 'files', 'block.scad'),
     'width = 20; // [10:5:50]\nsecret_size = 7;\ncube([width, secret_size, 5]);');
-  indexer = createLibraryIndexer({ db: createDatabase(pool), root });
+  // This fixture shares the legacy scan root with managed storage. Don't reimport private request STLs.
+  indexer = createLibraryIndexer({ db: createDatabase(pool), root, ignoredDirectoryNames: ['generated'] });
   expect((await scan()).status).toBe('succeeded');
   const records = await pool.query<{ project_id: string; id: string; current_version_id: string;
     name: string; project_name: string }>(
@@ -290,14 +291,26 @@ describe('request submission and ownership', () => {
     const get = (url: string, cookie = operatorCookie) => server.inject({ url, headers: { cookie } });
     const list = (await get(base)).json();
     const id = list.generators[0].id;
+    const rule = { revision: list.revision, id, enabled: true, name: 'Block', exposed: ['width'],
+      guidance: [{ key: 'width', unit: 'mm', hint: 'Measure the long edge.' }],
+      presets: [{ name: 'Wide', values: { width: 40 }, recommended: true }] };
     const save = (revision: string, enabled: boolean, cookie = operatorCookie) => server.inject({ method: 'PUT',
-      url: base, headers: { cookie }, payload: { revision, id, enabled, name: 'Block', exposed: ['width'],
-        presets: [{ name: 'Wide', values: { width: 40 } }] } });
+      url: base, headers: { cookie }, payload: { ...rule, revision, enabled } });
     expect((await get(base, requesterCookie)).json().generators).toEqual([]);
     expect((await save(list.revision, true, requesterCookie)).statusCode).toBe(403);
-    expect((await save(list.revision, true)).statusCode).toBe(200);
+    const { rows: [operator] } = await pool.query<{ id: string }>('SELECT id FROM users WHERE username=$1', [operatorName]);
+    const { mcp, call, execute } = mcpFixture(operator.id);
+    try {
+      const operation = (await call('discover', { operation: 'prints.configure_customizer' })).structuredContent.operation;
+      expect(operation.inputSchema.properties.body.properties.guidance.items.required).toContain('key');
+      const configure = (body: object) => execute('prints.configure_customizer', { params: { projectId }, body });
+      expect((await configure({ ...rule, guidance: [{ key: 'secret_size', unit: 'mm' }] })).structuredContent.status).toBe(400);
+      expect((await configure({ ...rule, presets: [...rule.presets, { ...rule.presets[0], name: 'Other' }] })).structuredContent.status).toBe(400);
+      expect((await configure(rule)).structuredContent.status).toBe(200);
+    } finally { await mcp.close(); }
     expect((await save(list.revision, false)).statusCode).toBe(409);
     const active = await get(base, requesterCookie);
+    expect(active.json().generators[0]).toMatchObject({ fields: rule.guidance, presets: rule.presets });
     expect(active.body).not.toContain('secret_size');
     const { revision } = active.json();
     const preview = (values: object) => post(`${base}/preview`, { revision, generatorId: id, values }, requesterCookie);

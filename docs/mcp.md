@@ -80,7 +80,12 @@ are browser-only and outside the JSON adapter.
 For parametric designs, `prints.customizers` lists the current revision,
 parameter fields and presets. Operators also see disabled generators and
 can use `prints.configure_customizer` to save one generator's name, enabled
-state, exposed keys and presets against that revision. Re-read the list
+state, exposed keys and presets against that revision. Optional `guidance`
+is a list of `{key, unit?, hint?}` for distinct exposed fields; only numbers
+accept units. These strings appear on the corresponding fields in the list.
+One preset may set `recommended: true` to preselect it in the browser.
+Pass that preset's `values` to generate it; recommendations do not change
+the source defaults. Configuration replaces the whole rule. Re-read the list
 after saving. `prints.generate` takes `projectId` in `params` and
 `{generatorId, revision, values}` in `body`. Values must be typed scalars;
 omitted fields take their defaults. It returns a short-lived account-bound

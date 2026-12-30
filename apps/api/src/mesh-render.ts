@@ -105,9 +105,16 @@ export async function renderColorMask(triangles: Triangle[], slots: number[], an
     const p = Math.floor(i / 640) * 2 * side + (i % 640) * 2;
     pixels[i * 3] = regions![p];
     let shade = 1;
-    // Single-color lettering needs edge shadows even when viewed straight down.
-    if (relief && light[p]) for (const offset of neighbors) {
-      if (depth[p + offset] - depth[p] > 1) shade -= .12;
+    // Give top-down lettering a dark recess and a narrow highlight on the raised side.
+    if (relief && light[p]) {
+      let shadow = 0, highlight = 0;
+      for (const offset of neighbors) {
+        if (!light[p + offset]) continue;
+        const delta = depth[p + offset] - depth[p];
+        if (delta > 1) shadow += .24;
+        if (delta < -1) highlight += .12;
+      }
+      shade = shadow ? Math.max(.32, 1 - shadow) : 1 + Math.min(.28, highlight);
     }
     pixels[i * 3 + 1] = Math.round(light[p] * shade);
   }

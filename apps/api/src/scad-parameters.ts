@@ -1,4 +1,4 @@
-import type { ScadField, ScadValue, ScadValues } from '@print-pantry/contracts';
+import { scadNumberError, type ScadField, type ScadValue, type ScadValues } from '@print-pantry/contracts';
 import { RequestError } from './print-core.js';
 
 const maxFields = 64;
@@ -32,15 +32,7 @@ function accepts(field: ScadField, value: unknown): value is ScadValue {
   if (!validValue(value) || typeof value !== typeof field.defaultValue) return false;
   if (field.options && !field.options.some((option) => option.value === value)) return false;
   if (typeof value === 'string') return value.length <= (field.maxLength ?? maxString);
-  if (typeof value === 'number') {
-    if ((field.min !== undefined && value < field.min) || (field.max !== undefined && value > field.max)) return false;
-    if (field.step !== undefined) {
-      const base = field.min ?? 0;
-      const steps = (value - base) / field.step;
-      const tolerance = Math.min(1e-7, 8 * Number.EPSILON * Math.max(1, Math.abs(steps), Math.abs(base / field.step)));
-      return field.step > 0 && Number.isFinite(steps) && Math.abs(steps - Math.round(steps)) <= tolerance;
-    }
-  }
+  if (typeof value === 'number') return !scadNumberError(field, value);
   return true;
 }
 
@@ -136,7 +128,10 @@ export function validateScadValues(fields: ScadField[], values: ScadValues): Sca
   const result: ScadValues = {};
   for (const field of fields) {
     const value = Object.hasOwn(values, field.key) ? values[field.key] : field.defaultValue;
-    if (!validKey(field.key) || !accepts(field, value)) throw new RequestError(400, `Invalid OpenSCAD parameter: ${field.key}.`);
+    if (!validKey(field.key) || !accepts(field, value)) {
+      const message = typeof field.defaultValue === 'number' && scadNumberError(field, value);
+      throw new RequestError(400, `${field.label}: ${message || 'Choose a valid value.'}`);
+    }
     result[field.key] = value;
   }
   return result;

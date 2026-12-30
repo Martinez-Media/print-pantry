@@ -36,7 +36,7 @@ export function fitCamera(camera: THREE.OrthographicCamera, size: THREE.Vector3,
   camera.updateProjectionMatrix();
 }
 
-function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable: () => void): Viewer {
+function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable: () => void, custom = false): Viewer {
   const context = canvas.getContext('webgl2', { antialias: true, alpha: false });
   if (!context) throw new Error('No WebGL 2');
   const renderer = new THREE.WebGLRenderer({ canvas, context });
@@ -64,6 +64,12 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
       color: colors ? 'white' : '#86a68d', vertexColors: !!colors, flatShading: true, roughness: 0.72, side: THREE.DoubleSide,
     }));
   scene.add(model);
+  // A top view otherwise loses the vertical sides of raised and engraved text.
+  const edges = custom && mesh.dimensions && mesh.dimensions[2] < Math.min(mesh.dimensions[0], mesh.dimensions[1]) * .3
+    ? new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 35),
+      new THREE.LineBasicMaterial({ color: '#17271f', transparent: true, opacity: .6 }))
+    : null;
+  if (edges) scene.add(edges);
   const sky = new THREE.HemisphereLight('#fffdf5', '#b1c3b8', 1.35);
   sky.position.set(0, 0, 1);
   const key = new THREE.DirectionalLight('#fff7e8', 3);
@@ -128,6 +134,8 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
     controls.dispose();
     geometry.dispose();
     model.material.dispose();
+    edges?.geometry.dispose();
+    edges?.material.dispose();
     renderer.dispose();
   }
   try {
@@ -167,8 +175,8 @@ function createViewer(canvas: HTMLCanvasElement, mesh: PreparedMesh, unavailable
 
 const dimension = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
 
-export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embedded, onUnavailable, file, palette, hidePalette }: {
-  hidePalette?: boolean;
+export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embedded, onUnavailable, file, palette, hidePalette, custom }: {
+  hidePalette?: boolean; custom?: boolean;
   fileName: string; geometry: PreparedMesh; onSnapshot?: (data: string) => void;
   file?: CatalogFile; palette?: ModelPaletteState;
   embedded?: boolean; onUnavailable?: () => void;
@@ -184,13 +192,13 @@ export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embed
   useEffect(() => {
     if (failed) return;
     if (!canvas.current) { setFailed(true); return; }
-    try { viewer.current = createViewer(canvas.current, mesh, () => setFailed(true)); }
+    try { viewer.current = createViewer(canvas.current, mesh, () => setFailed(true), custom); }
     catch { setFailed(true); }
     return () => {
       viewer.current?.dispose();
       viewer.current = null;
     };
-  }, [mesh, failed]);
+  }, [mesh, failed, custom]);
   useEffect(() => {
     if (colorKey) viewer.current?.recolor(colorKey.split(','));
   }, [mesh, colorKey]);
@@ -218,9 +226,9 @@ export default function MeshViewer({ fileName, geometry: mesh, onSnapshot, embed
     {mesh.colors?.approximate && <p role="status" className="mesh-state">Some model colors could not be reproduced.</p>}
     {!hidePalette && mesh.colors && file?.versionId && palette && <ModelPalette file={file} state={palette} palette={mesh.colors.palette} hexes={hexes} />}
     <figcaption id={instructions}>
-      <strong>{mesh.dimensions
+      {!custom && <strong>{mesh.dimensions
         ? `X × Y × Z: ${mesh.dimensions.map(value => dimension.format(value)).join(' × ')} model units`
-        : 'Sampled points only. Some surfaces are missing.'}</strong>
+        : 'Sampled points only. Some surfaces are missing.'}</strong>}
       <span>Drag or use arrow keys to rotate. Scroll, pinch or use + and − to zoom.</span>
     </figcaption>
   </figure>;

@@ -40,7 +40,7 @@ export const mcpOperations = [
   operation('catalog.decide_review', 'Apply, dismiss or undo a library review proposal.', 'POST', `${review}/decision`, operator),
   operation('prints.options', 'List named print options and their versions for a project.', 'GET', options),
   operation('prints.customizers', 'List available parametric models, parameters, presets and revision.', 'GET', '/projects/:projectId/customizers'),
-  operation('prints.configure_customizer', 'Review and enable an OpenSCAD design, its exposed parameters and presets.', 'PUT', '/projects/:projectId/customizers', operator),
+  operation('prints.configure_customizer', 'Enable an OpenSCAD design with editable fields, optional units and hints, and at most one recommended preset.', 'PUT', '/projects/:projectId/customizers', operator),
   operation('prints.generate', 'Generate a temporary private preview and dimensions for an approved design. Use its id as previewId in prints.submit.', 'POST', '/projects/:projectId/customizers/preview'),
   operation('prints.settings', 'Read available print materials, colors and settings.', 'GET', '/print-settings'),
   operation('prints.create_option', 'Create a named print option from catalog file versions.', 'POST', options, operator),

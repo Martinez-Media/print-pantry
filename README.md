@@ -111,12 +111,19 @@ versions. Manual STL and 3MF uploads still work without a mounted share.
 1. Add a `.scad` file to a managed project. For a multi-file design, import
    the project together so its relative paths are preserved. In **Manage →
    Customizable designs**, an operator enables a trusted entry file, gives it
-   a friendly name, picks the editable fields and optionally adds named presets.
+   a friendly name and picks the editable fields. Add units and short hints
+   where useful. Named presets can include one recommended starting point.
    Save the customization. Changes to the design inputs require fresh approval.
 2. On **Overview**, choose **Customize** or select the customizable design
-   in **Request**. Pick a preset or edit the values, then **Generate preview**.
+   in **Request**. Pick a preset or use the recommended one, personalize any
+   text and optionally open **Adjust dimensions and options**. Without a
+   recommendation the design starts with its original values. Sliders follow
+   the design's step or use tenths (hundredths for ranges under one unit);
+   typing a valid value preserves its precision. Choose **Generate preview**.
    Check dimensions and the model in different views. After a change choose
    **Update preview**; the previous shape cannot be submitted with new values.
+   Preset values are inputs, not the finished size. The preview shows the
+   approximate overall width, depth and height in millimetres.
 3. Choose color, quantity and detail, then submit normally. The operator
    receives the chosen parameters and exact generated STL in the queue.
    It is separate from the shared project. The operator can download that

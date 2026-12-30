@@ -198,7 +198,8 @@ function ColorRows({ file, state, data, hexes }: {
 }
 
 export function PrintModel({ file, state, sourceAccess, showName, onPalette, custom, children }: {
-  custom?: boolean; children?: React.ReactNode;
+  custom?: { visual: React.Ref<HTMLDivElement>; dimensions: number[]; stale: boolean; generating: boolean };
+  children?: React.ReactNode;
   file: CatalogFile; state: ModelPaletteState; sourceAccess: boolean; showName: boolean;
   onPalette: (version: string, colors: ModelColor[] | null) => void;
 }) {
@@ -216,10 +217,17 @@ export function PrintModel({ file, state, sourceAccess, showName, onPalette, cus
   const hexes = data?.palette.map((part, i) => state.edits.find(e => e.choice.versionId === version &&
     e.choice.slot === i)?.hex ?? state.defaultHex ?? part.hex) ?? [];
   return <div className="print-model">
-    <div className="print-visual">
+    <div className="print-visual" ref={custom?.visual} tabIndex={custom ? -1 : undefined}
+      role={custom ? 'group' : undefined} aria-label={custom ? `${modelName(file)} preview` : undefined}>
+      {custom && <div className={`scad-size${custom.stale ? ' scad-stale' : ''}`} role="status">
+        {custom.stale ? <strong>{custom.generating ? 'Updating preview…' : 'Previous preview · Settings changed'}</strong>
+          : <><span>Width × depth × height</span>
+            <strong>≈ {custom.dimensions.map(n => Number(n.toFixed(2))).join(' × ')} mm</strong></>}
+      </div>}
       <div className="print-picture">
-        {rotate && url ? <InteractivePreview name={file.name} url={url} file={file} palette={state} hidePalette />
+        {rotate && url ? <InteractivePreview name={file.name} url={url} file={file} palette={state} hidePalette custom={!!custom} />
           : data ? <ProjectedModel data={data} hexes={hexes} name={modelName(file)} />
+          : custom ? <p role="status">{error ? 'Preview unavailable' : 'Loading preview…'}</p>
           : <GalleryPreview url={file.previewUrl} index={0} />}
       </div>
       <div className="model-views">

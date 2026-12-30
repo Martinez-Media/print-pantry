@@ -15,9 +15,28 @@ export type ScadValues = Record<string, ScadValue>;
 export interface ScadField {
   key: string; label: string; group: string; defaultValue: ScadValue;
   min?: number; max?: number; step?: number; maxLength?: number;
+  unit?: string; hint?: string;
   options?: { value: ScadValue; label: string }[];
 }
-export interface ScadPreset { name: string; values: ScadValues }
+export interface ScadPreset { name: string; values: ScadValues; recommended?: boolean }
+export type ScadGuidance = Pick<ScadField, 'key' | 'unit' | 'hint'>;
+
+export function scadNumberError(field: ScadField, value: ScadValue): string | undefined {
+  const { min, max, step } = field;
+  const unit = field.unit ? ` ${field.unit}` : '';
+  if (typeof value !== 'number' || !Number.isFinite(value) ||
+      (min !== undefined && value < min) || (max !== undefined && value > max)) {
+    return min !== undefined && max !== undefined ? `Enter a number from ${min} to ${max}${unit}.` : 'Enter a number.';
+  }
+  if (step !== undefined) {
+    const base = min ?? 0;
+    const steps = (value - base) / step;
+    const tolerance = Math.min(1e-7, 8 * Number.EPSILON * Math.max(1, Math.abs(steps), Math.abs(base / step)));
+    if (!(step > 0) || !Number.isFinite(steps) || Math.abs(steps - Math.round(steps)) > tolerance) {
+      return `Use increments of ${step}${unit} starting at ${base}${unit}.`;
+    }
+  }
+}
 export interface ScadGenerator {
   id: string; name: string; fields: ScadField[]; presets: ScadPreset[];
   enabled: boolean; exposed: string[]; issue?: string;

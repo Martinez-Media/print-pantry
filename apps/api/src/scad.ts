@@ -6,7 +6,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
 import { transaction } from '@print-pantry/db';
 import { isProjectId, projectIdPattern, type ScadCatalog, type ScadGenerator, type ScadInput, type ScadPreview,
-  type ScadSelection } from '@print-pantry/contracts';
+  type ScadGuidance, type ScadSelection } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import { openManagedFile, validateRelativePath } from './files.js';
 import { IntakeError } from './import-storage.js';
@@ -20,7 +20,7 @@ import { projectName } from './print-files.js';
 import { parseScadFields, scadDefines, validateScadValues } from './scad-parameters.js';
 import { rendererVersion, renderScad } from './scad-render.js';
 
-type Rule = Pick<ScadGenerator, 'id' | 'name' | 'exposed' | 'presets'>;
+type Rule = Pick<ScadGenerator, 'id' | 'name' | 'exposed' | 'presets'> & { guidance?: ScadGuidance[] };
 type Approved = Rule & { versions: string[]; renderer: string };
 type Config = { rules: Approved[] };
 type Source = {
@@ -98,6 +98,10 @@ async function inputsFor(root: string | undefined, entry: Source, rows: Source[]
 async function generator(root: string | undefined, file: Source, rule?: Rule): Promise<ScadGenerator> {
   if (Number(file.size_bytes) > 512 * 1024) throw new RequestError(413, 'Generator exceeds 512 KiB.');
   const fields = parseScadFields((await readSource(root, file)).toString('utf8'));
+  for (const { key, unit, hint } of rule?.guidance ?? []) {
+    const field = fields.find(f => f.key === key);
+    if (field) Object.assign(field, { unit, hint });
+  }
   const name = file.path.split('/').pop()!.replace(/\.scad$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 80);
   return { id: file.id, name: rule?.name ?? name, fields, enabled: !!rule,
     exposed: rule?.exposed ?? [], presets: rule?.presets ?? [] };
@@ -110,14 +114,24 @@ function exposedFields(item: ScadGenerator) {
 function checkRule(item: ScadGenerator, rule: Rule): Rule {
   const fields = exposedFields({ ...item, exposed: rule.exposed });
   if (!fields.length || fields.length !== rule.exposed.length) throw new RequestError(400, 'Choose valid, distinct parameters.');
+  const guided = new Set<string>();
+  const guidance = (rule.guidance ?? []).map(({ key, unit, hint }) => {
+    const field = fields.find(f => f.key === key);
+    if (!field || guided.has(key) || (unit && typeof field.defaultValue !== 'number')) {
+      throw new RequestError(400, 'Use one hint per editable field and units only for numbers.');
+    }
+    guided.add(key);
+    return { key, unit: unit?.trim() || undefined, hint: hint?.trim() || undefined };
+  });
+  if (rule.presets.filter(p => p.recommended).length > 1) throw new RequestError(400, 'Recommend only one preset.');
   const used = new Set<string>();
   const presets = rule.presets.map(preset => {
     const name = preset.name.trim();
     if (used.has(name.toLowerCase())) throw new RequestError(400, 'Use a different name for each preset.');
     used.add(name.toLowerCase());
-    return { name, values: validateScadValues(fields, preset.values) };
+    return { name, values: validateScadValues(fields, preset.values), ...(preset.recommended && { recommended: true }) };
   });
-  return { id: item.id, name: rule.name.trim(), exposed: rule.exposed, presets };
+  return { id: item.id, name: rule.name.trim(), exposed: rule.exposed, presets, guidance };
 }
 
 export function registerScad(server: FastifyInstance, pool: Pool, auth: ReturnType<typeof createAuth>, root?: string) {
@@ -161,8 +175,11 @@ export function registerScad(server: FastifyInstance, pool: Pool, auth: ReturnTy
       type: 'object', additionalProperties: false, required: ['id', 'revision', 'name', 'enabled', 'exposed', 'presets'],
       properties: { id: idSchema, revision, name, enabled: { type: 'boolean' },
         exposed: { type: 'array', maxItems: 64, uniqueItems: true, items: { type: 'string', maxLength: 64 } },
+        guidance: { type: 'array', maxItems: 64, items: { type: 'object', additionalProperties: false,
+          required: ['key'], properties: { key: { type: 'string', maxLength: 64 },
+            unit: { type: 'string', maxLength: 12 }, hint: { type: 'string', maxLength: 160 } } } },
         presets: { type: 'array', maxItems: 12, items: { type: 'object', additionalProperties: false,
-          required: ['name', 'values'], properties: { name, values } } } },
+          required: ['name', 'values'], properties: { name, values, recommended: { type: 'boolean' } } } } },
     } },
   }, async (req, reply) => {
     const { projectId } = req.params;
@@ -236,8 +253,9 @@ export function registerScad(server: FastifyInstance, pool: Pool, auth: ReturnTy
     try {
       return await display(async () => {
         const { triangles, dimensions: [width, depth, height] } = generatedTriangles(find(req.params.id, auth.currentUser(req)).bytes);
-        const view = req.query.view ?? (height < Math.min(width, depth) * .3 ? 'top' : 'front');
-        const mask = await renderColorMask(triangles, Array(triangles.length).fill(0), view, true);
+        const flat = height < Math.min(width, depth) * .3;
+        const view = req.query.view ?? (flat ? 'top' : 'front');
+        const mask = await renderColorMask(triangles, Array(triangles.length).fill(0), view, flat && (view === 'top' || view === 'bottom'));
         return { view, mask: mask.toString('base64'), palette: [{ ...singleColor, suggested: true }] };
       });
     } catch (error) { return failure(reply, error); }

@@ -7,7 +7,7 @@ import { FilePreview, GalleryPreview, ProjectPreview } from './ProjectPreview.js
 import type { ColorEdit, ModelPaletteState } from './ModelPalette.js';
 import { detailNames, maxModelColors, type ModelColor, type ModelColorChoice } from '@print-pantry/contracts';
 import { ModelPicker, PrintModel } from './PrintModel.js';
-import { Customize, EmptyDesign, generatedFile, GeneratorSettings, type DesignDraft } from './ScadCustomizer.js';
+import { Customize, EmptyDesign, generatedFile, GeneratorSettings, initialDesign, type DesignDraft } from './ScadCustomizer.js';
 import { modelGroups, modelName, primaryModel } from './print-models.js';
 import { ImportQueue } from './ImportQueue.js';
 import { SourceDiscovery } from './SourceDiscovery.js';
@@ -217,7 +217,13 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
       : options.data && primary ? `model:${primary.versionId}` : 'operator');
   const generator = generators.find(g => mode === `custom:${g.id}`);
   const draftKey = `${project.id}:${custom.data?.revision}:${mode}`;
-  const draft: DesignDraft = drafts[draftKey] ?? { values: {} };
+  const draft = drafts[draftKey] ?? initialDesign(generator);
+  const visual = useRef<HTMLDivElement>(null);
+  const focusPreview = useRef(false);
+  function showPreview() {
+    visual.current?.focus({ preventScroll: true });
+    visual.current?.scrollIntoView({ block: 'nearest' });
+  }
   const updateDraft = (next: DesignDraft) => setDrafts(previous => ({ ...previous, [draftKey]: next }));
   const preview = generator && draft.preview && generatedFile(generator.name, draft.preview.id, sourceAccess);
   const model = selectableFiles.find(file => file.printVersion && `model:${file.printVersion}` === mode);
@@ -282,7 +288,7 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
   const print = waiting ? 'Loading print options…' : needsChoice ? 'Choose a print option'
     : mode === 'operator' ? 'Operator chooses files'
     : generator ? [generator.name, ...generator.fields.filter(f => generator.exposed.includes(f.key)).map(f =>
-      `${f.label}: ${String(draft.values[f.key] ?? f.defaultValue)}`)].join(' · ')
+      `${f.label}: ${String(draft.values[f.key] ?? f.defaultValue)}${f.unit ? ` ${f.unit}` : ''}`)].join(' · ')
     : model ? modelName(model)
     : [option?.name, ...parts].filter(Boolean).join(' · ') || 'Choose at least one file';
   const quantity = Number.isInteger(intent.quantity) && intent.quantity >= 1 && intent.quantity <= 100
@@ -301,6 +307,13 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
     if (receipt) receiptRef.current?.focus();
   }, [receipt]);
 
+  useEffect(() => {
+    if (!generating && focusPreview.current) {
+      focusPreview.current = false;
+      if (tab === 'request') showPreview();
+    }
+  }, [generating, tab]);
+
   function chooseMode(value: string) {
     setChoice(value);
     setError('');
@@ -314,6 +327,7 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
     try {
       const result = await apiRequest<ScadPreview>(`${customPath}/preview`, { method: 'POST',
         body: JSON.stringify({ generatorId: generator.id, revision: custom.data.revision, values: draft.values }) });
+      focusPreview.current = true;
       updateDraft({ ...draft, preview: result, dirty: false, error: undefined });
       if (preview && result.id !== preview.id) {
         setColorEdits(previous => previous.filter(e => e.choice.versionId !== result.id).map(e =>
@@ -398,7 +412,7 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
 
   const requesting = tab === 'request';
   const controls = generator && <Customize generator={generator} draft={draft} change={next => { setChoice(mode); updateDraft(next); }}
-    generate={generate} busy={generating || busy} sourceAccess={sourceAccess} />;
+    generate={generate} busy={busy} generating={generating} sourceAccess={sourceAccess} showPreview={showPreview} />;
   const customError = custom.error && <p role="alert">Could not load customizable designs: {custom.error}{' '}
     <button type="button" className="text-button" onClick={custom.reload}>Retry designs</button></p>;
   const selecting = requesting && mode === 'files';
@@ -496,7 +510,10 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
             <EmptyDesign busy={generating} /><div className="model-config">{controls}</div>
           </div>}
           {requesting && configured && models.map(file => <PrintModel key={file.versionId} file={file} state={palette}
-            showName={!!option} sourceAccess={sourceAccess} custom={!!generator} onPalette={rememberPalette}>{controls}</PrintModel>)}
+            showName={!!option} sourceAccess={sourceAccess} onPalette={rememberPalette}
+            custom={generator && draft.preview ? { visual, dimensions: draft.preview.dimensions, stale: !!draft.dirty, generating } : undefined}>
+            {controls}
+          </PrintModel>)}
           {!configured && requestedColors.length > 0 && <div className="requested-colors">
             <strong>Model colors</strong>
             {requestedColors.map(({ choice, hex }, index) => <div key={`${choice.versionId}:${choice.slot}`}>
@@ -527,6 +544,7 @@ function ProjectPrint({ project, sourceAccess, operator, tab, showRequest, refre
                 <p>{summary}</p>
                 {!waiting && !needsChoice && <p>{next}</p>}
               </div>}
+            {generator && !blocked && <p className="small-note">Ready to request. We’ll review your design before printing.</p>}
             <button className="button button-primary" disabled={blocked} type="submit">{busy ? 'Submitting…' : 'Submit print request'}</button>
           </div>
         </form>}
@@ -675,7 +693,10 @@ function ProjectDetail({
       {location.state?.filtered && <button className="back-link" onClick={onBack} type="button"><span aria-hidden="true">←</span> Back to results</button>}
       <div className="detail-heading">
         <div className="project-identity">
-          <span className="project-thumbnail" aria-hidden="true"><GalleryPreview url={project.previewUrl} index={0} /></span>
+          <span className="project-thumbnail" aria-hidden="true">
+            {!project.previewUrl && project.files.some(file => file.extension.toLowerCase() === '.scad')
+              ? <Box /> : <GalleryPreview url={project.previewUrl} index={0} />}
+          </span>
           <h1 id="detail-title" ref={title} tabIndex={-1}>{project.name}</h1>
         </div>
         <div className="section-nav project-tabs" role="tablist" aria-label="Project views">

@@ -66,8 +66,8 @@ function modelUrl(file: CatalogFile) {
 
 type LoadedPreview = { Viewer: typeof import('./MeshViewer.js').default; mesh: PreparedMesh };
 
-export function InteractivePreview({ name, url, poster, onSnapshot, file, palette, hidePalette }: {
-  hidePalette?: boolean;
+export function InteractivePreview({ name, url, poster, onSnapshot, file, palette, hidePalette, custom }: {
+  hidePalette?: boolean; custom?: boolean;
   file?: CatalogFile; palette?: ModelPaletteState;
   name: string; url: string; poster?: ReactNode; onSnapshot?: (data: string) => void;
 }) {
@@ -117,7 +117,7 @@ export function InteractivePreview({ name, url, poster, onSnapshot, file, palett
       <button type="button" className="button button-small button-outline" onClick={() => setShowSample(true)}>View sample</button>
     </div>
   </>;
-  return <loaded.Viewer fileName={name} file={file} palette={palette} hidePalette={hidePalette} geometry={loaded.mesh} embedded={Boolean(poster)} onSnapshot={onSnapshot}
+  return <loaded.Viewer fileName={name} file={file} palette={palette} hidePalette={hidePalette} custom={custom} geometry={loaded.mesh} embedded={Boolean(poster)} onSnapshot={onSnapshot}
     onUnavailable={() => setError('3D graphics are unavailable. Check WebGL support in your browser.')} />;
 }
 
