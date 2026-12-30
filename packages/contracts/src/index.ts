@@ -10,6 +10,24 @@ export const colorMeshMediaType = 'application/vnd.print-pantry.mesh-colors';
 export const maxModelColors = 64;
 export type ModelColor = { label: string; hex: string; filament?: number; material?: string; suggested?: boolean };
 export type MeshColors = { palette: ModelColor[]; slots: number[]; approximate?: boolean };
+export type ScadValue = string | number | boolean;
+export type ScadValues = Record<string, ScadValue>;
+export interface ScadField {
+  key: string; label: string; group: string; defaultValue: ScadValue;
+  min?: number; max?: number; step?: number; maxLength?: number;
+  options?: { value: ScadValue; label: string }[];
+}
+export interface ScadPreset { name: string; values: ScadValues }
+export interface ScadGenerator {
+  id: string; name: string; fields: ScadField[]; presets: ScadPreset[];
+  enabled: boolean; exposed: string[]; issue?: string;
+}
+export interface ScadCatalog { revision: string; generators: ScadGenerator[] }
+export interface ScadInput { generatorId: string; revision: string; values: ScadValues }
+export interface ScadPreview {
+  id: string; dimensions: number[]; expiresAt: string;
+}
+export interface ScadSelection { name: string; values: ScadValues }
 export const previewColors = ['#86A68D', '#D47A37', '#5175AB', '#C45266', '#D7B747', '#8B6BAA', '#239B9A', '#63646A'];
 export type ModelColorChoice = { assetId: string; versionId: string; slot: number } & (
   { kind: 'swatch'; swatchId: string; swatchVersion: string } | { kind: 'custom'; hex: string } | { kind: 'original' }
@@ -443,6 +461,7 @@ export interface PrintOption {
 }
 
 export interface SubmitPrintRequest {
+  previewId?: string;
   detail?: PrintDetail;
   model?: { id: string; printVersion: string };
   modelColors?: ModelColorChoice[];
@@ -460,6 +479,7 @@ export interface SubmitPrintRequest {
 }
 
 export interface PrintRequestSummary {
+  customization?: ScadSelection;
   detail?: PrintDetail;
   requestedColors?: { label: string; hex: string; special: boolean }[];
   id: string;

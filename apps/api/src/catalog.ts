@@ -15,7 +15,7 @@ import { createPosterStore } from './poster-store.js';
 import type { PreviewWorker } from './preview-worker.js';
 import { validatedImageType } from './image-validation.js';
 import { createPreviewLimiter, PreviewBusyError } from './preview-limit.js';
-import type { createAuth } from './auth.js';
+import type { createAuth, User } from './auth.js';
 
 type Pool = ReturnType<typeof createPool>;
 type Auth = ReturnType<typeof createAuth>;
@@ -150,14 +150,17 @@ async function projectById(pool: Pool, id: string, storageKind = 'managed'): Pro
   return result.rows[0];
 }
 
-async function assetById(pool: Pick<Pool, 'query'>, id: string): Promise<AssetRow | undefined> {
+async function assetById(pool: Pick<Pool, 'query'>, id: string, viewer?: User): Promise<AssetRow | undefined> {
   const result = await pool.query<AssetRow>(
     `SELECT a.id, a.project_id, p.storage_kind, a.relative_path, a.project_relative_path, a.name, a.kind,
        a.extension, a.sort_order, a.size_bytes, a.mtime_ms, a.current_version_id,
        a.missing_at, a.retired_at, v.validation_error, v.content_hash FROM assets a JOIN projects p ON p.id = a.project_id
        LEFT JOIN asset_versions v ON v.id = a.current_version_id WHERE a.id = $1
-         AND p.storage_kind = 'managed' AND a.storage_kind = 'managed'`,
-    [id],
+         AND p.storage_kind = 'managed' AND a.storage_kind = 'managed'
+         AND ($2::uuid IS NULL OR a.relative_path NOT LIKE 'generated/%' OR EXISTS (
+           SELECT 1 FROM print_request_files f JOIN print_requests r ON r.id=f.request_id
+           WHERE f.asset_id=a.id AND r.requester_id=$2))`,
+    [id, viewer?.role === 'requester' ? viewer.id : null],
   );
   return result.rows[0];
 }
@@ -484,7 +487,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       },
     },
   }, async (request, reply) => {
-    const asset = await assetById(pool, request.params.id);
+    const asset = await assetById(pool, request.params.id, auth.currentUser(request));
     if (!asset) return reply.code(404).send({ error: 'Asset not found' });
     if (asset.missing_at || !asset.current_version_id ||
       (request.query.versionId && request.query.versionId !== asset.current_version_id)) {
@@ -606,7 +609,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   server.get<{ Params: { id: string } }>('/catalog/assets/:id/preview', {
     preHandler: auth.authenticate, schema: { params: idParams },
   }, async (request, reply) => {
-    const asset = await assetById(pool, request.params.id);
+    const asset = await assetById(pool, request.params.id, auth.currentUser(request));
     if (!asset) return reply.code(404).send({ error: 'Asset not found' });
     try {
       return await preview(() => servePreview(asset, reply, auth.currentUser(request).canAccessSourceFiles));
@@ -621,7 +624,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       properties: { versionId: { type: 'string', pattern: uuid }, view: { type: 'string', enum: ['front', 'bottom', 'top', 'back'] } },
     } } }, async (request, reply) => {
       const { versionId, view } = request.query;
-      const asset = await assetById(pool, request.params.id);
+      const asset = await assetById(pool, request.params.id, auth.currentUser(request));
       if (!asset || asset.missing_at || asset.current_version_id !== versionId || asset.retired_at ||
           asset.kind !== 'mesh' || !['.stl', '.3mf'].includes(asset.extension.toLowerCase())) {
         return reply.code(410).send({ error: 'This model changed. Refresh the project.' });
@@ -666,7 +669,7 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
   server.get<{ Params: { id: string } }>('/catalog/assets/:id/geometry', {
     preHandler: auth.sourceFilesOnly, schema: { params: idParams },
   }, async (request, reply) => {
-    const asset = await assetById(pool, request.params.id);
+    const asset = await assetById(pool, request.params.id, auth.currentUser(request));
     if (!asset) return reply.code(404).send({ error: 'Asset not found' });
     if (asset.missing_at || !asset.current_version_id) {
       return reply.code(410).send({ error: 'Mesh source is unavailable' });

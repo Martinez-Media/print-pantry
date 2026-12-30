@@ -849,6 +849,47 @@ describe('saved operator library imports', () => {
     }
   }, 30000);
 
+  it('verifies a queued customization separately and detects damage to its generated STL', async () => {
+    await writeFile(join(source, 'Home/Holder/main.scad'), 'include <parts.scad>\nwidth=10; // [5:20]\nblock(width);');
+    await writeFile(join(source, 'Home/Holder/parts.scad'), 'module block(w) { cube([w,8,3]); }');
+    let session = await command(await plan(), 'organize');
+    await service.tick();
+    session = await command(await service.get(session.id), 'publish');
+    await service.tick();
+    session = await service.get(session.id);
+    const { projectId } = session.publication!.projects[0];
+    const url = `/projects/${projectId}/customizers`;
+    const catalog = async () => (await server.inject({ url, headers: { cookie } })).json();
+    const verify = async () => (await restart().reconciliation(session.id)).projects[0].verified;
+    try {
+      const data = await catalog();
+      const { id } = data.generators.find((g: { name: string }) => g.name === 'main');
+      const save = await server.inject({ method: 'PUT', url, headers: { cookie }, payload: {
+        id, revision: data.revision, name: 'Block', enabled: true, exposed: ['width'], presets: [],
+      } });
+      expect(save.statusCode, save.body).toBe(200);
+      const preview = await server.inject({ method: 'POST', url: `${url}/preview`, headers: { cookie: requesterCookie },
+        payload: { revision: (await catalog()).revision, generatorId: id, values: { width: 15 } } });
+      expect(preview.statusCode, preview.body).toBe(200);
+      const previewId = preview.json().id;
+      const submitted = await server.inject({ method: 'POST', url: '/requests', headers: { cookie: requesterCookie },
+        payload: { projectId, previewId, quantity: 1, submissionKey: randomUUID() } });
+      expect(submitted.statusCode, submitted.body).toBe(201);
+      expect(await verify()).toBe(true);
+      await writeFile(join(managed, 'generated', projectId, previewId, 'custom.stl'), 'damaged');
+      expect(await verify()).toBe(false);
+    } finally {
+      await pool.query('DELETE FROM print_request_history WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=$1)', [projectId]);
+      await pool.query('DELETE FROM print_request_files WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=$1)', [projectId]);
+      await pool.query('DELETE FROM print_requests WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM import_submissions WHERE project_id=$1', [projectId]);
+      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=$1)', [projectId]);
+      await pool.query('DELETE FROM assets WHERE project_id=$1', [projectId]);
+      await pool.query('DELETE FROM projects WHERE id=$1', [projectId]);
+    }
+  }, 45000);
+
   it('verifies authorized variants separately from the original linked tree and blocks unsafe rollback', async () => {
     await writeFile(join(source, 'Home/Holder/model.obj'), 'mtllib material.mtl');
     await writeFile(join(source, 'Home/Holder/material.mtl'), 'newmtl fixture');

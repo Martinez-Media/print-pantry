@@ -69,6 +69,29 @@ export async function binaryStlEvidence(file: FileHandle, size: number) {
   return { count, digest: hash.digest('hex'), spans: max.map((v, i) => v - min[i]) };
 }
 
+function binaryTriangle(buffer: Buffer, offset: number): Triangle {
+  return [binaryPoint(buffer, offset + 12), binaryPoint(buffer, offset + 24), binaryPoint(buffer, offset + 36)];
+}
+
+export function generatedTriangles(bytes: Buffer) {
+  const count = binaryStlCount(bytes, bytes.length);
+  if (!count || count > maxTriangles) throw new InvalidMeshError('Generated mesh is empty, incomplete or too large.');
+  const triangles: Triangle[] = [];
+  const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < count; i++) {
+    const triangle = binaryTriangle(bytes, headerBytes + i * recordBytes);
+    if (!triangle.every(validPoint)) throw new InvalidMeshError('Generated model has invalid coordinates.');
+    for (const point of triangle) for (let axis = 0; axis < 3; axis++) {
+      low[axis] = Math.min(low[axis], point[axis]);
+      high[axis] = Math.max(high[axis], point[axis]);
+    }
+    triangles.push(triangle);
+  }
+  const dimensions = high.map((n, i) => n - low[i]);
+  if (dimensions.some(n => n <= 0)) throw new InvalidMeshError('Generate a solid model with nonzero dimensions.');
+  return { triangles, dimensions };
+}
+
 async function readBinary(file: FileHandle, count: number): Promise<Triangle[]> {
   if (count > maxTriangles) throw new InvalidMeshError('Mesh has too many triangles');
   const triangles: Triangle[] = [];
@@ -77,9 +100,7 @@ async function readBinary(file: FileHandle, count: number): Promise<Triangle[]> 
     const length = Math.min(count - start, batchSize) * recordBytes;
     await readExactly(file, buffer, length, headerBytes + start * recordBytes);
     for (let offset = 0; offset < length; offset += recordBytes) {
-      const triangle: Triangle = [
-        binaryPoint(buffer, offset + 12), binaryPoint(buffer, offset + 24), binaryPoint(buffer, offset + 36),
-      ];
+      const triangle = binaryTriangle(buffer, offset);
       if (triangle.every(validPoint)) triangles.push(triangle);
     }
   }

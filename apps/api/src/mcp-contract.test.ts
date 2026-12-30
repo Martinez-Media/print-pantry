@@ -20,8 +20,10 @@ const apiOnly = [
   'POST /library/reviews/:id/ai', 'POST /library/imports/:id/ai', 'POST /library/imports/:id/ai/apply',
   // Binary responses are not supported by the JSON adapter.
   'POST /requests/:id/preparation',
+  'GET /customizations/:id/download', 'GET /customizations/:id/geometry',
   // Fixed-angle pixel masks are viewer-only, not source geometry or MCP payloads.
   'GET /catalog/assets/:id/print-preview',
+  'GET /customizations/:id/preview',
   'GET /catalog/assets/:id/download', 'GET /catalog/assets/:id/geometry', 'GET /catalog/assets/:id/preview',
   'GET /catalog/projects/:id/edits/:editId/download', 'GET /catalog/projects/:id/preview',
   'GET /catalog/projects/:id/edits/:editId/files/:fileId',

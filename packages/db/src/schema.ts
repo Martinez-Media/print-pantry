@@ -244,6 +244,7 @@ export const categories = pgTable('categories', {
 
 export const projects = pgTable('projects', {
   id: projectIdType('id').primaryKey().default(sql`nextval('project_id_seq')`),
+  scad: jsonb('scad'),
   categoryId: uuid('category_id').references(() => categories.id),
   storageKind: text('storage_kind', { enum: ['legacy', 'managed'] }).notNull().default('legacy'),
   relativePath: text('relative_path').notNull(),
@@ -457,6 +458,7 @@ export const printOptions = pgTable('print_options', {
 ]);
 
 export const printRequests = pgTable('print_requests', {
+  customization: jsonb('customization'),
   detail: text('detail').notNull().default('operator'),
   id: uuid('id').primaryKey().defaultRandom(),
   projectId: projectIdType('project_id').notNull().references(() => projects.id),

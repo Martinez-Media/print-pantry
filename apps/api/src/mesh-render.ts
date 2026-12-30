@@ -96,14 +96,20 @@ async function rasterize(vertices: Float64Array, slots?: number[]) {
 }
 
 // The client can recolor a fixed projection, never the source vertices or depth buffer.
-export async function renderColorMask(triangles: Triangle[], slots: number[], angle: Angle) {
+export async function renderColorMask(triangles: Triangle[], slots: number[], angle: Angle, relief = false) {
   const { vertices } = await project(triangles, angle);
-  const { light, regions } = await rasterize(vertices, slots);
+  const { light, regions, depth } = await rasterize(vertices, slots);
   const pixels = Buffer.alloc(640 * 640 * 3);
+  const neighbors = [-2, 2, -2 * side, 2 * side, -5, 5, -5 * side, 5 * side];
   for (let i = 0; i < 640 * 640; i++) {
     const p = Math.floor(i / 640) * 2 * side + (i % 640) * 2;
     pixels[i * 3] = regions![p];
-    pixels[i * 3 + 1] = light[p];
+    let shade = 1;
+    // Single-color lettering needs edge shadows even when viewed straight down.
+    if (relief && light[p]) for (const offset of neighbors) {
+      if (depth[p + offset] - depth[p] > 1) shade -= .12;
+    }
+    pixels[i * 3 + 1] = Math.round(light[p] * shade);
   }
   return sharp(pixels, { raw: { width: 640, height: 640, channels: 3 } }).png().toBuffer();
 }
