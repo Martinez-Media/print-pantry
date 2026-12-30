@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createDatabase, createPool, runMigrations } from '@print-pantry/db';
-import { createLibraryIndexer, ScanInProgressError } from '@print-pantry/indexer';
+import { classifyLibraryExtension, createLibraryIndexer, ScanInProgressError } from '@print-pantry/indexer';
 import type { LibraryAdoptionRun } from '@print-pantry/contracts';
 import { hashPassword } from './auth.js';
 import { buildServer } from './server.js';
@@ -78,8 +78,7 @@ async function project(id?: string) {
   await mkdir(join(root, path), { recursive: true });
   return { id: row.id, path, ...await addFile({ id: row.id, path }, 'part.stl') };
 }
-async function addFile(owner: { id: string; path: string }, filename: string) {
-  const bytes = Buffer.from('Synthetic model bytes');
+async function addFile(owner: { id: string; path: string }, filename: string, bytes = Buffer.from('Synthetic model bytes')) {
   const absolute = join(root, owner.path, filename);
   await writeFile(absolute, bytes);
   await utimes(absolute, 1700000000, 1700000000);
@@ -87,7 +86,8 @@ async function addFile(owner: { id: string; path: string }, filename: string) {
   const assetId = randomUUID(); const versionId = randomUUID();
   const hash = createHash('sha256').update(bytes).digest('hex');
   await pool.query(`INSERT INTO assets(id,project_id,relative_path,project_relative_path,name,kind,extension,size_bytes,mtime_ms,inode,device,content_hash)
-    VALUES($1,$2,$3,$9,$9,'mesh','.stl',$4,$5,$6,$7,$8)`, [assetId, owner.id, `${owner.path}/${filename}`, bytes.length, Math.trunc(stat.mtimeMs), stat.ino, stat.dev, hash, filename]);
+    VALUES($1,$2,$3,$9,$9,$10,$11,$4,$5,$6,$7,$8)`, [assetId, owner.id, `${owner.path}/${filename}`, bytes.length,
+    Math.trunc(stat.mtimeMs), stat.ino, stat.dev, hash, filename, classifyLibraryExtension(extname(filename)), extname(filename)]);
   await pool.query('INSERT INTO asset_versions(id,asset_id,content_hash,size_bytes,mtime_ms) VALUES($1,$2,$3,$4,$5)', [versionId, assetId, hash, bytes.length, Math.trunc(stat.mtimeMs)]);
   await pool.query('UPDATE assets SET current_version_id=$2 WHERE id=$1', [assetId, versionId]);
   return { assetId, versionId, bytes, absolute };
@@ -241,6 +241,47 @@ it('copies eligible projects, reports blockers, waits for batch activation, then
   expect(restored.counts).toMatchObject({ restored: 1, blocked: 1 });
   expect((await pool.query('SELECT storage_kind,notes,tags FROM projects WHERE id=$1', [good.id])).rows[0]).toEqual({ storage_kind: 'legacy', notes: 'Keep notes', tags: ['keep'] });
 });
+
+it('preflights all activated projects and blocks individual migration restore for a retained generated request', async () => {
+  await project();
+  const owner = await project();
+  const design = await addFile(owner, 'block.scad', Buffer.from('width=10; // [5:20]\ncube([width,8,3]);'));
+  const run = await create(); await drain(run.id);
+  await command(run.id, 'approve_copy'); await drain(run.id);
+  await command(run.id, 'activate');
+  const activated = await drain(run.id);
+  expect(activated.counts.activated).toBe(2);
+  const url = `/projects/${owner.id}/customizers`;
+  const revision = async () => (await server.inject({ url, headers: headers() })).json().revision;
+  const enabled = await server.inject({ method: 'PUT', url, headers: headers(), payload: {
+    id: design.assetId, revision: await revision(), name: 'Block', enabled: true, exposed: ['width'], presets: [],
+  } });
+  expect(enabled.statusCode, enabled.body).toBe(200);
+  const preview = await server.inject({ method: 'POST', url: `${url}/preview`, headers: { cookie: requesterCookie },
+    payload: { revision: await revision(), generatorId: design.assetId, values: { width: 15 } } });
+  expect(preview.statusCode, preview.body).toBe(200);
+  try {
+    const submitted = await server.inject({ method: 'POST', url: '/requests', headers: { cookie: requesterCookie },
+      payload: { projectId: owner.id, previewId: preview.json().id, quantity: 1, submissionKey: randomUUID() } });
+    expect(submitted.statusCode, submitted.body).toBe(201);
+    await expect(command(run.id, 'restore')).rejects.toThrow(`Project ${owner.id} has a customized print request`);
+    await runner.tick();
+    expect(await service.get(run.id)).toEqual(activated);
+    const item = (await service.items(run.id)).items.find(item => item.projectId === owner.id)!;
+    const migration = `/library/migrations/${item.migrationId}`;
+    const job = (await server.inject({ url: migration, headers: headers() })).json();
+    const restore = await server.inject({ method: 'POST', url: `${migration}/projects/${owner.id}`, headers: headers(),
+      payload: { expectedRevision: job.revision, action: 'restore' } });
+    expect(restore.statusCode, restore.body).toBe(409);
+    expect(restore.json().error).toContain('customized print request');
+    expect((await pool.query("SELECT id FROM projects WHERE id=ANY($1::bigint[]) AND storage_kind='managed'", [ids])).rowCount).toBe(2);
+  } finally {
+    await pool.query('DELETE FROM print_request_history WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=$1)', [owner.id]);
+    await pool.query('DELETE FROM print_request_files WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=$1)', [owner.id]);
+    await pool.query('DELETE FROM print_requests WHERE project_id=$1', [owner.id]);
+    await pool.query('DELETE FROM import_submissions WHERE project_id=$1', [owner.id]);
+  }
+}, 45000);
 
 it('continues unrelated projects after a per-project source change without approving changed evidence', async () => {
   const changed = await project(); await project();

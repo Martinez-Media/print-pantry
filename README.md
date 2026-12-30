@@ -95,8 +95,8 @@ On a managed project, operators can choose [**Workspace → Add or manage files*
 to review private STL or 3MF drafts and publish separate file
 variants without re-indexing or changing earlier print selections. Keep
 external editors off both application-owned storage roots. Import rollback
-and migration restore are blocked while a project has drafts, published edits
-or a connected working folder.
+and migration restore are blocked while a project has drafts, published edits,
+a connected working folder or a retained customized print (even if canceled).
 
 With [working folders](docs/import-queue.md#bambu-studio-working-folders)
 configured, use **Workspace** to copy the project tree or just the files you

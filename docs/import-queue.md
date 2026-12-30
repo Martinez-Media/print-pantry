@@ -181,10 +181,17 @@ do not invalidate a prepared project.
    **Resume publication**. Nothing overwrites a conflicting destination.
 7. **Restore original locations** verifies the original and managed copies before
    moving the catalog entries back to legacy paths. Rollback retains both
-   copies on disk and preserves IDs. If bytes or catalog locations have changed,
-   rollback stops for review rather than replacing anything.
+   copies on disk and preserves IDs. Before rollback starts, it checks every
+   published project for working folders, private drafts, published edits and
+   customized print requests. Resolve any working folders or private drafts
+   first. Published edits and generated print files must stay in managed
+   storage. Canceling a request retains its generated file, so it still
+   blocks restoration. **Verify managed copies** can succeed even when these
+   files prevent restoration: verification checks their integrity.
 
-Publication and rollback commit one project at a time. A failed batch can have
+Publication and rollback commit one project at a time. Each project is
+checked again under lock before switching locations. Changes to bytes or
+catalog locations stop rollback for review. A failed batch can have
 already published projects; the session lists them and lets you restore them.
 This guided workflow is separate from advanced adoption. No source files,
 recovery copies, or managed copies are automatically purged.
@@ -823,8 +830,10 @@ adopting real projects. Retaining originals is not a backup.
    must not become a duplicate project or replace the managed metadata.
 6. To test recovery, choose **Restore legacy location**, then **Confirm
    restoration**. Both copies must still match the approved inventory and bytes,
-   and current file identities/versions must be unchanged. The catalog switches
-   back to migration-only legacy storage without editing either copy. The
+   and current file identities/versions must be unchanged. The same working
+   folder, draft, published edit and customized print restrictions as guided
+   rollback apply. The catalog switches back to migration-only legacy storage
+   without editing either copy. The
    project disappears from the live library; historical requests remain with
    unavailable files until another approved activation. Later display-metadata changes are retained,
    including across subsequent legacy scans. The managed copy remains in place.
@@ -917,8 +926,10 @@ must remain running; the utility is not an offline database/filesystem importer.
    resolve/report remaining projects rather than treating them as imported.
 8. Pause/resume and retry a failed stage as needed. Cancellation retains copies
    and does not undo activated projects. Stopped runs with active projects offer
-   confirmed batch restoration. A restored managed directory still occupies
-   its proposed destination until separately reviewed cleanup.
+   confirmed batch restoration. Before starting, resuming or retrying restoration,
+   the service checks every approved project for the same restrictions as guided
+   rollback. A restored managed directory still occupies its proposed destination
+   until separately reviewed cleanup.
 
 ### Utility
 
