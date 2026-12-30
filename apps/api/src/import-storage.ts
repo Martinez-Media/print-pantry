@@ -6,7 +6,7 @@ import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 import * as yauzl from 'yauzl';
-import { isArchiveOrBackup, isOsMetadata, linkedLayout, type ImportPlanFile } from '@print-pantry/contracts';
+import { isArchiveOrBackup, isOsMetadata, isReservedProjectPath, linkedLayout, managedManifestPath, type ImportPlanFile } from '@print-pantry/contracts';
 import { classifyLibraryExtension } from '@print-pantry/indexer';
 import { openLibraryFile, validateRelativePath } from './files.js';
 
@@ -70,18 +70,18 @@ export function normalizeImportPath(value: string): string {
   }).join('/');
 }
 
-function destinationKey(path: string) {
-  const key = pathKey(portablePath(path));
-  if (key === 'project.json' || key.startsWith('project.json/')) {
-    throw new IntakeError('project.json is reserved for the generated recovery/catalog manifest');
+export function projectDestinationKey(path: string) {
+  portablePath(path);
+  if (isReservedProjectPath(path)) {
+    throw new IntakeError(`${managedManifestPath} is reserved for the generated recovery/catalog manifest`);
   }
-  return key;
+  return pathKey(path);
 }
 
 export function validatePlanPaths(files: Pick<ImportPlanFile, 'path' | 'include'>[], directories: string[] = []) {
   const paths = new Set<string>();
   for (const file of files.filter((entry) => entry.include)) {
-    const key = destinationKey(file.path);
+    const key = projectDestinationKey(file.path);
     if (paths.has(key)) throw new IntakeError(`Two selected files have the same destination: ${file.path}`);
     paths.add(key);
   }
@@ -93,7 +93,7 @@ export function validatePlanPaths(files: Pick<ImportPlanFile, 'path' | 'include'
   }
   const folders = new Set<string>();
   for (const directory of directories) {
-    const key = destinationKey(directory);
+    const key = projectDestinationKey(directory);
     if (folders.has(key)) throw new IntakeError('Two source directories have the same portable destination. Choose standardization or smaller project roots.');
     folders.add(key);
     const parts = key.split('/');

@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { hashPassword, tokenHash } from './auth.js';
 import { mcpOperations } from './mcp-operations.js';
 import * as storage from './files.js';
+import * as publication from './library-publication.js';
 import { buildServer } from './server.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -118,6 +119,17 @@ describe('MCP requests', () => {
       expect(await execute('prints.preparation', { params: { id } })).toMatchObject({ structuredContent: { status: 409 } });
       const stale = await execute('prints.select_next', { body: { requestId: id, expectedRevision } });
       expect(stale).toMatchObject({ isError: true, structuredContent: { status: 409 } });
+      const transition = (await call('discover', { operation: 'prints.transition' })).structuredContent.operation;
+      expect(transition.inputSchema.properties.body.properties.action.enum).toContain('cancel');
+      const nextRevision = await selectNext(id);
+      const cancel = (expectedRevision: number) => execute('prints.transition', {
+        params: { id: id.toUpperCase() }, body: { action: 'cancel', expectedRevision },
+      });
+      expect((await cancel(expectedRevision)).structuredContent.status).toBe(409);
+      const canceled = (await cancel(nextRevision)).structuredContent.data.request;
+      expect(canceled.status).toBe('canceled');
+      expect(canceled.history.at(-1)).toMatchObject({ action: 'cancel', actor: { id: operator.id } });
+      expect(await queue()).toMatchObject({ revision: nextRevision + 1, selectedNextId: null, items: [] });
     } finally {
       await mcp.close();
     }
@@ -307,9 +319,14 @@ describe('request submission and ownership', () => {
       expect((await configure({ ...rule, guidance: [{ key: 'secret_size', unit: 'mm' }] })).structuredContent.status).toBe(400);
       expect((await configure({ ...rule, presets: [...rule.presets, { ...rule.presets[0], name: 'Other' }] })).structuredContent.status).toBe(400);
       expect((await configure(rule)).structuredContent.status).toBe(200);
+      const updated = (await execute('prints.customizers', { params: { projectId } })).structuredContent.data;
+      expect(updated.sourceRevision).toMatch(/^[a-f0-9]{64}$/);
+      expect(updated.sourceRevision).toBe(list.sourceRevision);
+      expect(updated.revision).not.toBe(list.revision);
     } finally { await mcp.close(); }
     expect((await save(list.revision, false)).statusCode).toBe(409);
     const active = await get(base, requesterCookie);
+    expect(active.json()).not.toHaveProperty('sourceRevision');
     expect(active.json().generators[0]).toMatchObject({ fields: rule.guidance, presets: rule.presets });
     expect(active.body).not.toContain('secret_size');
     const { revision } = active.json();
@@ -333,11 +350,30 @@ describe('request submission and ownership', () => {
       const payload = { previewId, projectId, submissionKey: randomUUID(), quantity: 2, detail: 'fine',
         modelColors: [{ assetId: previewId, versionId: previewId, slot: 0, kind: 'custom', hex: '#123abc' }] };
       expect((await post('/requests', payload, otherCookie)).statusCode).toBe(410);
+      const before = await queue();
+      const put = publication.putVerifiedFile;
+      const duringWrite = vi.spyOn(publication, 'putVerifiedFile').mockImplementationOnce(async (...args) => {
+        const hash = await put(...args);
+        await pool.query('SELECT id FROM request_queue_state WHERE id=1 FOR UPDATE NOWAIT');
+        expect((await save(revision, false)).statusCode).toBe(200);
+        return hash;
+      });
+      try {
+        const rejected = await post('/requests', payload, requesterCookie);
+        expect(rejected.statusCode, rejected.body).toBe(409);
+        expect(rejected.json().error).toContain('design or its options changed');
+        expect(await queue()).toEqual(before);
+        await expect(stat(`${root}/generated/${projectId}/${previewId}/custom.stl`)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally { duringWrite.mockRestore(); }
+      expect((await save((await get(base)).json().revision, true)).statusCode).toBe(200);
       const response = await post('/requests', payload, requesterCookie);
       expect(response.statusCode, response.body).toBe(201);
       const request = response.json().request;
       requestIds.push(request.id);
       expect(request).toMatchObject({ selected: [], customization: { name: 'Block', values: { width: 40 } } });
+      const retry = await post('/requests', { ...payload, submissionKey: randomUUID(),
+        preference: { kind: 'swatch', swatchId: randomUUID(), swatchVersion: 'unavailable' } }, requesterCookie);
+      expect(retry.statusCode).toBe(409);
       expect((await save(revision, false)).statusCode).toBe(200);
       expect((await post('/requests', { ...payload, submissionKey: randomUUID() }, requesterCookie)).statusCode).toBe(409);
       expect((await post('/requests', payload, requesterCookie)).json().request.id).toBe(request.id);
@@ -381,7 +417,10 @@ describe('request submission and ownership', () => {
 
   it('prepares an approved pinned model without starting a print and rejects stale reviews', async () => {
     const name = `${prefix} X1C`;
-    await post('/printers', { name, available: true, expectedRevision: (await queue()).revision });
+    const created = await post('/printers', { name, available: true, expectedRevision: (await queue()).revision });
+    const printer = created.json<PrintSettings>().printers.find(p => p.name === name)!;
+    const update = async (name: string, model?: string) => server.inject({ method: 'PUT', url: `/printers/${printer.id}`,
+      headers: { cookie: operatorCookie }, payload: { name, model, available: true, expectedRevision: (await queue()).revision } });
     try {
       const request = (await submit([{ assetId, versionId }], { detail: 'ultra' })).json().request;
       const path = `/requests/${request.id}/preparation`;
@@ -396,13 +435,19 @@ describe('request submission and ownership', () => {
       expect((await post(path, { ...input, colors: [] })).statusCode).toBe(400);
       expect((await post(path, input, requesterCookie)).statusCode).toBe(403);
       expect((await post(path, { ...input, layerHeight: .24 })).statusCode).toBe(400);
-      const output = await post(path, input);
+      expect((await update(prefix)).statusCode).toBe(200);
+      expect((await post(path, input)).statusCode).toBe(409);
+      const renamed = (await read(operatorCookie)).json();
+      expect(renamed).toMatchObject({ printer: { id: printer.id, name: prefix, model: 'x1c' }, canExport: true });
+      const output = await post(path, { ...input, revision: renamed.revision });
       expect(output.statusCode, output.statusCode === 200 ? '' : output.body).toBe(200);
       expect(output.rawPayload.subarray(0, 2).toString()).toBe('PK');
       expect((await queue()).items[0].status).toBe('queued');
+      expect((await update(name, 'other')).statusCode).toBe(200);
+      expect((await read(operatorCookie)).json().canExport).toBe(false);
       await action(request.id, 'assign', operatorCookie, { printerId: null, expectedRevision: (await queue()).revision });
       expect((await post(path, input)).statusCode).toBe(409);
-    } finally { await pool.query('DELETE FROM printers WHERE name=$1', [name]); }
+    } finally { await pool.query('DELETE FROM printers WHERE id=$1', [printer.id]); }
   });
 
   it('replays concurrent direct submissions once per requester without changing history or queue revision', async () => {

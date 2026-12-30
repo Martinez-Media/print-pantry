@@ -431,8 +431,12 @@ export const sessions = pgTable('sessions', {
 export const printers = pgTable('printers', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: varchar('name', { length: 100 }).notNull(),
+  model: text('model', { enum: ['x1c', 'other'] }).notNull().default('other'),
   available: boolean('available').notNull(),
-}, (table) => [uniqueIndex('printers_name_idx').on(sql`lower(${table.name})`)]);
+}, (table) => [
+  uniqueIndex('printers_name_idx').on(sql`lower(${table.name})`),
+  check('printers_model_check', sql`${table.model} IN ('x1c','other')`),
+]);
 
 export const printSwatches = pgTable('print_swatches', {
   id: uuid('id').primaryKey().defaultRandom(),

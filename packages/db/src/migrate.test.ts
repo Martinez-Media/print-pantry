@@ -15,6 +15,25 @@ const pool = createPool(url);
 afterAll(async () => pool.end());
 
 describe('versioned PostgreSQL migrations', () => {
+  it('preserves existing Studio compatibility independently of future printer renames', async () => {
+    const sql = await readFile(new URL('../drizzle/0028_printer_model.sql', import.meta.url), 'utf8');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`CREATE TEMP TABLE printers (name text);
+        INSERT INTO printers VALUES ('Workshop X1 Carbon'), ('x1c-2'), ('X1Clone'), ('Other')`);
+      await client.query(sql);
+      await client.query("UPDATE printers SET name='Renamed' WHERE name='Workshop X1 Carbon'");
+      expect((await client.query('SELECT name, model FROM printers ORDER BY name COLLATE "C"')).rows).toEqual([
+        { name: 'Other', model: 'other' }, { name: 'Renamed', model: 'x1c' },
+        { name: 'X1Clone', model: 'other' }, { name: 'x1c-2', model: 'x1c' },
+      ]);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it('packages exactly the release migration tree, without stale or nested copies from prior builds', async () => {
     const compiled = join(releaseMigrations, '..', 'dist', 'drizzle');
     const files = async (root: string) => (await readdir(root, { recursive: true })).sort();

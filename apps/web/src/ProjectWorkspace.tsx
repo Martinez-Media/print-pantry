@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { CatalogProjectDetail, ProjectWorkspaceStatus } from '@print-pantry/contracts';
+import { isReservedProjectPath, type CatalogProjectDetail, type ProjectWorkspaceStatus } from '@print-pantry/contracts';
 import { ApiError, apiRequest, errorMessage, safeSameOriginUrl } from './api.js';
 import { useImportOperation } from './useImportOperation.js';
 import { readWorkspaceMount } from './WorkspaceMount.js';
@@ -42,7 +42,7 @@ function FilePicker({ project, setup, blocked, canCopy, submit }: {
   project: Props['project']; setup: 'enable' | 'reset' | null; blocked: boolean; canCopy: boolean;
   submit: (action: Action, body: object) => void;
 }) {
-  const files = project.files.filter(file => file.available && file.versionId);
+  const files = project.files.filter(file => file.available && file.versionId && !isReservedProjectPath(file.relativePath ?? file.name));
   const studio = files.filter(file => /^\.(stl|3mf)$/i.test(file.extension));
   const large = files.length > 50 || files.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 ** 2;
   const [selected, setSelected] = useState('');

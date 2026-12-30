@@ -1,7 +1,8 @@
 export { comparePaths, decodeWordSeparators, isArchiveOrBackup, isExplicitBackup, isOsMetadata, linkedLayout, matchParts, orderedFiles } from './file-paths.js';
 export { reviewLimits, type LibraryReview, type ReviewFinding, type RecentReviews } from './library-review.js';
 export type { PrinterStatus, SpoolDetails, AmsSlot, AmsSwatch } from './printer-status.js';
-export type { ProjectEdit, ProjectEdits, ProjectSnapshot, ProjectWorkspaceStatus, WorkspaceChange } from './project-edits.js';
+export { managedManifestPath, isManagedManifestPath, isReservedProjectPath, type ProjectEdit, type ProjectEdits,
+  type ProjectSnapshot, type ProjectWorkspaceStatus, type WorkspaceChange } from './project-edits.js';
 
 // Nine little-endian float64 coordinates per triangle; X-Mesh-Sampled is 0 or 1.
 export const meshMediaType = 'application/vnd.print-pantry.mesh';
@@ -41,7 +42,7 @@ export interface ScadGenerator {
   id: string; name: string; fields: ScadField[]; presets: ScadPreset[];
   enabled: boolean; exposed: string[]; issue?: string;
 }
-export interface ScadCatalog { revision: string; generators: ScadGenerator[] }
+export interface ScadCatalog { revision: string; sourceRevision?: string; generators: ScadGenerator[] }
 export interface ScadInput { generatorId: string; revision: string; values: ScadValues }
 export interface ScadPreview {
   id: string; dimensions: number[]; expiresAt: string;
@@ -433,6 +434,7 @@ export interface PrintSwatch {
 export interface Printer {
   id: string;
   name: string;
+  model?: 'x1c' | 'other';
   available: boolean;
 }
 

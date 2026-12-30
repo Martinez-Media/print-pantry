@@ -8,7 +8,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
 import { inTransaction, libraryMutationLock, withAdvisoryLock, withLockedClient, type createPool } from '@print-pantry/db';
 import {
-  comparePaths, linkedLayout, orderedFiles, type ImportIntakeResult, type ImportMetadata, type ImportPlan, type ImportStatus,
+  comparePaths, linkedLayout, managedManifestPath, orderedFiles, type ImportIntakeResult, type ImportMetadata, type ImportPlan, type ImportStatus,
 } from '@print-pantry/contracts';
 import type { createAuth, User } from './auth.js';
 import { LibraryUnavailableError, openLibraryFile } from './files.js';
@@ -493,7 +493,7 @@ export function registerImportIntake(
         ...plan.metadata, source,
         files: plan.files.filter((file) => file.include),
       };
-      const paths = ['project.json', ...expectedManifest.files.map((file) => file.path)];
+      const paths = [managedManifestPath, ...expectedManifest.files.map((file) => file.path)];
       const folders = storedDirectories(paths);
       let exists = true;
       try { await lstat(join(storage!.managedRoot, finalPath)); } catch (error) {
@@ -518,7 +518,7 @@ export function registerImportIntake(
               if (copied.hash !== file.hash || copied.size !== file.size) throw new IntakeError('An original changed after review; publication stopped without replacing library files', 409);
             } finally { await handle.close(); }
           }
-          await storeJson(stageRoot, 'project.json', expectedManifest);
+          await storeJson(stageRoot, managedManifestPath, expectedManifest);
           await syncStoredTree(storage!.managedRoot, stage, folders);
           await roots.recheck();
           await safeDirectory(storage!.managedRoot, 'projects');
@@ -530,7 +530,8 @@ export function registerImportIntake(
         }
       }
       await roots.recheck();
-      const { handle: manifestHandle, stats: manifestStats } = await openLibraryFile(storage!.managedRoot, `${finalPath}/project.json`);
+      const manifestPath = `${finalPath}/${managedManifestPath}`;
+      const { handle: manifestHandle, stats: manifestStats } = await openLibraryFile(storage!.managedRoot, manifestPath);
       try {
         if (manifestStats.size > importLimits.planBytes) throw new IntakeError('Published manifest exceeds its validation limit', 409);
         const manifest: unknown = JSON.parse(await manifestHandle.readFile('utf8'));
@@ -548,9 +549,9 @@ export function registerImportIntake(
         if (verified.hash !== file.hash || verified.size !== file.size) throw new IntakeError('Published content differs from the approved plan; nothing will be overwritten', 409);
         registered.push({ ...file, stats: verified.stats });
       }
-      const generated = await hashStoredFile(storage!.managedRoot, `${finalPath}/project.json`, { sync: true });
+      const generated = await hashStoredFile(storage!.managedRoot, manifestPath, { sync: true });
       registered.push({
-        id: randomUUID(), versionId: randomUUID(), path: 'project.json',
+        id: randomUUID(), versionId: randomUUID(), path: managedManifestPath,
         hash: generated.hash, size: generated.size, kind: 'document', stats: generated.stats,
       });
       // A crash can leave the verified destination visible without either rename parent being durable.

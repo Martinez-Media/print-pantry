@@ -56,6 +56,22 @@ it('keeps blocked prints in one reorderable queue, locks other actions, and disc
   expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ orderedIds: [blocked.id, job.id], expectedRevision: 5 });
 });
 
+it('lets operators cancel only their own queued work, even when its source is blocked', async () => {
+  const own = { ...job, id: '44444444-4444-4444-4444-444444444444', requester: operator, queuePosition: 2,
+    selected: [{ assetId: 'file', available: false, unavailableReason: 'version_missing' }] };
+  const fetch = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'PATCH'
+    ? Response.json({ request: { ...own, status: 'canceled' } }) : Response.json({ ...work, requests: [job, own] }));
+  vi.stubGlobal('fetch', fetch);
+  open('/queue', operator);
+  const row = within(await screen.findByRole('article', { name: 'Tray · Request 44444444' }));
+  expect(screen.getAllByText('Cancel request')).toHaveLength(1);
+  fireEvent.click(row.getByText('Cancel request'));
+  fireEvent.click(row.getByText('Confirm cancel'));
+  await screen.findByText('Request 44444444 canceled.');
+  expect(fetch.mock.calls[1][0]).toBe(`/api/requests/${own.id}`);
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ action: 'cancel', expectedRevision: 5 });
+});
+
 it('shows instructions before approval, switches panels and keeps an operator note until approval', async () => {
   const request = { ...job, status: 'requested', notes: 'Use the tall version.', submissionId: null,
     selected: [{ assetId: 'part', versionId: 'v', name: 'Tall.stl', available: true, count: 3,

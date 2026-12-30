@@ -117,7 +117,8 @@ export function registerPrintSettings(server: FastifyInstance, pool: Pool, auth:
           body: { type: 'object', additionalProperties: false,
             required: ['expectedRevision', 'available', ...(printer ? ['name'] : ['material', 'color', 'hex'])],
             properties: { expectedRevision: revisionSchema, available: { type: 'boolean' },
-              ...(printer ? { name: label } : { material: label, color: label, hex: { type: 'string', pattern: '^#[a-fA-F0-9]{6}$' } }),
+              ...(printer ? { name: label, model: { type: 'string', enum: ['x1c', 'other'] } }
+                : { material: label, color: label, hex: { type: 'string', pattern: '^#[a-fA-F0-9]{6}$' } }),
             },
           },
         },
@@ -125,10 +126,13 @@ export function registerPrintSettings(server: FastifyInstance, pool: Pool, auth:
           try {
             const body = request.body;
             const { value, revision } = await withQueueMutation(pool, body.expectedRevision, async (client) => {
-              const result = 'name' in body ? await client.query(edit
-                ? 'UPDATE printers SET name=$1, available=$2 WHERE id=$3'
-                : 'INSERT INTO printers (name,available) VALUES ($1,$2)',
-              [body.name.trim(), body.available, ...(edit ? [request.params.id] : [])])
+              // Only legacy creates lack an explicit model. Renames must never change export capabilities.
+              const result = 'name' in body
+                ? edit
+                  ? await client.query('UPDATE printers SET name=$1, available=$2, model=coalesce($3,model) WHERE id=$4',
+                    [body.name.trim(), body.available, body.model, request.params.id])
+                  : await client.query('INSERT INTO printers (name,available,model) VALUES ($1,$2,$3)',
+                    [body.name.trim(), body.available, body.model ?? (/\bX1\s*(?:C|Carbon)\b/i.test(body.name) ? 'x1c' : 'other')])
                 : await client.query(edit
                   ? 'UPDATE print_swatches SET material=$1, color=$2, hex=$3, available=$4 WHERE id=$5'
                   : 'INSERT INTO print_swatches (material,color,hex,available) VALUES ($1,$2,$3,$4)',

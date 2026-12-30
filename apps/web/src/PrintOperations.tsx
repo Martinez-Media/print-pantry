@@ -261,17 +261,23 @@ export function FulfillmentReview({ item, revision, userId, linked, onWithdraw, 
 export function FarmEntry({ printer, swatch, kind, revision, onChanged }: { printer?: Printer; swatch?: PrintSwatch; kind: 'printer' | 'swatch'; revision: number; onChanged: () => void }) {
   const id = printer?.id ?? swatch?.id;
   const draft = useRevisionDraft({
-    name: printer?.name ?? '', material: swatch?.material ?? '', color: swatch?.color ?? '',
+    name: printer?.name ?? '', model: printer?.model ?? 'other', material: swatch?.material ?? '', color: swatch?.color ?? '',
     hex: swatch?.hex ?? '#697e69', available: printer?.available ?? swatch?.available ?? true,
   }, revision, onChanged);
-  const { name, material, color, hex, available } = draft.value;
+  const { name, model, material, color, hex, available } = draft.value;
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     await draft.save(`/api/${kind === 'printer' ? 'printers' : 'swatches'}${id ? `/${encodeURIComponent(id)}` : ''}`,
-      !!id, kind === 'printer' ? { name, available } : { material, color, hex, available }, kind);
+      !!id, kind === 'printer' ? { name, model, available } : { material, color, hex, available }, kind);
   }
   return <form className="farm-entry" onSubmit={save}><fieldset disabled={draft.blocked}><legend>{printer?.name ?? (swatch ? `${swatch.material} · ${swatch.color}` : `New ${kind}`)}</legend>
-    {kind === 'printer' ? <label>Printer name<input name="name" value={name} onChange={e => draft.edit({ name: e.target.value })} required maxLength={100} /></label> : <>
+    {kind === 'printer' ? <>
+      <label>Printer name<input name="name" value={name} onChange={e => draft.edit({ name: e.target.value })} required maxLength={100} /></label>
+      <label>Printer model<select value={model} onChange={e => draft.edit({ model: e.target.value === 'x1c' ? 'x1c' : 'other' })}>
+        <option value="other">Other (original files)</option>
+        <option value="x1c">Bambu Lab X1 Carbon</option>
+      </select></label>
+    </> : <>
       <label>Material<input name="material" value={material} onChange={e => draft.edit({ material: e.target.value })} required maxLength={100} /></label>
       <label>Color name<input name="color" value={color} onChange={e => draft.edit({ color: e.target.value })} required maxLength={100} /></label>
       <label>Swatch color<input type="color" name="hex" value={hex} onChange={e => draft.edit({ hex: e.target.value })} /></label>

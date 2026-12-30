@@ -56,7 +56,7 @@
 .requested-colors small { color: var(--muted); }
 .request-form :is(input:not([type=checkbox],[type=radio]), textarea), .request-form select,
 .import-add :is(input:not([type=checkbox],[type=radio]), textarea), .import-match select,
-.farm-entry input:not([type=checkbox]), .printer-assignment select { min-width: 0; max-width: 100%; min-height: 2.5rem; padding: .5rem .65rem; border: 1px solid var(--control-line); border-radius: .4rem; color: var(--ink); background: white; font-weight: 400; }
+.farm-entry input:not([type=checkbox]), .farm-entry select, .printer-assignment select { min-width: 0; max-width: 100%; min-height: 2.5rem; padding: .5rem .65rem; border: 1px solid var(--control-line); border-radius: .4rem; color: var(--ink); background: white; font-weight: 400; }
 :is(.request-form, .import-match, .printer-assignment) label > select {
   appearance: none;
   width: 100%;

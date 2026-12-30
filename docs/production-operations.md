@@ -605,6 +605,22 @@ The process-local preview cache holds up to 64 entries and 64 MiB of STL
 bytes for up to 30 minutes. Restarts and eviction require regeneration before
 submission. Run a single API replica for this workflow.
 
+### Printer model upgrade (0028)
+
+Use the coordinated schema-upgrade procedure, not image-only replacement.
+On an isolated restore, apply 0028 twice and verify the ledger advances
+from 28 to 29 once. Existing printers matching the old X1C or X1 Carbon
+name convention receive the `x1c` model; other printers receive `other`.
+Check the saved models in Settings before export. Renames must not change
+the model, printer ID, historical attempts or existing assignments.
+Roll back with the coordinated backup and its matching images.
+
+Generated STLs are synced before the queue lock. If commit status is
+uncertain, retry with the original submission key before taking recovery
+action. A crash can leave unregistered bytes; verify references against
+the database and backup before any manual cleanup. Never delete a generated
+file merely because its asset is retired.
+
 ## Backup and restore verification
 
 The database and filesystem stores are separate recovery domains. Back up all:

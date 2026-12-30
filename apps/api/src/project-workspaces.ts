@@ -5,19 +5,19 @@ import { basename, dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
-import { comparePaths, isProjectId, projectIdPattern, type ProjectWorkspaceStatus, type WorkspaceChange } from '@print-pantry/contracts';
+import { comparePaths, isProjectId, managedManifestPath, projectIdPattern, type ProjectWorkspaceStatus, type WorkspaceChange } from '@print-pantry/contracts';
 import { inTransaction, withLockedClient } from '@print-pantry/db';
 import { Invalid3mfError } from '@print-pantry/indexer';
 import type { createAuth } from './auth.js';
 import { libraryError } from './catalog.js';
 import { clientPath, fileVariant, openManagedFile } from './files.js';
-import { importLimits, IntakeError, pathKey, portablePath, safeDirectory, storeStream, validatePlanPaths } from './import-storage.js';
+import { importLimits, IntakeError, pathKey, projectDestinationKey, safeDirectory, storeStream, validatePlanPaths } from './import-storage.js';
 import { InvalidMeshError } from './mesh-preview.js';
 import { createPreviewLimiter } from './preview-limit.js';
 import { idSchema, revisionSchema } from './print-core.js';
 import { checkRevision, history, project } from './project-edits.js';
 import { draftPath, editStorage, inspectDraft, removeUnregisteredDraft } from './project-edit-storage.js';
-import { currentVersions, snapshotTree, type SnapshotChange, type Version } from './project-snapshots.js';
+import { currentEditableVersions, snapshotTree, type SnapshotChange, type Version } from './project-snapshots.js';
 import { syncDirectoryChain } from './publication-storage.js';
 import { checkFolder, checkName, copyVerified, createFolder, entries, fingerprint, folderName, readStableFile,
   ignoredWorkspaceEntry, withFolder, withSubfolder, workspacePrefix, type FolderStorage, type WorkspaceOptions } from './workspace-storage.js';
@@ -65,7 +65,7 @@ async function status(client: PoolClient, options: WorkspaceOptions, projectId: 
 function flatNames(versions: Version[]) {
   const rows = versions.map(file => ({ id: file.assetId, name: basename(file.path), project_relative_path: file.path }))
     .sort((a, b) => comparePaths(a.project_relative_path, b.project_relative_path));
-  const used = new Set<string>(), duplicates = new Set<string>();
+  const used = new Set<string>([managedManifestPath]), duplicates = new Set<string>();
   for (const file of rows) {
     const key = pathKey(file.name);
     if (used.has(key)) duplicates.add(key);
@@ -102,13 +102,14 @@ async function copyPlan(client: PoolClient, projectId: string, sources: Source[]
   if (rows.length !== sources.length || new Set(sources.map(s => s.assetId.toLowerCase())).size !== sources.length) {
     throw new IntakeError('File version changed or unavailable. Reload the project.', 409);
   }
-  const names = tree ? undefined : flatNames(await currentVersions(client, projectId));
+  const names = tree ? undefined : flatNames(await currentEditableVersions(client, projectId));
   const plan = rows.map(file => {
     const size = Number(file.size_bytes);
     if (size > importLimits.uploadBytes) throw new IntakeError('Choose files up to 256 MiB each.', 413);
     const name = names?.get(file.id) ?? file.name;
     checkName(name);
-    const dest = tree ? portablePath(file.project_relative_path) : name;
+    if (!tree) projectDestinationKey(file.project_relative_path);
+    const dest = tree ? file.project_relative_path : name;
     if (basename(dest) !== name || dest.split('/').some(ignoredWorkspaceEntry)) {
       throw new IntakeError('Unsupported workspace path. Leave out hidden, backup and temporary files.', 422);
     }
@@ -169,7 +170,7 @@ function issue(error: unknown) {
 }
 
 async function scan(client: PoolClient, options: WorkspaceOptions, row: Workspace, path: string) {
-  const versions = await currentVersions(client, row.project_id);
+  const versions = await currentEditableVersions(client, row.project_id);
   const tree = row.storage.layout === 'tree';
   const flat = tree ? undefined : flatNames(versions);
   const mapped = new Map(versions.map(v => [tree ? v.path : flat?.get(v.assetId) ?? basename(v.path), v.path]));
@@ -194,7 +195,7 @@ async function scan(client: PoolClient, options: WorkspaceOptions, row: Workspac
       files.push(file);
       try {
         checkName(basename(name));
-        validatePlanPaths([{ path: portablePath(target), include: true }]);
+        projectDestinationKey(target);
       } catch (error) {
         if (!(error instanceof IntakeError)) throw error;
         file.error = issue(error);
@@ -242,7 +243,7 @@ async function save(client: PoolClient, options: WorkspaceOptions, row: Workspac
       if (count >= importLimits.files || selected.reduce((total, file) => total + (file.size ?? 0), bytes) > importLimits.totalBytes) {
         throw new IntakeError('Project edit history limit reached. Select fewer or smaller files.', 413);
       }
-      const base = await currentVersions(client, id);
+      const base = await currentEditableVersions(client, id);
       const changes: SnapshotChange[] = [];
       const recheck = () => checkFolder(options, path, folderName(id, row.id), row.storage);
       await recheck();

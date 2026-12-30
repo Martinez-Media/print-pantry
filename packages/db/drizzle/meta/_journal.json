@@ -197,6 +197,13 @@
       "when": 1798605936739,
       "tag": "0027_openscad_customization",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798614587622,
+      "tag": "0028_printer_model",
+      "breakpoints": true
     }
   ]
 }

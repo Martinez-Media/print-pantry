@@ -91,16 +91,26 @@ options. Saved options show their files, counts and recommended status.
 **Add source** previews a URL for approval without changing the display URL.
 Switching tabs keeps drafts on the page. **Back to results** returns to a filtered library.
 
+Gallery covers skip standalone photos over 8 MiB and try up to four
+eligible candidates when a preview cannot be decoded. The original files
+remain downloadable with source access. Storage errors still surface.
+To check search query work after building and migrating an isolated
+`print_pantry_test` database, set `TEST_DATABASE_URL` and run
+`node scripts/catalog-search-probe.mjs`. The probe uses temporary tables,
+checks the page and inventory share a single match pass, and prints PostgreSQL
+execution times for 1,000 synthetic projects and 5,000 assets.
+
 On a managed project, operators can choose [**Workspace → Add or manage files**](docs/import-queue.md#managed-project-edits)
 to review private STL or 3MF drafts and publish separate file
 variants without re-indexing or changing earlier print selections. Keep
 external editors off both application-owned storage roots. Import rollback
-and migration restore are blocked while a project has drafts, published edits
-or a connected working folder.
+and migration restore are blocked while a project has drafts, published edits,
+a connected working folder or a retained customized print (even if canceled).
 
 With [working folders](docs/import-queue.md#bambu-studio-working-folders)
 configured, use **Workspace** to copy the project tree or just the files you
-need. Set your local mount in **Settings → Library**. Nothing watches the
+need. The generated root `project.json` stays in managed storage; nested
+files with that name remain editable. Set your local mount in **Settings → Library**. Nothing watches the
 folder. Choose **Refresh changes**, select additions, edits and removals,
 then **Save selected as draft**. Publishing a snapshot preserves relative
 paths, including scripts and README files. Existing requests keep their pinned
@@ -113,7 +123,9 @@ versions. Manual STL and 3MF uploads still work without a mounted share.
    Customizable designs**, an operator enables a trusted entry file, gives it
    a friendly name and picks the editable fields. Add units and short hints
    where useful. Named presets can include one recommended starting point.
-   Save the customization. Changes to the design inputs require fresh approval.
+   Saving one design preserves other unsaved drafts on the page. If the
+   source inventory or the same rule changed, review your draft before
+   discarding it and reloading. Design input changes require fresh approval.
 2. On **Overview**, choose **Customize** or select the customizable design
    in **Request**. Pick a preset or use the recommended one, personalize any
    text and optionally open **Adjust dimensions and options**. Without a
@@ -370,7 +382,7 @@ guaranteed nozzle or print time.
 
 After approval and assignment, **Prepare print** reviews the current job and
 suggests only exact material/color matches from fresh loaded AMS slots. For
-an X1C or X1 Carbon named printer, download a separate Bambu Studio project
+a printer configured as **Bambu Lab X1 Carbon**, download a separate Bambu Studio project
 from a supported Bambu 3MF or up to 16 STLs (64 MiB total). Standard, Fine
 and Ultra-fine start at 0.20, 0.12 and 0.08 mm layers. The operator confirms
 settings and quantity locally. Choose or confirm a color for every unresolved
@@ -384,14 +396,15 @@ chosen. A submitted link and its later print share a tracking destination.
 Until the operator confirms files, **Withdraw request** stops just your print,
 not a shared import or anyone else's request. After confirmation,
 requesters can view their own requests and cancel them while **requested**,
-**queued** or **failed**. Operators can view all requests and the queue. The server enforces
+**queued** or **failed**. Operators can view all requests and the queue and
+can cancel their own prints under the same ownership rule. The server enforces
 this transition graph (no transitions out of a terminal state):
 
 | Current state | Action | Next state | Who |
 | --- | --- | --- | --- |
 | requested | approve | queued | operator |
 | requested, failed | decline | declined | operator |
-| requested, queued, failed | cancel | canceled | owning requester |
+| requested, queued, failed | cancel | canceled | owner, including an operator |
 | queued | assign or unassign printer | queued | operator |
 | queued, selected as next | start | printing | operator |
 | printing | fail with reason | failed | operator |
@@ -476,8 +489,12 @@ or delete a printer that is no longer assigned or monitored.
 `GET /print-settings` provides the shared queue revision, material/color
 swatches and (for operators) named printers. Operators `POST /swatches`
 (`material`, `color`, `hex` as `#RRGGBB`, `available`) or `POST /printers`
-(`name`, `available`), and `PUT` the same fields to `/:id` under each
-resource to edit. `GET /projects/:projectId/print-options` lists named sets;
+(`name`, `available`, `model`: `x1c` or `other`), and `PUT` the same fields to `/:id` under each
+resource to edit. Use **Settings → Printers** to select the model independently
+of its display name. Legacy creates without `model` infer it once from the
+name. Updates without `model` keep the saved model. Renaming a printer
+requires a fresh preparation review, not a new assignment. Past attempts
+retain the original name. `GET /projects/:projectId/print-options` lists named sets;
 operators `POST` there or `PUT` to its `/:id` with `name`, `isDefault`,
 `selected`, and optional `variantNote`. Choosing a default replaces the
 prior default for that project. Include `expectedRevision` in every write.

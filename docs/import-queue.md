@@ -181,10 +181,17 @@ do not invalidate a prepared project.
    **Resume publication**. Nothing overwrites a conflicting destination.
 7. **Restore original locations** verifies the original and managed copies before
    moving the catalog entries back to legacy paths. Rollback retains both
-   copies on disk and preserves IDs. If bytes or catalog locations have changed,
-   rollback stops for review rather than replacing anything.
+   copies on disk and preserves IDs. Before rollback starts, it checks every
+   published project for working folders, private drafts, published edits and
+   customized print requests. Resolve any working folders or private drafts
+   first. Published edits and generated print files must stay in managed
+   storage. Canceling a request retains its generated file, so it still
+   blocks restoration. **Verify managed copies** can succeed even when these
+   files prevent restoration: verification checks their integrity.
 
-Publication and rollback commit one project at a time. A failed batch can have
+Publication and rollback commit one project at a time. Each project is
+checked again under lock before switching locations. Changes to bytes or
+catalog locations stop rollback for review. A failed batch can have
 already published projects; the session lists them and lets you restore them.
 This guided workflow is separate from advanced adoption. No source files,
 recovery copies, or managed copies are automatically purged.
@@ -571,8 +578,12 @@ absolute Mac path, for example `/Volumes/Pantry Work`. See the
    Give write access to trusted operators only. The owner reviews and saves
    the changes regardless of which share user wrote them.
 2. **Create workspace** preserves the managed project tree, not necessarily
-   the original download layout. All available files are selected by default
-   up to 100 MiB and 50 files. Larger projects start with **Choose files**.
+   the original download layout. All available editable files are selected by
+   default up to 100 MiB and 50 files. Larger projects start with **Choose files**.
+   The generated root `project.json` stays registered for manual imports but
+   is not a workspace source or part of an editable snapshot. That root name
+   is reserved, even with different capitalization or as a directory. Nested
+   files such as `docs/project.json` remain editable.
    Include any referenced scripts, models and supporting files yourself;
    dependencies are not inferred. You can also start empty and **Copy missing
    files** later. Copies verify pinned versions and never replace working files.
@@ -603,8 +614,9 @@ edit revision, folder identity, mapped paths and check results. `POST` to
 `X-Expected-Operator` and JSON `expectedRevision`. Except for enable, send
 the current `folderId`; copy also requires `assetId` and `versionId`. Enable
 and reset take an optional `layout` (`tree` by default; `flat` for compatibility) and optional
-`sources` array of `{assetId, versionId}`. Copy-files requires `sources`, uses
-the current layout and reports `copied`. An interrupted batch may leave
+`sources` array of `{assetId, versionId}`. Omit the generated root manifest
+from `sources`; explicit requests to copy it are rejected. Copy-files requires
+`sources`, uses the current layout and reports `copied`. An interrupted batch may leave
 verified copies in place; check the folder and retry missing files. Only
 the enabling operator can copy, reset, refresh or save. `/refresh` returns
 `folder.reviewId` and `files` with `change` (`added`, `modified`, `removed`
@@ -818,8 +830,10 @@ adopting real projects. Retaining originals is not a backup.
    must not become a duplicate project or replace the managed metadata.
 6. To test recovery, choose **Restore legacy location**, then **Confirm
    restoration**. Both copies must still match the approved inventory and bytes,
-   and current file identities/versions must be unchanged. The catalog switches
-   back to migration-only legacy storage without editing either copy. The
+   and current file identities/versions must be unchanged. The same working
+   folder, draft, published edit and customized print restrictions as guided
+   rollback apply. The catalog switches back to migration-only legacy storage
+   without editing either copy. The
    project disappears from the live library; historical requests remain with
    unavailable files until another approved activation. Later display-metadata changes are retained,
    including across subsequent legacy scans. The managed copy remains in place.
@@ -912,8 +926,10 @@ must remain running; the utility is not an offline database/filesystem importer.
    resolve/report remaining projects rather than treating them as imported.
 8. Pause/resume and retry a failed stage as needed. Cancellation retains copies
    and does not undo activated projects. Stopped runs with active projects offer
-   confirmed batch restoration. A restored managed directory still occupies
-   its proposed destination until separately reviewed cleanup.
+   confirmed batch restoration. Before starting, resuming or retrying restoration,
+   the service checks every approved project for the same restrictions as guided
+   rollback. A restored managed directory still occupies its proposed destination
+   until separately reviewed cleanup.
 
 ### Utility
 

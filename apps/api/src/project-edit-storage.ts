@@ -80,4 +80,9 @@ export async function assertRestorable(client: Pick<PoolClient, 'query'>, projec
   if (rows.length) throw new IntakeError(rows[0].published_at
     ? `Project ${rows[0].project_id} has published edits. Restoring the import would orphan those files; restore is blocked.`
     : `Project ${rows[0].project_id} has private drafts. Discard them before restoring the import.`, 409);
+  // Cancellation keeps the request's generated STL pinned outside the original tree.
+  const generated = await client.query<{ project_id: string }>(
+    'SELECT project_id FROM print_requests WHERE project_id=ANY($1::bigint[]) AND customization IS NOT NULL LIMIT 1', [projectIds]);
+  if (generated.rowCount) throw new IntakeError(
+    `Project ${generated.rows[0].project_id} has a customized print request. Its generated file must stay in managed storage, even after cancellation.`, 409);
 }

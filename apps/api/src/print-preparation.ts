@@ -5,6 +5,7 @@ import type { createAuth, User } from './auth.js';
 import type { registerCatalog } from './catalog.js';
 import { choiceVersion, errorReply, idParams, readQueue, RequestError, type Pool } from './print-core.js';
 import { detail } from './requests.js';
+import { availablePrinter } from './print-settings.js';
 import { requestFiles } from './print-files.js';
 import { openManagedFile } from './files.js';
 import { IntakeError } from './import-storage.js';
@@ -18,14 +19,13 @@ export function registerPreparation(server: FastifyInstance, pool: Pool, auth: R
   root: string | undefined, palette: ReturnType<typeof registerCatalog>, observe: (id: string) => PrinterStatus | undefined) {
   const limit = createPreviewLimiter(1, 2);
   async function review(id: string, user: User) {
-    const { request, pinned } = await readQueue(pool, async client => {
+    const { request, pinned, printer } = await readQueue(pool, async client => {
       const request = await detail(client, user, id);
       if (request.status !== 'queued' || !request.printer) throw new RequestError(409, 'Approve and assign a printer first.');
-      const active = await client.query('SELECT 1 FROM printers WHERE id=$1 AND name=$2 AND available', [request.printer.id, request.printer.name]);
-      if (!active.rowCount) throw new RequestError(409, 'Choose an available printer first.');
-      return { request, pinned: await requestFiles(client, id, false) };
+      const printer = await availablePrinter(client, request.printer.id);
+      if (!printer) throw new RequestError(409, 'Choose an available printer first.');
+      return { request, printer, pinned: await requestFiles(client, id, false) };
     });
-    const printer = request.printer!;
     const quality = request.detail ?? 'operator';
     const warnings = new Set<string>();
     const files: PrintPreparation['files'] = [];
@@ -37,7 +37,7 @@ export function registerPreparation(server: FastifyInstance, pool: Pool, auth: R
     if (status?.connection !== 'receiving') warnings.add('No fresh filament report. Confirm loaded spools in Studio.');
     if (request.quantity > 1) warnings.add(`Prepare one set, then print ${request.quantity} copies in Studio.`);
     if (request.preference?.kind === 'special') warnings.add(`Special request: ${request.preference.description}`);
-    const x1c = /\bX1\s*(?:C|Carbon)\b/i.test(printer.name);
+    const x1c = printer.model === 'x1c';
     if (!x1c) warnings.add('Prepared projects currently require a Bambu X1C printer. Choose the correct printer in Studio.');
     let canExport = supported && x1c;
     if (supported) for (const file of pinned.files) {
@@ -72,7 +72,7 @@ export function registerPreparation(server: FastifyInstance, pool: Pool, auth: R
       files, printer, detail: quality, warnings: [...warnings], canExport, jobName: `PP-${id.slice(0, 8)}`,
       nozzle: quality === 'ultra' ? .2 : .4,
       layerHeight: quality === 'ultra' ? .08 : quality === 'standard' ? .2 : quality === 'fine' ? .12 : .16,
-      revision: choiceVersion(user.id, request.id, pinned, printer.id, files, quality, [...warnings], canExport),
+      revision: choiceVersion(user.id, request.id, pinned, printer.id, printer.name, printer.model, files, quality, [...warnings], canExport),
     };
     return { plan, pinned };
   }

@@ -12,6 +12,7 @@ import {
 import type { createAuth } from './auth.js';
 import type { CatalogOptions } from './catalog.js';
 import { IntakeError } from './import-storage.js';
+import { assertRestorable } from './project-edit-storage.js';
 import { createLibraryPreview } from './library-management.js';
 import {
   createLibraryMigrationService, migrationStorageIdentity, MigrationBusyError, MigrationStorageError,
@@ -175,6 +176,18 @@ export function createLibraryAdoptionService(pool: Pool, options: CatalogOptions
           WHERE run_id=$1 AND status='failed' AND failed_action=$2`, [id, stage, status]);
         if (!changed.rowCount) throw new IntakeError('No failures for the selected stage; resume paused work or create a fresh plan for blockers', 409);
         next = stage === 'copy' ? 'copying' : stage === 'activate' ? 'activating' : stage === 'restore' ? 'restoring' : 'canceling';
+      }
+      if (next === 'restoring') {
+        let cursor = '0';
+        for (;;) {
+          const { rows } = await client.query<{ project_id: string }>(`SELECT project_id FROM library_adoption_items
+            WHERE run_id=$1 AND status='activated' AND restoration_approved_at IS NOT NULL
+              AND project_id>$2::bigint ORDER BY project_id LIMIT 100`, [id, cursor]);
+          if (!rows.length) break;
+          await assertRestorable(client, rows.map(row => row.project_id));
+          if (rows.length < 100) break;
+          cursor = rows.at(-1)!.project_id;
+        }
       }
       await client.query(`UPDATE library_adoption_runs SET state=$2,resume_state=$3,actor_id=$4,revision=revision+1,last_error=NULL,
         updated_at=clock_timestamp(),history=history||$5::jsonb WHERE id=$1`, [id, next, resumeState, actorId,

@@ -1,8 +1,8 @@
-import { useId, useRef, useState } from 'react';
+import { memo, useCallback, useId, useRef, useState } from 'react';
 import { Box, Check, Download, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { scadNumberError, type CatalogFile, type ScadCatalog, type ScadField, type ScadGenerator,
   type ScadGuidance, type ScadPreset, type ScadPreview, type ScadValues } from '@print-pantry/contracts';
-import { apiRequest, errorMessage } from './api.js';
+import { ApiError, apiRequest, errorMessage } from './api.js';
 import './scad.css';
 
 export function generatedFile(name: string, id: string, sourceAccess: boolean): CatalogFile {
@@ -48,47 +48,85 @@ function Fields({ fields, values, onChange }: {
     </fieldset>)}</div>;
 }
 
-function RuleEditor({ generator, path, revision, saved }: {
-  generator: ScadGenerator; path: string; revision: string; saved: () => void;
+function initialRule({ name, enabled, exposed, presets, fields }: ScadGenerator) {
+  const preset: ScadPreset = { name: '', values: {} };
+  const guidance: Record<string, ScadGuidance> = Object.fromEntries(fields.map(({ key, unit, hint }) => [key, { key, unit, hint }]));
+  return { name, enabled, exposed, presets, preset, guidance };
+}
+
+type RuleValues = ReturnType<typeof initialRule>;
+type RuleDraft = { base: ScadGenerator; inputs: string; values: RuleValues };
+type RuleActions = { path: string; current: boolean; reload: () => void; saved: () => void };
+
+const RuleEditor = memo(function RuleEditor({ generator, latest, draft, inputs, change, path, revision, current, reload, saved,
+  saving, setSaving }: RuleActions & {
+  generator: ScadGenerator; latest?: ScadGenerator; draft?: RuleDraft; inputs: string; revision: string;
+  change: (id: string, draft?: RuleDraft) => void; saving?: string; setSaving: (id?: string) => void;
 }) {
-  const [name, setName] = useState(generator.name);
-  const [enabled, setEnabled] = useState(generator.enabled);
-  const [exposed, setExposed] = useState(generator.exposed);
-  const [presets, setPresets] = useState(generator.presets);
-  const [preset, setPreset] = useState<ScadPreset>({ name: '', values: {} });
-  const [guidance, setGuidance] = useState<Record<string, ScadGuidance>>(() =>
-    Object.fromEntries(generator.fields.map(({ key, unit, hint }) => [key, { key, unit, hint }])));
-  function guide(key: string, change: Partial<ScadGuidance>) {
-    setGuidance(previous => ({ ...previous, [key]: { ...previous[key], ...change } }));
-  }
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [rejected, setRejected] = useState<string>();
+  const [submitted, setSubmitted] = useState<{ revision: string; values: RuleValues }>();
+  const initial = initialRule(generator);
+  const values = draft?.values ?? (!current && submitted?.revision === revision ? submitted.values : initial);
+  const { name, enabled, exposed, presets, preset, guidance } = values;
+  const conflict = !latest ? 'This design is no longer available.'
+    : draft && draft.inputs !== inputs ? 'Potential source files changed while you were editing.'
+    : draft && JSON.stringify(generator) !== JSON.stringify(latest) ? 'This design’s settings changed while you were editing.' : '';
+  const busy = saving === generator.id;
+  const blocked = !current || !!saving || !!conflict || revision === rejected || !draft || (enabled && !exposed.length);
+  function edit(patch: Partial<RuleValues>) {
+    if (!current || busy || conflict) return;
+    const next = { ...values, ...patch };
+    setError('');
+    if (rejected !== revision) setRejected(undefined);
+    setSubmitted(undefined);
+    change(generator.id, JSON.stringify(next) === JSON.stringify(initial) ? undefined : { base: generator, inputs, values: next });
+  }
+  function guide(key: string, patch: Partial<ScadGuidance>) {
+    edit({ guidance: { ...guidance, [key]: { ...guidance[key], ...patch } } });
+  }
   const fields = generator.fields.filter(f => exposed.includes(f.key));
   const visible = (values: ScadValues) => Object.fromEntries(fields.map(f => [f.key, values[f.key] ?? f.defaultValue]));
   return <details className="scad-rule">
-    <summary>{generator.name} · {generator.enabled ? 'Enabled' : 'Off'}</summary>
+    <summary>{generator.name} · {generator.enabled ? 'Enabled' : 'Off'}{conflict && ' · Review changes'}</summary>
+    {conflict ? <p role="alert">{conflict} You can copy your draft, but it can’t be saved.{' '}
+      <button type="button" className="text-button" disabled={!current || busy} onClick={() => {
+        change(generator.id); setError(''); setRejected(undefined);
+      }}>{latest ? 'Discard draft and load latest' : 'Discard draft'}</button>
+    </p> : rejected && <p role="alert">The design catalog changed. Your draft wasn’t saved.{' '}
+      {revision === rejected ? <button type="button" className="text-button" disabled={!current} onClick={reload}>Refresh designs</button>
+        : 'Review the settings before saving again.'}
+    </p>}
     {generator.issue || !generator.fields.length ? <p>{generator.issue ?? 'No supported parameters found in this file.'}</p> :
       <form className="request-form" onSubmit={async event => {
         event.preventDefault();
-        setBusy(true);
+        if (blocked) return;
+        setSaving(generator.id);
         setError('');
+        setRejected(undefined);
         try {
           const items = preset.name.trim() ? [...presets, preset] : presets;
           await apiRequest(path, { method: 'PUT', body: JSON.stringify({ revision, id: generator.id, name, enabled,
             guidance: enabled ? fields.map(f => guidance[f.key]).filter(g => g.unit || g.hint) : [],
             exposed: enabled ? exposed : [], presets: enabled ? items.map(p => ({ ...p, values: visible(p.values) })) : [] }) });
+          setSubmitted({ revision, values });
+          change(generator.id);
           saved();
-        } catch (reason) { setError(errorMessage(reason)); }
-        finally { setBusy(false); }
+        } catch (reason) {
+          if (reason instanceof ApiError && reason.status === 409) {
+            setRejected(revision);
+            reload();
+          } else setError(errorMessage(reason));
+        } finally { setSaving(undefined); }
       }}>
-        <fieldset disabled={busy}>
-          <label><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />Allow customization</label>
+        <fieldset disabled={!current || busy || !!conflict}>
+          <label><input type="checkbox" checked={enabled} onChange={e => edit({ enabled: e.target.checked })} />Allow customization</label>
           {enabled && <>
-            <label>Design name<input value={name} required maxLength={80} onChange={e => setName(e.target.value)} /></label>
+            <label>Design name<input value={name} required maxLength={80} onChange={e => edit({ name: e.target.value })} /></label>
             <fieldset className="scad-exposure">
               <legend>Parameters requesters can change</legend>
               {generator.fields.map(f => <label key={f.key}><input type="checkbox" checked={exposed.includes(f.key)}
-                onChange={e => setExposed(e.target.checked ? [...exposed, f.key] : exposed.filter(k => k !== f.key))} />
+                onChange={e => edit({ exposed: e.target.checked ? [...exposed, f.key] : exposed.filter(k => k !== f.key) })} />
                 {f.label} <small>{String(f.defaultValue)}</small></label>)}
             </fieldset>
             {!!fields.length && <div>
@@ -104,42 +142,58 @@ function RuleEditor({ generator, path, revision, saved }: {
               </details>
               {presets.map((item, i) => <div className="scad-actions" key={i}><strong>{item.name}</strong>
                 <label><input type="checkbox" checked={!!item.recommended} onChange={e => {
-                  setPresets(presets.map(p => ({ ...p, recommended: p === item && e.target.checked })));
-                  setPreset({ ...preset, recommended: false });
+                  edit({ presets: presets.map(p => ({ ...p, recommended: p === item && e.target.checked })),
+                    preset: { ...preset, recommended: false } });
                 }} /> Recommend {item.name}</label>
-                <button className="text-button" type="button" onClick={() => setPresets(presets.filter(p => p !== item))}>Remove preset</button>
+                <button className="text-button" type="button" onClick={() => edit({ presets: presets.filter(p => p !== item) })}>Remove preset</button>
               </div>)}
               {presets.length < 12 && <details><summary>Add a preset</summary>
                 <label>Preset name<input value={preset.name} maxLength={80}
-                  onChange={e => setPreset({ ...preset, name: e.target.value })} /></label>
+                  onChange={e => edit({ preset: { ...preset, name: e.target.value } })} /></label>
                 <label><input type="checkbox" checked={!!preset.recommended} disabled={!preset.name.trim()}
                   onChange={e => {
-                    setPreset({ ...preset, recommended: e.target.checked });
-                    if (e.target.checked) setPresets(presets.map(p => ({ ...p, recommended: false })));
+                    edit({ preset: { ...preset, recommended: e.target.checked },
+                      presets: e.target.checked ? presets.map(p => ({ ...p, recommended: false })) : presets });
                   }} /> Recommend this preset</label>
-                <Fields fields={fields} values={preset.values} onChange={values => setPreset({ ...preset, values })} />
+                <Fields fields={fields} values={preset.values} onChange={values => edit({ preset: { ...preset, values } })} />
                 <button type="button" className="button button-outline" disabled={!preset.name.trim()} onClick={event => {
                   const invalid = event.currentTarget.closest('details')?.querySelector<HTMLInputElement>('input:invalid');
                   if (invalid) { invalid.focus(); return; }
-                  setPresets([...presets, preset]); setPreset({ name: '', values: {} });
+                  edit({ presets: [...presets, preset], preset: { name: '', values: {} } });
                 }}>Add to presets</button>
               </details>}
             </div>}
           </>}
           {error && <p role="alert">{error}</p>}
-          <button className="button button-primary" disabled={enabled && !fields.length} type="submit">
+          <button className="button button-primary" disabled={blocked} type="submit">
             {busy ? 'Saving…' : 'Save customization'}</button>
         </fieldset>
       </form>}
   </details>;
-}
+});
 
-export function GeneratorSettings({ catalog, path, saved }: { catalog: ScadCatalog; path: string; saved: () => void }) {
+export function GeneratorSettings({ catalog, ...actions }: RuleActions & { catalog: ScadCatalog }) {
+  const [saving, setSaving] = useState<string>();
+  const [drafts, setDrafts] = useState(new Map<string, RuleDraft>());
+  const change = useCallback((id: string, draft?: RuleDraft) => {
+    setDrafts(previous => {
+      const next = new Map(previous);
+      if (draft) next.set(id, draft);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  // Older servers cannot distinguish a sibling rule save from a dependency change.
+  const inputs = catalog.sourceRevision ?? catalog.revision;
+  const latest = new Map(catalog.generators.map(g => [g.id, g]));
+  const ids = new Set([...latest.keys(), ...drafts.keys()]);
+  if (!ids.size) return null;
   return <section className="scad-settings">
     <div className="manage-heading"><h2>Customizable designs</h2></div>
     <p className="quiet">Enable only designs you trust. Unselected parameters keep their original values.</p>
-    {catalog.generators.map(g => <RuleEditor key={`${catalog.revision}:${g.id}`} generator={g} revision={catalog.revision}
-      path={path} saved={saved} />)}
+    {[...ids].map(id => <RuleEditor key={id} {...actions} generator={drafts.get(id)?.base ?? latest.get(id)!}
+      latest={latest.get(id)} draft={drafts.get(id)} inputs={inputs} revision={catalog.revision} change={change}
+      saving={saving} setSaving={setSaving} />)}
   </section>;
 }
 

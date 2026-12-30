@@ -59,6 +59,9 @@ when the operator needs to pick files). The operator reviews pending requests
 via `prints.work` and approves with `prints.transition`. Approval assigns
 the sole printer marked available for jobs, if there is exactly one. MCP changes the
 application queue; it does not send jobs or commands to the printer.
+`prints.transition` also lets the owner of a requested, queued or failed
+print cancel it, including operators canceling their own prints. It cannot
+cancel someone else's print. Pass the current queue revision when available.
 
 `prints.submit` accepts `model: {id, printVersion}` for a current catalog
 STL or 3MF, or a named option. Arbitrary `selected` files still require
@@ -78,7 +81,9 @@ side effects. Fixed-angle color masks, geometry and the confirmed 3MF download
 are browser-only and outside the JSON adapter.
 
 For parametric designs, `prints.customizers` lists the current revision,
-parameter fields and presets. Operators also see disabled generators and
+parameter fields and presets. Operators also see a `sourceRevision` that
+changes with the input inventory, separate from rule edits. Use the full
+`revision` for writes. Operators also see disabled generators and
 can use `prints.configure_customizer` to save one generator's name, enabled
 state, exposed keys and presets against that revision. Optional `guidance`
 is a list of `{key, unit?, hint?}` for distinct exposed fields; only numbers
@@ -101,6 +106,8 @@ masks, mesh and STL downloads remain browser-only.
 
 To create a working folder, call `workspace.get`, then `workspace.enable`
 with the returned revision. The workspace must be enabled in the deployment.
+Exclude the reserved root `project.json` manifest from workspace sources.
+Nested files such as `docs/project.json` are editable.
 Keep `layout` at its `tree` default and optionally include `sources` from
 `catalog.get` as `{assetId, versionId}` pairs. Use `workspace.copy_files`
 to add missing files, `workspace.copy` for one version or `workspace.upload`

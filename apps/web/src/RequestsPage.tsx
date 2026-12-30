@@ -78,7 +78,7 @@ function SubmissionHistory({ id }: { id: string }) {
 function RequestCard({
   request,
   revision,
-  isOperator,
+  user,
   selectedNextId,
   printers,
   sourceAccess,
@@ -91,7 +91,7 @@ function RequestCard({
 }: {
   request: PrintRequest;
   revision?: number;
-  isOperator: boolean;
+  user: SessionUser;
   selectedNextId?: string | null;
   printers: Printer[];
   sourceAccess: boolean;
@@ -114,7 +114,8 @@ function RequestCard({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const status = request.status.toLowerCase();
-  const canCancel = !isOperator && ['requested', 'queued', 'failed'].includes(status);
+  const isOperator = user.role === 'operator';
+  const canCancel = request.requester.id === user.id && ['requested', 'queued', 'failed'].includes(status);
   const canReview = isOperator && status === 'requested';
   const legacySelection = request.selected.some(s => s.unavailableReason === 'not_printable');
   const canStart = isOperator && status === 'queued' && selectedNextId === request.id;
@@ -128,7 +129,8 @@ function RequestCard({
     : [request.material, request.color].filter(Boolean).join(' · ') || 'Operator choice';
   const printerId = (assignment?.revision === revision ? assignment?.id : undefined) ?? request.printer?.id ?? '';
   const changedPrinter = printerId !== (request.printer?.id ?? '');
-  const printerUnavailable = request.printer && !printers.some(p => p.id === request.printer?.id && p.available);
+  const assigned = printers.find(p => p.id === request.printer?.id);
+  const printerUnavailable = request.printer && !assigned?.available;
   const availablePrinters = printers.filter(p => p.available);
   const onlyPrinter = availablePrinters.length === 1 ? availablePrinters[0] : undefined;
   const canAddNote = isOperator && (canReview || status === 'failed' || canStart || (legacySelection && status === 'queued'));
@@ -180,7 +182,7 @@ function RequestCard({
           {isOperator && selectedNextId === request.id && <strong className="next-badge">Next</strong>}
           {active && blocked && <strong className="source-warning">Blocked</strong>}
           {(request.printer || status === 'queued' || status === 'printing') &&
-            <p>Printer: <span>{request.printer?.name || 'Unassigned'}</span></p>}
+            <p>Printer: <span>{(status === 'queued' && assigned?.name) || request.printer?.name || 'Unassigned'}</span></p>}
           {canReview && onlyPrinter && !request.printer && <p>On approval: {onlyPrinter.name}</p>}
           {!isOperator && <p>{blocked && active ? 'An operator needs to check the files.' : nextStep[request.status]}</p>}
         </div>
@@ -224,7 +226,7 @@ function RequestCard({
           </>}
       </div>}
       {isOperator && status === 'queued' && request.printer && !blocked && !changedPrinter && !printerUnavailable &&
-        <PreparePrint request={request} />}
+        <PreparePrint key={`${assigned?.id}:${assigned?.name}:${assigned?.model}`} request={request} />}
       <div className="job-tools" role="group" aria-label="Request tools">
         <button type="button" aria-expanded={panel === 'files'} aria-controls={panelId}
           onClick={() => setPanel(panel === 'files' ? undefined : 'files')}>
@@ -471,7 +473,7 @@ export function RequestsPage({ user }: { user: SessionUser }) {
           ...(action === 'complete' || action === 'fail' ? { attemptId: request.activeAttemptId } : {}),
           ...(printerId !== undefined ? { printerId } : {}),
           ...(note ? { note } : {}),
-          ...(revision !== undefined && action !== 'cancel' ? { expectedRevision: revision } : {}),
+          ...(revision !== undefined ? { expectedRevision: revision } : {}),
         }),
       });
       const outcome = {
@@ -599,7 +601,7 @@ export function RequestsPage({ user }: { user: SessionUser }) {
   }
   function job(request: PrintRequest, order?: ReactNode, linked = focusId === `request-${request.id}`) {
     return <RequestCard key={`${request.id}:${request.status}:${request.activeAttemptId ?? ''}`} revision={revision}
-      isOperator={isOperator} sourceAccess={sourceAccess} printers={settings?.printers ?? []}
+      user={user} sourceAccess={sourceAccess} printers={settings?.printers ?? []}
       disabled={disabled || (isOperator && !!historyPage)} linked={linked} order={order} preflightIssue={preflightIssues[request.id]}
       onAction={performAction} onSelectNext={chooseNext} request={request} selectedNextId={selectedNextId} />;
   }

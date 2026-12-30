@@ -849,19 +849,35 @@ describe('saved operator library imports', () => {
     }
   }, 30000);
 
-  it('verifies a queued customization separately and detects damage to its generated STL', async () => {
+  it('blocks rollback of both projects for a customized print on the second, even after cancellation, and verifies its STL', async () => {
+    await mkdir(join(source, 'First'));
+    await writeFile(join(source, 'First/part.stl'), 'synthetic mesh');
     await writeFile(join(source, 'Home/Holder/main.scad'), 'include <parts.scad>\nwidth=10; // [5:20]\nblock(width);');
     await writeFile(join(source, 'Home/Holder/parts.scad'), 'module block(w) { cube([w,8,3]); }');
-    let session = await command(await plan(), 'organize');
+    const selected = await command(await create(), 'selection', { roots: ['First', 'Home/Holder'], layout: 'standardize' });
+    let session = await command(await command(selected, 'plan'), 'organize');
+    await service.tick();
     await service.tick();
     session = await command(await service.get(session.id), 'publish');
     await service.tick();
+    await service.tick();
     session = await service.get(session.id);
-    const { projectId } = session.publication!.projects[0];
+    const ids = session.publication!.projects.map(project => project.projectId);
+    const projectId = ids[1];
     const url = `/projects/${projectId}/customizers`;
     const catalog = async () => (await server.inject({ url, headers: { cookie } })).json();
-    const verify = async () => (await restart().reconciliation(session.id)).projects[0].verified;
+    const verify = async () => (await restart().reconciliation(session.id)).projects.map(project => project.verified);
+    const blocked = async () => {
+      const result = await server.inject({ method: 'POST', url: `/library/imports/${session.id}/rollback`, headers: { cookie },
+        payload: { expectedRevision: session.revision } });
+      expect(result.statusCode, result.body).toBe(409);
+      expect(result.json().error).toContain(`Project ${projectId} has a customized print request`);
+      await service.tick();
+      expect(await service.get(session.id)).toMatchObject({ revision: session.revision, publication: session.publication });
+      expect((await pool.query("SELECT id FROM projects WHERE id=ANY($1::bigint[]) AND storage_kind='managed'", [ids])).rowCount).toBe(2);
+    };
     try {
+      expect(session.publication).toMatchObject({ state: 'published', projects: [{ sourcePath: 'First' }, { sourcePath: 'Home/Holder' }] });
       const data = await catalog();
       const { id } = data.generators.find((g: { name: string }) => g.name === 'main');
       const save = await server.inject({ method: 'PUT', url, headers: { cookie }, payload: {
@@ -875,18 +891,25 @@ describe('saved operator library imports', () => {
       const submitted = await server.inject({ method: 'POST', url: '/requests', headers: { cookie: requesterCookie },
         payload: { projectId, previewId, quantity: 1, submissionKey: randomUUID() } });
       expect(submitted.statusCode, submitted.body).toBe(201);
-      expect(await verify()).toBe(true);
+      expect(await verify()).toEqual([true, true]);
+      await blocked();
+      const canceled = await server.inject({ method: 'PATCH', url: `/requests/${submitted.json().request.id}`,
+        headers: { cookie: requesterCookie }, payload: { action: 'cancel' } });
+      expect(canceled.statusCode, canceled.body).toBe(200);
+      expect(canceled.json().request.status).toBe('canceled');
+      await blocked();
+      expect(await verify()).toEqual([true, true]);
       await writeFile(join(managed, 'generated', projectId, previewId, 'custom.stl'), 'damaged');
-      expect(await verify()).toBe(false);
+      expect(await verify()).toEqual([true, false]);
     } finally {
       await pool.query('DELETE FROM print_request_history WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=$1)', [projectId]);
       await pool.query('DELETE FROM print_request_files WHERE request_id IN (SELECT id FROM print_requests WHERE project_id=$1)', [projectId]);
       await pool.query('DELETE FROM print_requests WHERE project_id=$1', [projectId]);
       await pool.query('DELETE FROM import_submissions WHERE project_id=$1', [projectId]);
-      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=$1', [projectId]);
-      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=$1)', [projectId]);
-      await pool.query('DELETE FROM assets WHERE project_id=$1', [projectId]);
-      await pool.query('DELETE FROM projects WHERE id=$1', [projectId]);
+      await pool.query('UPDATE assets SET current_version_id=NULL WHERE project_id=ANY($1::bigint[])', [ids]);
+      await pool.query('DELETE FROM asset_versions WHERE asset_id IN (SELECT id FROM assets WHERE project_id=ANY($1::bigint[]))', [ids]);
+      await pool.query('DELETE FROM assets WHERE project_id=ANY($1::bigint[])', [ids]);
+      await pool.query('DELETE FROM projects WHERE id=ANY($1::bigint[])', [ids]);
     }
   }, 45000);
 
