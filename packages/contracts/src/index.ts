@@ -434,6 +434,7 @@ export interface PrintSwatch {
 export interface Printer {
   id: string;
   name: string;
+  model?: 'x1c' | 'other';
   available: boolean;
 }
 

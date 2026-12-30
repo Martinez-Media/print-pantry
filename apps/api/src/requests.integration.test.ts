@@ -390,7 +390,10 @@ describe('request submission and ownership', () => {
 
   it('prepares an approved pinned model without starting a print and rejects stale reviews', async () => {
     const name = `${prefix} X1C`;
-    await post('/printers', { name, available: true, expectedRevision: (await queue()).revision });
+    const created = await post('/printers', { name, available: true, expectedRevision: (await queue()).revision });
+    const printer = created.json<PrintSettings>().printers.find(p => p.name === name)!;
+    const update = async (name: string, model?: string) => server.inject({ method: 'PUT', url: `/printers/${printer.id}`,
+      headers: { cookie: operatorCookie }, payload: { name, model, available: true, expectedRevision: (await queue()).revision } });
     try {
       const request = (await submit([{ assetId, versionId }], { detail: 'ultra' })).json().request;
       const path = `/requests/${request.id}/preparation`;
@@ -405,13 +408,19 @@ describe('request submission and ownership', () => {
       expect((await post(path, { ...input, colors: [] })).statusCode).toBe(400);
       expect((await post(path, input, requesterCookie)).statusCode).toBe(403);
       expect((await post(path, { ...input, layerHeight: .24 })).statusCode).toBe(400);
-      const output = await post(path, input);
+      expect((await update(prefix)).statusCode).toBe(200);
+      expect((await post(path, input)).statusCode).toBe(409);
+      const renamed = (await read(operatorCookie)).json();
+      expect(renamed).toMatchObject({ printer: { id: printer.id, name: prefix, model: 'x1c' }, canExport: true });
+      const output = await post(path, { ...input, revision: renamed.revision });
       expect(output.statusCode, output.statusCode === 200 ? '' : output.body).toBe(200);
       expect(output.rawPayload.subarray(0, 2).toString()).toBe('PK');
       expect((await queue()).items[0].status).toBe('queued');
+      expect((await update(name, 'other')).statusCode).toBe(200);
+      expect((await read(operatorCookie)).json().canExport).toBe(false);
       await action(request.id, 'assign', operatorCookie, { printerId: null, expectedRevision: (await queue()).revision });
       expect((await post(path, input)).statusCode).toBe(409);
-    } finally { await pool.query('DELETE FROM printers WHERE name=$1', [name]); }
+    } finally { await pool.query('DELETE FROM printers WHERE id=$1', [printer.id]); }
   });
 
   it('replays concurrent direct submissions once per requester without changing history or queue revision', async () => {

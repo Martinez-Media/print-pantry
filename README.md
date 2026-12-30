@@ -371,7 +371,7 @@ guaranteed nozzle or print time.
 
 After approval and assignment, **Prepare print** reviews the current job and
 suggests only exact material/color matches from fresh loaded AMS slots. For
-an X1C or X1 Carbon named printer, download a separate Bambu Studio project
+a printer configured as **Bambu Lab X1 Carbon**, download a separate Bambu Studio project
 from a supported Bambu 3MF or up to 16 STLs (64 MiB total). Standard, Fine
 and Ultra-fine start at 0.20, 0.12 and 0.08 mm layers. The operator confirms
 settings and quantity locally. Choose or confirm a color for every unresolved
@@ -478,8 +478,12 @@ or delete a printer that is no longer assigned or monitored.
 `GET /print-settings` provides the shared queue revision, material/color
 swatches and (for operators) named printers. Operators `POST /swatches`
 (`material`, `color`, `hex` as `#RRGGBB`, `available`) or `POST /printers`
-(`name`, `available`), and `PUT` the same fields to `/:id` under each
-resource to edit. `GET /projects/:projectId/print-options` lists named sets;
+(`name`, `available`, `model`: `x1c` or `other`), and `PUT` the same fields to `/:id` under each
+resource to edit. Use **Settings → Printers** to select the model independently
+of its display name. Legacy creates without `model` infer it once from the
+name. Updates without `model` keep the saved model. Renaming a printer
+requires a fresh preparation review, not a new assignment. Past attempts
+retain the original name. `GET /projects/:projectId/print-options` lists named sets;
 operators `POST` there or `PUT` to its `/:id` with `name`, `isDefault`,
 `selected`, and optional `variantNote`. Choosing a default replaces the
 prior default for that project. Include `expectedRevision` in every write.

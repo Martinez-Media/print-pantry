@@ -8,12 +8,14 @@ test('only operators see reported filament, independently of manual settings, on
   await operator.getByRole('link', { name: 'Settings', exact: true }).click();
   const create = operator.getByRole('group', { name: 'New printer' });
   await create.getByLabel('Printer name').fill(name);
+  await create.getByLabel('Printer model').selectOption('x1c');
   await create.getByLabel('Available').uncheck();
   await create.getByRole('button', { name: 'Add printer' }).click();
   const printer = operator.getByRole('region', { name, exact: true });
   await expect(printer).toBeVisible();
   const before = await read<PrintSettings>(operator, 'print-settings');
   const printerId = before.printers.find(printer => printer.name === name)!.id;
+  expect(before.printers.find(printer => printer.id === printerId)?.model).toBe('x1c');
   await printer.getByRole('link', { name: 'View queue' }).click();
   const disclosure = operator.getByText(summary, { exact: true });
   await disclosure.click();

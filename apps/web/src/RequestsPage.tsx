@@ -129,7 +129,8 @@ function RequestCard({
     : [request.material, request.color].filter(Boolean).join(' · ') || 'Operator choice';
   const printerId = (assignment?.revision === revision ? assignment?.id : undefined) ?? request.printer?.id ?? '';
   const changedPrinter = printerId !== (request.printer?.id ?? '');
-  const printerUnavailable = request.printer && !printers.some(p => p.id === request.printer?.id && p.available);
+  const assigned = printers.find(p => p.id === request.printer?.id);
+  const printerUnavailable = request.printer && !assigned?.available;
   const availablePrinters = printers.filter(p => p.available);
   const onlyPrinter = availablePrinters.length === 1 ? availablePrinters[0] : undefined;
   const canAddNote = isOperator && (canReview || status === 'failed' || canStart || (legacySelection && status === 'queued'));
@@ -181,7 +182,7 @@ function RequestCard({
           {isOperator && selectedNextId === request.id && <strong className="next-badge">Next</strong>}
           {active && blocked && <strong className="source-warning">Blocked</strong>}
           {(request.printer || status === 'queued' || status === 'printing') &&
-            <p>Printer: <span>{request.printer?.name || 'Unassigned'}</span></p>}
+            <p>Printer: <span>{(status === 'queued' && assigned?.name) || request.printer?.name || 'Unassigned'}</span></p>}
           {canReview && onlyPrinter && !request.printer && <p>On approval: {onlyPrinter.name}</p>}
           {!isOperator && <p>{blocked && active ? 'An operator needs to check the files.' : nextStep[request.status]}</p>}
         </div>
@@ -225,7 +226,7 @@ function RequestCard({
           </>}
       </div>}
       {isOperator && status === 'queued' && request.printer && !blocked && !changedPrinter && !printerUnavailable &&
-        <PreparePrint request={request} />}
+        <PreparePrint key={`${assigned?.id}:${assigned?.name}:${assigned?.model}`} request={request} />}
       <div className="job-tools" role="group" aria-label="Request tools">
         <button type="button" aria-expanded={panel === 'files'} aria-controls={panelId}
           onClick={() => setPanel(panel === 'files' ? undefined : 'files')}>

@@ -98,7 +98,7 @@ it('rejects unsafe, malformed or unmatched configuration without exposing secret
       expect(result.statusCode).toBe(503);
       expect(result.body).not.toContain('testcode');
       expect((await app.inject({ url: '/print-settings', headers: { cookie: operator } })).json().printers)
-        .toContainEqual({ id: printerId, name, available: false });
+        .toContainEqual({ id: printerId, name, model: 'other', available: false });
     } finally { await app.close(); }
   }
 }, 30_000);
