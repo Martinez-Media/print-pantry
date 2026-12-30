@@ -59,6 +59,9 @@ when the operator needs to pick files). The operator reviews pending requests
 via `prints.work` and approves with `prints.transition`. Approval assigns
 the sole printer marked available for jobs, if there is exactly one. MCP changes the
 application queue; it does not send jobs or commands to the printer.
+`prints.transition` also lets the owner of a requested, queued or failed
+print cancel it, including operators canceling their own prints. It cannot
+cancel someone else's print. Pass the current queue revision when available.
 
 `prints.submit` accepts `model: {id, printVersion}` for a current catalog
 STL or 3MF, or a named option. Arbitrary `selected` files still require

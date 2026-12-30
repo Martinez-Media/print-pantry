@@ -535,10 +535,8 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
     const user = auth.currentUser(request);
     const { action, expectedRevision, printerId, attemptId } = request.body;
     const note = text(request.body.note);
-    if ((action === 'cancel' && user.role !== 'requester') ||
-      (action !== 'cancel' && user.role !== 'operator')) {
-      return reply.code(403).send({ error: action === 'cancel'
-        ? 'Only the requester can cancel their request' : 'Operator access required' });
+    if (action !== 'cancel' && user.role !== 'operator') {
+      return reply.code(403).send({ error: 'Operator access required' });
     }
     const endsAttempt = action === 'fail' || action === 'complete';
     if (endsAttempt !== (attemptId !== undefined) || (endsAttempt && expectedRevision === undefined)) {
@@ -567,8 +565,10 @@ export function registerRequests(server: FastifyInstance, pool: Pool, auth: Auth
           [request.params.id],
         );
         const row = result.rows[0];
-        if (!row || (action === 'cancel' && row.requester_id !== user.id)) {
-          throw new RequestError(404, 'Request not found');
+        if (!row) throw new RequestError(404, 'Request not found');
+        if (action === 'cancel' && row.requester_id !== user.id) {
+          if (user.role !== 'operator') throw new RequestError(404, 'Request not found');
+          throw new RequestError(403, 'Only the person who requested this print can cancel it');
         }
         const transition = transitions[action];
         if (!transition.from.includes(row.status)) {

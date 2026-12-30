@@ -118,6 +118,15 @@ describe('MCP requests', () => {
       expect(await execute('prints.preparation', { params: { id } })).toMatchObject({ structuredContent: { status: 409 } });
       const stale = await execute('prints.select_next', { body: { requestId: id, expectedRevision } });
       expect(stale).toMatchObject({ isError: true, structuredContent: { status: 409 } });
+      const transition = (await call('discover', { operation: 'prints.transition' })).structuredContent.operation;
+      expect(transition.inputSchema.properties.body.properties.action.enum).toContain('cancel');
+      const nextRevision = await selectNext(id);
+      const cancel = (expectedRevision: number) => execute('prints.transition', { params: { id }, body: { action: 'cancel', expectedRevision } });
+      expect((await cancel(expectedRevision)).structuredContent.status).toBe(409);
+      const canceled = (await cancel(nextRevision)).structuredContent.data.request;
+      expect(canceled.status).toBe('canceled');
+      expect(canceled.history.at(-1)).toMatchObject({ action: 'cancel', actor: { id: operator.id } });
+      expect(await queue()).toMatchObject({ revision: nextRevision + 1, selectedNextId: null, items: [] });
     } finally {
       await mcp.close();
     }

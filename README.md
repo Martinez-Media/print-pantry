@@ -385,14 +385,15 @@ chosen. A submitted link and its later print share a tracking destination.
 Until the operator confirms files, **Withdraw request** stops just your print,
 not a shared import or anyone else's request. After confirmation,
 requesters can view their own requests and cancel them while **requested**,
-**queued** or **failed**. Operators can view all requests and the queue. The server enforces
+**queued** or **failed**. Operators can view all requests and the queue and
+can cancel their own prints under the same ownership rule. The server enforces
 this transition graph (no transitions out of a terminal state):
 
 | Current state | Action | Next state | Who |
 | --- | --- | --- | --- |
 | requested | approve | queued | operator |
 | requested, failed | decline | declined | operator |
-| requested, queued, failed | cancel | canceled | owning requester |
+| requested, queued, failed | cancel | canceled | owner, including an operator |
 | queued | assign or unassign printer | queued | operator |
 | queued, selected as next | start | printing | operator |
 | printing | fail with reason | failed | operator |

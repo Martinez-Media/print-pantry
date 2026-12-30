@@ -52,7 +52,7 @@ export const mcpOperations = [
   operation('prints.get', 'Read a request, its selections and status history.', 'GET', '/requests/:id'),
   operation('prints.queue', 'Read the operator print queue and its current revision.', 'GET', '/requests/queue', operator),
   operation('prints.work', 'Read operator work, including requests awaiting approval.', 'GET', '/requests/work', operator),
-  operation('prints.transition', 'Approve into the queue, assign, or record a status change. This does not send commands to a printer.', 'PATCH', '/requests/:id'),
+  operation('prints.transition', 'Cancel your own requested, queued or failed print. Operators can also approve, assign and track prints. No printer commands.', 'PATCH', '/requests/:id'),
   operation('prints.reorder', 'Reorder all queued requests using the current queue revision.', 'PUT', '/requests/queue', operator),
   operation('prints.select_next', 'Select the next queued request using the current queue revision.', 'POST', '/requests/queue/next', operator),
   operation('prints.fulfillments', 'List visible print submissions awaiting fulfillment.', 'GET', '/fulfillments'),
