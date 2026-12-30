@@ -2,7 +2,7 @@ import { isProjectId, orderedFiles, projectIdPattern, type MeshColors, type Mode
 import { displayNameSql, englishTitleSchema } from './display-language.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { FileHandle } from 'node:fs/promises';
-import { transaction, type createPool } from '@print-pantry/db';
+import type { createPool } from '@print-pantry/db';
 import { Invalid3mfError, read3mfRenderGeometryFromHandle } from '@print-pantry/indexer';
 import sharp from 'sharp';
 import { clientPath, fileVariant, InvalidLibraryPathError, LibraryUnavailableError, ManagedFileChangedError,
@@ -47,7 +47,7 @@ type ProjectRow = {
   original_name: string; english_title: string | null;
   storage_kind: 'legacy' | 'managed';
   id: string; name: string; relative_path: string; category_path: string | null;
-  description: string | null; tags: string[]; missing_at: Date | null;
+  description: string | null; tags: string[]; missing_at: Date | string | null;
   asset_count: number; preview_asset_id: string | null;
 };
 type DetailRow = ProjectRow & {
@@ -79,7 +79,7 @@ const previewable = `a.current_version_id IS NOT NULL AND a.storage_kind = p.sto
   NOT EXISTS (SELECT 1 FROM asset_versions v WHERE v.id = a.current_version_id AND v.validation_error IS NOT NULL)
   AND ((a.kind = 'image' AND lower(a.extension) IN ('.png','.jpg','.jpeg','.gif','.webp'))
   OR (a.kind = 'mesh' AND lower(a.extension) IN ('.stl','.3mf')))`;
-const projectColumns = () => `p.id, ${displayNameSql()} AS name, p.name AS original_name, p.english_title,
+const projectColumns = (name = displayNameSql()) => `p.id::text AS id, ${name} AS name, p.name AS original_name, p.english_title,
   p.storage_kind, p.relative_path, c.relative_path AS category_path, p.description, p.tags, p.missing_at,
   (SELECT count(*)::int FROM assets a WHERE a.project_id = p.id AND a.retired_at IS NULL AND a.missing_at IS NULL) AS asset_count,
   coalesce(
@@ -294,10 +294,15 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
       const { q = '', category, fileType } = request.query;
       const page = Math.min(Number(request.query.page ?? 1), 100000);
       const pageSize = Math.min(Number(request.query.pageSize ?? 24), 50);
+      // Only the operator's vector matches projects_search_idx. The asset index
+      // lacks version display names and includes private paths; terms may span fields.
+      const projectMatch = user.role === 'operator'
+        ? `p.id IN (SELECT p.id FROM projects p WHERE p.storage_kind = 'managed' AND
+            to_tsvector('simple', ${searchableProject} || ' ' || coalesce(p.notes,'')) @@ plainto_tsquery('simple', $1))`
+        : `to_tsvector('simple', ${searchableProject}) @@ plainto_tsquery('simple', $1)`;
       const where = `p.storage_kind = 'managed' AND ($1 = '' OR
-        to_tsvector('simple', ${searchableProject}${user.role === 'operator' ? " || ' ' || coalesce(p.notes,'')" : ''})
-          @@ plainto_tsquery('simple', $1)
-        OR ${searchableCategory} @@ plainto_tsquery('simple', $1)
+        ${projectMatch}
+        OR p.category_id IN (SELECT c.id FROM categories c WHERE ${searchableCategory} @@ plainto_tsquery('simple', $1))
         OR to_tsvector('simple', coalesce(p.english_title,'') || ' ' || coalesce(p.review_title,'')) @@ plainto_tsquery('simple', $1)
         OR EXISTS (SELECT 1 FROM assets a LEFT JOIN asset_versions av ON av.id=a.current_version_id AND av.asset_id=a.id
           WHERE a.project_id = p.id AND a.retired_at IS NULL AND
@@ -306,29 +311,32 @@ export function registerCatalog(server: FastifyInstance, options: CatalogOptions
         AND ($2::text IS NULL OR split_part(c.relative_path, '/', 1) = $2)
         AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id = p.id
           AND a.retired_at IS NULL AND a.missing_at IS NULL AND a.kind = $3))`;
-      const values = [q.trim(), category ?? null, fileType ?? null];
-      return transaction(pool, async client => {
-        // Detect membership and sort-key drift without retaining a cross-request transaction.
-        const [inventory] = (await client.query<{ total: number; snapshot: string }>(
-          `SELECT count(*)::int AS total,
-             coalesce(bit_xor(hashtextextended(p.id::text || ':' || ${displayNameSql()}, 0)), 0)::text AS snapshot
-           FROM projects p LEFT JOIN categories c ON c.id = p.category_id WHERE ${where}`, values,
-        )).rows;
-        const rows = await client.query<ProjectRow>(
-          `SELECT ${projectColumns()}
-           FROM projects p LEFT JOIN categories c ON c.id = p.category_id
-           WHERE ${where} ORDER BY lower(${displayNameSql()}), p.id LIMIT $4 OFFSET $5`,
-          [...values, pageSize, (page - 1) * pageSize],
-        );
-        const categories = await client.query<{ category: string }>(
-          "SELECT DISTINCT split_part(c.relative_path, '/', 1) AS category FROM categories c JOIN projects p ON p.category_id = c.id WHERE p.storage_kind = 'managed' ORDER BY category",
-        );
-        return {
-          ...inventory, items: rows.rows.map((row) => summary(row, user.canAccessSourceFiles ? options.managedClientMountPrefix : undefined)),
-          page, pageSize, categories: categories.rows.map((row) => row.category),
-          fileTypes: ['mesh', 'source', 'image', 'document', 'print', 'other'],
-        };
-      }, true);
+      // One statement snapshot. Keep the shared matches narrow and hydrate only the page;
+      // aggregating over all matches still returns inventory when OFFSET skips every row.
+      const { rows: [result] } = await pool.query<{
+        total: number; snapshot: string; categories: string[]; items: ProjectRow[] | null;
+      }>(
+        `WITH matches AS MATERIALIZED (
+           SELECT p.id, ${displayNameSql()} AS name
+           FROM projects p LEFT JOIN categories c ON c.id = p.category_id WHERE ${where}
+         ), page AS MATERIALIZED (
+           SELECT id, name, lower(name) AS sort_key FROM matches ORDER BY sort_key, id LIMIT $4 OFFSET $5
+         )
+         SELECT count(*)::int AS total,
+           coalesce(bit_xor(hashtextextended(id::text || ':' || name, 0)), 0)::text AS snapshot,
+           ARRAY(SELECT DISTINCT split_part(c.relative_path, '/', 1) AS category
+             FROM categories c WHERE EXISTS (SELECT 1 FROM projects p WHERE p.category_id = c.id AND p.storage_kind = 'managed')
+             ORDER BY category) AS categories,
+           (SELECT json_agg(item ORDER BY page.sort_key, page.id)
+            FROM page JOIN projects p ON p.id = page.id LEFT JOIN categories c ON c.id = p.category_id
+            CROSS JOIN LATERAL (SELECT ${projectColumns('page.name')}) item) AS items
+         FROM matches`,
+        [q.trim(), category ?? null, fileType ?? null, pageSize, (page - 1) * pageSize],
+      );
+      return {
+        ...result, items: (result.items ?? []).map(row => summary(row, user.canAccessSourceFiles ? options.managedClientMountPrefix : undefined)),
+        page, pageSize, fileTypes: ['mesh', 'source', 'image', 'document', 'print', 'other'],
+      };
     },
   );
 

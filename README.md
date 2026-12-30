@@ -91,6 +91,15 @@ options. Saved options show their files, counts and recommended status.
 **Add source** previews a URL for approval without changing the display URL.
 Switching tabs keeps drafts on the page. **Back to results** returns to a filtered library.
 
+Gallery covers skip standalone photos over 8 MiB and try up to four
+eligible candidates when a preview cannot be decoded. The original files
+remain downloadable with source access. Storage errors still surface.
+To check search query work after building and migrating an isolated
+`print_pantry_test` database, set `TEST_DATABASE_URL` and run
+`node scripts/catalog-search-probe.mjs`. The probe uses temporary tables,
+checks the page and inventory share a single match pass, and prints PostgreSQL
+execution times for 1,000 synthetic projects and 5,000 assets.
+
 On a managed project, operators can choose [**Workspace → Add or manage files**](docs/import-queue.md#managed-project-edits)
 to review private STL or 3MF drafts and publish separate file
 variants without re-indexing or changing earlier print selections. Keep

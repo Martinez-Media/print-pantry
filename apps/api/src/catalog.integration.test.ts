@@ -486,6 +486,40 @@ describe('authenticated catalog and local files', () => {
     expect(projectPreview.headers['content-type']).toContain('image/png');
   });
 
+  it('keeps the full search inventory beyond the last page and never searches hidden path terms', async () => {
+    const label = `published${token}`;
+    const folder = `private${token}`;
+    const { rows: [part] } = await pool.query(
+      `SELECT id, current_version_id, project_relative_path FROM assets
+       WHERE relative_path = $1`, [`${rootName}/Gadgets/Desk Lamp/files/part 02.stl`],
+    );
+    const search = async (q: string, cookie: string, page = 1) => {
+      const response = await server.inject({
+        url: `/catalog/projects?q=${encodeURIComponent(q)}&category=${rootName}&fileType=mesh&pageSize=1&page=${page}`,
+        headers: { cookie },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    try {
+      await pool.query('UPDATE asset_versions SET display_name=$2 WHERE id=$1', [part.current_version_id, label]);
+      await pool.query('UPDATE assets SET project_relative_path=$2 WHERE id=$1', [part.id, `${folder} folder/part 02.stl`]);
+      const first = await search(`part ${label}`, restrictedCookie);
+      expect(first).toMatchObject({ total: 1, items: [{ name: 'Desk Lamp', clientPath: null }] });
+      expect(first.categories).toContain(rootName);
+      expect(await search(`part ${label}`, restrictedCookie, 2)).toMatchObject({
+        total: 1, snapshot: first.snapshot, categories: first.categories, items: [], page: 2,
+      });
+      expect(await search(`${label} ${folder}`, restrictedCookie)).toMatchObject({
+        total: 0, snapshot: '0', categories: first.categories, items: [],
+      });
+      expect(await search(`part ${label} ${folder}`, requesterCookie)).toMatchObject({ total: 1 });
+    } finally {
+      await pool.query('UPDATE asset_versions SET display_name=NULL WHERE id=$1', [part.current_version_id]);
+      await pool.query('UPDATE assets SET project_relative_path=$2 WHERE id=$1', [part.id, part.project_relative_path]);
+    }
+  });
+
   it('does not download substituted bytes when size and mtime match the selected version', async () => {
     const file = path.join(root, rootName, 'Gadgets', 'Desk Lamp', 'files', 'part 02.stl');
     const original = await readFile(file, 'utf8');
