@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronDown, Search } from 'lucide-react';
-import type { CatalogFile, ModelColor, PrintOption, PrintSettings } from '@print-pantry/contracts';
+import type { CatalogFile, ModelColor, PrintOption, PrintSettings, ScadGenerator } from '@print-pantry/contracts';
 import { GalleryPreview, InteractivePreview } from './ProjectPreview.js';
 import { safeSameOriginUrl, useResource } from './api.js';
 import type { ModelPaletteState } from './ModelPalette.js';
@@ -13,7 +13,8 @@ function optionName(option: PrintOption) {
   return `${option.name}${option.isDefault ? ' (recommended)' : ''}${option.available ? '' : ' — unavailable'}`;
 }
 
-export function ModelPicker({ groups, selected, options, mode, canSelectFiles, choose, disabled }: {
+export function ModelPicker({ groups, selected, options, generators, mode, canSelectFiles, choose, disabled }: {
+  generators: ScadGenerator[];
   groups: CatalogFile[][]; selected?: CatalogFile; options: PrintOption[]; mode: string;
   canSelectFiles: boolean; choose: (mode: string) => void; disabled: boolean;
 }) {
@@ -22,7 +23,8 @@ export function ModelPicker({ groups, selected, options, mode, canSelectFiles, c
   const [limit, setLimit] = useState(8);
   const toggle = useRef<HTMLButtonElement>(null);
   const option = options.find(o => o.id === mode);
-  const current = selected ? modelName(selected) : option ? optionName(option)
+  const generator = generators.find(g => mode === `custom:${g.id}`);
+  const current = generator ? `${generator.name} · Customizable` : selected ? modelName(selected) : option ? optionName(option)
     : mode === 'files' ? 'Choose exact files' : mode === 'operator' ? 'Let the operator choose' : 'Review and choose again';
   const label = mode === 'operator' && groups.length ? 'Choose a model' : 'Model';
   const matches = groups.filter(group => group.some(f => modelName(f).toLowerCase().includes(search.trim().toLowerCase())));
@@ -36,7 +38,7 @@ export function ModelPicker({ groups, selected, options, mode, canSelectFiles, c
     choose(value);
     close();
   }
-  const hasChoices = canSelectFiles || groups.length > 0 || options.length > 0;
+  const hasChoices = canSelectFiles || groups.length > 0 || options.length > 0 || generators.length > 0;
   if (!hasChoices && mode === 'operator') return null;
   return <div className="model-picker" onKeyDown={event => {
     if (open && event.key === 'Escape') { event.preventDefault(); close(); }
@@ -48,6 +50,8 @@ export function ModelPicker({ groups, selected, options, mode, canSelectFiles, c
     </button>
     {open && <div className="model-list" role="group" aria-label="Print options">
       <div className="model-modes">
+        {generators.map(g => <button key={g.id} type="button" aria-pressed={generator?.id === g.id}
+          onClick={() => pick(`custom:${g.id}`)}>Customize {g.name}</button>)}
         {options.map(o => <button key={o.id} type="button" disabled={!o.available} aria-pressed={mode === o.id}
           onClick={() => pick(o.id)}>{optionName(o)}</button>)}
         <button type="button" aria-pressed={mode === 'operator'} onClick={() => pick('operator')}>Let the operator choose</button>
@@ -193,7 +197,9 @@ function ColorRows({ file, state, data, hexes }: {
   </fieldset>;
 }
 
-export function PrintModel({ file, state, sourceAccess, showName, onPalette }: {
+export function PrintModel({ file, state, sourceAccess, showName, onPalette, custom, children }: {
+  custom?: { visual: React.Ref<HTMLDivElement>; dimensions: number[]; stale: boolean; generating: boolean };
+  children?: React.ReactNode;
   file: CatalogFile; state: ModelPaletteState; sourceAccess: boolean; showName: boolean;
   onPalette: (version: string, colors: ModelColor[] | null) => void;
 }) {
@@ -201,7 +207,9 @@ export function PrintModel({ file, state, sourceAccess, showName, onPalette }: {
   const [rotate, setRotate] = useState(false);
   const url = sourceAccess && safeSameOriginUrl(file.geometryUrl);
   const version = file.versionId!;
-  const { data, error, reload } = useResource<Projection>(`/api/catalog/assets/${encodeURIComponent(file.id)}/print-preview?versionId=${encodeURIComponent(version)}${view && `&view=${view}`}`);
+  const path = custom ? `/api/customizations/${encodeURIComponent(version)}/preview`
+    : `/api/catalog/assets/${encodeURIComponent(file.id)}/print-preview?versionId=${encodeURIComponent(version)}`;
+  const { data, error, reload } = useResource<Projection>(view ? `${path}${custom ? '?' : '&'}view=${view}` : path);
   useEffect(() => {
     if (data) onPalette(version, data.palette);
     else if (error && !view) onPalette(version, null);
@@ -209,10 +217,17 @@ export function PrintModel({ file, state, sourceAccess, showName, onPalette }: {
   const hexes = data?.palette.map((part, i) => state.edits.find(e => e.choice.versionId === version &&
     e.choice.slot === i)?.hex ?? state.defaultHex ?? part.hex) ?? [];
   return <div className="print-model">
-    <div className="print-visual">
+    <div className="print-visual" ref={custom?.visual} tabIndex={custom ? -1 : undefined}
+      role={custom ? 'group' : undefined} aria-label={custom ? `${modelName(file)} preview` : undefined}>
+      {custom && <div className={`scad-size${custom.stale ? ' scad-stale' : ''}`} role="status">
+        {custom.stale ? <strong>{custom.generating ? 'Updating preview…' : 'Previous preview · Settings changed'}</strong>
+          : <><span>Width × depth × height</span>
+            <strong>≈ {custom.dimensions.map(n => Number(n.toFixed(2))).join(' × ')} mm</strong></>}
+      </div>}
       <div className="print-picture">
-        {rotate && url ? <InteractivePreview name={file.name} url={url} file={file} palette={state} hidePalette />
+        {rotate && url ? <InteractivePreview name={file.name} url={url} file={file} palette={state} hidePalette custom={!!custom} />
           : data ? <ProjectedModel data={data} hexes={hexes} name={modelName(file)} />
+          : custom ? <p role="status">{error ? 'Preview unavailable' : 'Loading preview…'}</p>
           : <GalleryPreview url={file.previewUrl} index={0} />}
       </div>
       <div className="model-views">
@@ -222,8 +237,9 @@ export function PrintModel({ file, state, sourceAccess, showName, onPalette }: {
       </div>
     </div>
     <div className="model-config">
+      {children}
       {showName && <h3>{modelName(file)}</h3>}
-      {error ? <p role="status">Color preview unavailable. We’ll check the model before printing. <button type="button"
+      {error ? <p role="status">{custom ? 'Preview unavailable. Retry or update the preview.' : 'Color preview unavailable. We’ll check the model before printing.'} <button type="button"
         className="text-button" onClick={view ? () => setView('') : reload}>Retry preview</button>
         {state.edits.some(e => e.choice.versionId === version) &&
           <button type="button" className="text-button" onClick={() => state.change(version)}>Reset colors</button>}</p> : !data ? <p role="status">Loading model colors…</p>

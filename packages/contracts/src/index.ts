@@ -10,6 +10,43 @@ export const colorMeshMediaType = 'application/vnd.print-pantry.mesh-colors';
 export const maxModelColors = 64;
 export type ModelColor = { label: string; hex: string; filament?: number; material?: string; suggested?: boolean };
 export type MeshColors = { palette: ModelColor[]; slots: number[]; approximate?: boolean };
+export type ScadValue = string | number | boolean;
+export type ScadValues = Record<string, ScadValue>;
+export interface ScadField {
+  key: string; label: string; group: string; defaultValue: ScadValue;
+  min?: number; max?: number; step?: number; maxLength?: number;
+  unit?: string; hint?: string;
+  options?: { value: ScadValue; label: string }[];
+}
+export interface ScadPreset { name: string; values: ScadValues; recommended?: boolean }
+export type ScadGuidance = Pick<ScadField, 'key' | 'unit' | 'hint'>;
+
+export function scadNumberError(field: ScadField, value: ScadValue): string | undefined {
+  const { min, max, step } = field;
+  const unit = field.unit ? ` ${field.unit}` : '';
+  if (typeof value !== 'number' || !Number.isFinite(value) ||
+      (min !== undefined && value < min) || (max !== undefined && value > max)) {
+    return min !== undefined && max !== undefined ? `Enter a number from ${min} to ${max}${unit}.` : 'Enter a number.';
+  }
+  if (step !== undefined) {
+    const base = min ?? 0;
+    const steps = (value - base) / step;
+    const tolerance = Math.min(1e-7, 8 * Number.EPSILON * Math.max(1, Math.abs(steps), Math.abs(base / step)));
+    if (!(step > 0) || !Number.isFinite(steps) || Math.abs(steps - Math.round(steps)) > tolerance) {
+      return `Use increments of ${step}${unit} starting at ${base}${unit}.`;
+    }
+  }
+}
+export interface ScadGenerator {
+  id: string; name: string; fields: ScadField[]; presets: ScadPreset[];
+  enabled: boolean; exposed: string[]; issue?: string;
+}
+export interface ScadCatalog { revision: string; generators: ScadGenerator[] }
+export interface ScadInput { generatorId: string; revision: string; values: ScadValues }
+export interface ScadPreview {
+  id: string; dimensions: number[]; expiresAt: string;
+}
+export interface ScadSelection { name: string; values: ScadValues }
 export const previewColors = ['#86A68D', '#D47A37', '#5175AB', '#C45266', '#D7B747', '#8B6BAA', '#239B9A', '#63646A'];
 export type ModelColorChoice = { assetId: string; versionId: string; slot: number } & (
   { kind: 'swatch'; swatchId: string; swatchVersion: string } | { kind: 'custom'; hex: string } | { kind: 'original' }
@@ -443,6 +480,7 @@ export interface PrintOption {
 }
 
 export interface SubmitPrintRequest {
+  previewId?: string;
   detail?: PrintDetail;
   model?: { id: string; printVersion: string };
   modelColors?: ModelColorChoice[];
@@ -460,6 +498,7 @@ export interface SubmitPrintRequest {
 }
 
 export interface PrintRequestSummary {
+  customization?: ScadSelection;
   detail?: PrintDetail;
   requestedColors?: { label: string; hex: string; special: boolean }[];
   id: string;

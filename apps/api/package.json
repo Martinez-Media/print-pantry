@@ -14,6 +14,7 @@
     "account:seed-dev": "tsx src/seed-dev.ts"
   },
   "dependencies": {
+    "@expo-google-fonts/roboto": "0.4.3",
     "@github/copilot-sdk": "^1.0.24",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@print-pantry/contracts": "0.1.0",
@@ -24,6 +25,7 @@
     "ipaddr.js": "^2.5.0",
     "mqtt": "^5.18.0",
     "openai": "^7.32.0",
+    "openscad-wasm-prebuilt": "1.2.0",
     "parse5": "^8.0.1",
     "pg": "^8.23.1",
     "saxes": "^6.0.0",

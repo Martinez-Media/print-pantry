@@ -72,6 +72,10 @@ describe('MCP requests', () => {
       const links = await execute('catalog.sources', { params: { projectId } });
       expect(links.structuredContent.data).toMatchObject({ links: [], preview: null });
       const submitSchema = await call('discover', { operation: 'prints.submit' });
+      expect(submitSchema.structuredContent.operation.inputSchema.properties.body.properties.previewId.type).toBe('string');
+      const generate = await call('discover', { operation: 'prints.generate' });
+      expect(generate.structuredContent.operation.inputSchema.properties.body.required).toEqual(['revision', 'generatorId', 'values']);
+      expect((await execute('prints.customizers', { params: { projectId } })).structuredContent.data.generators).toEqual([]);
       expect(submitSchema.structuredContent.operation.inputSchema.properties.body.properties.modelColors.items.required)
         .toEqual(['assetId', 'versionId', 'slot', 'kind']);
       expect(submitSchema.structuredContent.operation.inputSchema.properties.body.required).toContain('projectId');
@@ -125,6 +129,7 @@ describe('MCP requests', () => {
     try {
       expect(await execute('prints.queue')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect(await execute('prints.preparation')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
+      expect(await execute('prints.configure_customizer')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect(await execute('workspace.reset')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect(await execute('workspace.save')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
       expect(await execute('catalog.preview_source')).toMatchObject({ isError: true, structuredContent: { status: 404 } });
@@ -199,7 +204,10 @@ beforeAll(async () => {
       `solid ${name}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid ${name}`);
   }
   await writeFile(path.join(root, prefix, 'Gadgets', 'Other', 'files', 'other.stl'), 'solid other\nendsolid other');
-  indexer = createLibraryIndexer({ db: createDatabase(pool), root });
+  await writeFile(path.join(root, prefix, 'Gadgets', 'Other', 'files', 'block.scad'),
+    'width = 20; // [10:5:50]\nsecret_size = 7;\ncube([width, secret_size, 5]);');
+  // This fixture shares the legacy scan root with managed storage. Don't reimport private request STLs.
+  indexer = createLibraryIndexer({ db: createDatabase(pool), root, ignoredDirectoryNames: ['generated'] });
   expect((await scan()).status).toBe('succeeded');
   const records = await pool.query<{ project_id: string; id: string; current_version_id: string;
     name: string; project_name: string }>(
@@ -277,6 +285,74 @@ afterAll(async () => {
 });
 
 describe('request submission and ownership', () => {
+  it('pins only an approved private render, preserving reviewed values and exact bytes after the rule changes', async () => {
+    const projectId = otherProjectId;
+    const base = `/projects/${projectId}/customizers`;
+    const get = (url: string, cookie = operatorCookie) => server.inject({ url, headers: { cookie } });
+    const list = (await get(base)).json();
+    const id = list.generators[0].id;
+    const rule = { revision: list.revision, id, enabled: true, name: 'Block', exposed: ['width'],
+      guidance: [{ key: 'width', unit: 'mm', hint: 'Measure the long edge.' }],
+      presets: [{ name: 'Wide', values: { width: 40 }, recommended: true }] };
+    const save = (revision: string, enabled: boolean, cookie = operatorCookie) => server.inject({ method: 'PUT',
+      url: base, headers: { cookie }, payload: { ...rule, revision, enabled } });
+    expect((await get(base, requesterCookie)).json().generators).toEqual([]);
+    expect((await save(list.revision, true, requesterCookie)).statusCode).toBe(403);
+    const { rows: [operator] } = await pool.query<{ id: string }>('SELECT id FROM users WHERE username=$1', [operatorName]);
+    const { mcp, call, execute } = mcpFixture(operator.id);
+    try {
+      const operation = (await call('discover', { operation: 'prints.configure_customizer' })).structuredContent.operation;
+      expect(operation.inputSchema.properties.body.properties.guidance.items.required).toContain('key');
+      const configure = (body: object) => execute('prints.configure_customizer', { params: { projectId }, body });
+      expect((await configure({ ...rule, guidance: [{ key: 'secret_size', unit: 'mm' }] })).structuredContent.status).toBe(400);
+      expect((await configure({ ...rule, presets: [...rule.presets, { ...rule.presets[0], name: 'Other' }] })).structuredContent.status).toBe(400);
+      expect((await configure(rule)).structuredContent.status).toBe(200);
+    } finally { await mcp.close(); }
+    expect((await save(list.revision, false)).statusCode).toBe(409);
+    const active = await get(base, requesterCookie);
+    expect(active.json().generators[0]).toMatchObject({ fields: rule.guidance, presets: rule.presets });
+    expect(active.body).not.toContain('secret_size');
+    const { revision } = active.json();
+    const preview = (values: object) => post(`${base}/preview`, { revision, generatorId: id, values }, requesterCookie);
+    expect((await preview({ secret_size: 8 })).statusCode).toBe(400);
+    expect((await preview({ width: 17 })).statusCode).toBe(400);
+    const generated = await preview({ width: 40 });
+    expect(generated.statusCode, generated.body).toBe(200);
+    const previewId = generated.json().id;
+    expect(generated.json().dimensions).toEqual([40, 7, 5]);
+    expect((await preview({ width: 40 })).json().id).toBe(previewId);
+    const path = `/customizations/${previewId}`;
+    expect((await get(`${path}/preview`, otherCookie)).statusCode).toBe(410);
+    const original = await get(`${path}/download`, requesterCookie);
+    expect(original.statusCode).toBe(200);
+    await pool.query('UPDATE users SET can_access_source_files=false WHERE username=$1', [requesterName]);
+    try {
+      expect((await get(`${path}/download`, requesterCookie)).statusCode).toBe(403);
+      expect((await get(`${path}/geometry`, requesterCookie)).statusCode).toBe(403);
+      expect((await get(`${path}/preview`, requesterCookie)).json().mask).toMatch(/^iVBOR/);
+      const payload = { previewId, projectId, submissionKey: randomUUID(), quantity: 2, detail: 'fine',
+        modelColors: [{ assetId: previewId, versionId: previewId, slot: 0, kind: 'custom', hex: '#123abc' }] };
+      expect((await post('/requests', payload, otherCookie)).statusCode).toBe(410);
+      const response = await post('/requests', payload, requesterCookie);
+      expect(response.statusCode, response.body).toBe(201);
+      const request = response.json().request;
+      requestIds.push(request.id);
+      expect(request).toMatchObject({ selected: [], customization: { name: 'Block', values: { width: 40 } } });
+      expect((await save(revision, false)).statusCode).toBe(200);
+      expect((await post('/requests', { ...payload, submissionKey: randomUUID() }, requesterCookie)).statusCode).toBe(409);
+      expect((await post('/requests', payload, requesterCookie)).json().request.id).toBe(request.id);
+      const saved = (await get(`/requests/${request.id}`)).json().request;
+      expect(saved.selected[0].colors[0].hex).toBe('#123ABC');
+      const download = saved.selected[0].downloadUrl.slice(4);
+      expect((await get(download, otherCookie)).statusCode).toBe(404);
+      expect((await get(download)).rawPayload).toEqual(original.rawPayload);
+      expect((await action(request.id, 'approve')).statusCode).toBe(200);
+      expect((await get(`/catalog/projects/${projectId}`)).body).not.toContain(saved.selected[0].assetId);
+    } finally {
+      await pool.query('UPDATE users SET can_access_source_files=true WHERE username=$1', [requesterName]);
+    }
+  }, 45_000);
+
   it('binds each recolor to a selected version and protects retries and source access', async () => {
     const change = { assetId, versionId, slot: 0, kind: 'custom', hex: '#11aa44' };
     const payload = { projectId, selected: [{ assetId, versionId }], modelColors: [change], quantity: 1, submissionKey: randomUUID() };

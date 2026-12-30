@@ -21,6 +21,7 @@ type CatalogProject = {
   category_id: string | null; designer: string | null; source_url: string | null; missing_at: Date | null;
 };
 type CatalogAsset = {
+  retired_at: Date | null;
   id: string; relative_path: string; project_relative_path: string; name: string; current_version_id: string;
   content_hash: string; size_bytes: string; mtime_ms: string; storage_kind: string; missing_at: Date | null;
   version_hash: string; version_asset_id: string; version_size: string; version_missing_at: Date | null;
@@ -134,6 +135,22 @@ async function assertCatalog(client: Connection, project: LegacyImportProject, i
   const assets = await catalogFiles(client, current.id, lock);
   if (managed && lock) await assertRestorable(client, [current.id]);
   if (managed && verifyRoot) {
+    const generated = await client.query<{ asset_id: string; version_id: string; content_hash: string; size_bytes: string; preview: string }>(
+      `SELECT DISTINCT f.asset_id,f.version_id,f.content_hash,f.size_bytes,r.confirmation->>'previewId' AS preview
+       FROM print_requests r JOIN print_request_files f ON f.request_id=r.id
+       WHERE r.project_id=$1 AND r.customization IS NOT NULL`, [current.id]);
+    for (const file of generated.rows) {
+      const index = assets.findIndex(asset => asset.id === file.asset_id);
+      const asset = assets[index];
+      if (!asset?.retired_at || asset.current_version_id !== file.version_id || asset.storage_kind !== 'managed' ||
+          asset.relative_path !== `generated/${current.id}/${file.preview}/custom.stl` ||
+          !healthy(asset, { size: Number(file.size_bytes), hash: file.content_hash })) {
+        throw new IntakeError(`Generated request identity changed for ${project.name}.`, 409);
+      }
+      const handle = await openManagedFile(verifyRoot, asset);
+      await handle.close();
+      assets.splice(index, 1);
+    }
     const snapshots = await client.query<{ id: string; changes: SnapshotChange[] }>(
       'SELECT id,changes FROM project_snapshots WHERE project_id=$1 AND published_at IS NOT NULL', [current.id]);
     for (const snapshot of snapshots.rows) {

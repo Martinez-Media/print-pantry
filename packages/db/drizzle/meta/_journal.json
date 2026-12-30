@@ -190,6 +190,13 @@
       "when": 1798340495161,
       "tag": "0026_print_detail",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798605936739,
+      "tag": "0027_openscad_customization",
+      "breakpoints": true
     }
   ]
 }

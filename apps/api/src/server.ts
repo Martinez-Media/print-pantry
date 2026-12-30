@@ -46,7 +46,7 @@ export function buildServer(
     try {
       if (publicOrigin) {
         await assertMigrationHead(pool);
-        await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title, projects.review_title, print_requests.detail
+        await pool.query(`SELECT users.session_epoch, users.disabled_at, users.can_access_source_files, projects.english_title, projects.review_title, projects.scad, print_requests.detail, print_requests.customization
           FROM users, print_requests, request_queue_state, projects LIMIT 0`);
         await pool.query('SELECT asset_versions.display_name, library_reviews.revision, print_request_files.colors FROM asset_versions, library_reviews, print_request_files LIMIT 0');
         await pool.query('SELECT project_edits.published_at, project_workspaces.review_id, project_snapshots.published_at, assets.retired_at FROM project_edits, project_workspaces, project_snapshots, assets LIMIT 0');

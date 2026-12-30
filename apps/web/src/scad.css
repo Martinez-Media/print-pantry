@@ -1,0 +1,96 @@
+.scad-settings { margin-bottom: 1.5rem; }
+.scad-settings p, .scad-controls p, .request-parameters { line-height: 1.5; font-size: .9rem; overflow-wrap: anywhere; }
+.scad-rule { border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+.scad-exposure label, .scad-actions, .scad-actions a, .scad-number, .scad-controls > legend {
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+}
+.scad-exposure label { min-height: 40px; }
+.scad-exposure small { color: var(--muted); }
+.scad-guidance > summary, .scad-adjust > summary {
+  padding-block: .75rem;
+  min-height: 44px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: .9rem;
+  color: var(--green-dark);
+}
+.scad-guidance > fieldset { display: flex; gap: .75rem; flex-wrap: wrap; padding-block: .5rem; }
+.scad-guidance label { display: grid; gap: .35rem; min-width: 0; flex: 1 1 7rem; }
+.scad-guidance label:last-child { flex: 3 1 12rem; }
+.scad-actions label, .scad-rule label:has(> input[type=checkbox]) { display: flex; gap: .5rem; align-items: center; min-height: 44px; }
+.request-form .scad-controls { margin-bottom: 1rem; padding-bottom: .75rem; border-bottom: 1px solid var(--line); }
+.request-form .scad-controls > legend { font: 600 1.4rem/1.25 var(--serif); }
+.scad-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .5rem;
+  margin-bottom: .35rem;
+}
+.scad-presets button {
+  display: grid;
+  align-content: start;
+  gap: .2rem;
+  padding: .65rem .75rem;
+  border: 1px solid var(--control-line);
+  border-radius: .4rem;
+  min-height: 44px;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.scad-presets strong { display: flex; justify-content: space-between; gap: .35rem; align-items: center; }
+.scad-presets svg { flex: none; }
+.scad-presets small { color: var(--green-dark); font-weight: 600; }
+.scad-presets span, .scad-input small { font-size: .82rem; line-height: 1.45; color: var(--muted); }
+.scad-presets button:hover { background: var(--cream); }
+.scad-presets button[aria-pressed=true] { background: var(--sage); border-color: var(--green); }
+.scad-presets [aria-pressed=true] span { color: var(--green-dark); }
+.scad-fields { display: grid; gap: .85rem; margin: .75rem 0; }
+.scad-fields legend { color: var(--muted); }
+.scad-input { display: grid; align-items: center; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .2rem .75rem; min-height: 48px; }
+.scad-input:has(small) { margin-bottom: .65rem; }
+.scad-input small { grid-column: 1 / -1; }
+.scad-input small.scad-error { color: var(--rust); font-weight: 600; }
+.request-form .scad-input input[aria-invalid=true] { border-color: var(--rust); }
+.scad-input > label { overflow-wrap: anywhere; }
+.scad-input:has(input[type=checkbox]) > label { display: flex; align-items: center; min-height: 44px; cursor: pointer; }
+.scad-input input[type=checkbox] { justify-self: start; }
+.scad-input .scad-number input[type=range] { flex: 1; min-width: 0; padding: 0; accent-color: var(--green); }
+.scad-number input[type=number]:only-child { width: 100%; }
+.scad-number input[type=number] { flex: none; }
+.scad-actions { flex-wrap: wrap; font-size: .875rem; margin-top: .5rem; }
+.scad-actions button { min-height: 44px; }
+.scad-controls :is(input, select, button) { scroll-margin-block: 5rem; }
+.scad-actions .text-button { font-size: .875rem; }
+.scad-actions a { color: var(--green-dark); }
+.scad-jump { display: none; }
+@media (min-width: 761px) {
+  .scad-result:has(> .scad-jump:only-child) { display: none; }
+}
+.scad-size {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .35rem .75rem;
+  flex-wrap: wrap;
+  padding-block: .55rem;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+}
+.scad-size span { color: var(--muted); }
+.scad-stale { color: var(--rust); }
+.print-visual:has(.scad-size) { scroll-margin-block: 4.5rem; }
+.print-visual:has(.scad-size):focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+.scad-stale + .print-picture { opacity: .75; }
+.scad-empty { align-content: center; gap: .75rem; padding: 1rem; color: var(--green-dark); text-align: center; }
+@media (max-width: 760px) {
+  .scad-jump { display: inline-flex; align-items: center; }
+  .scad-presets { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
+  #project-request .request-form:has(.scad-controls) button[type=submit]:disabled { position: static; box-shadow: none; }
+}
+@media (max-width: 480px) {
+  .scad-input:has(.scad-number input[type=range]) { grid-template-columns: minmax(0, 1fr); gap: 0; margin-bottom: .5rem; }
+}

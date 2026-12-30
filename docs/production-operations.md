@@ -579,6 +579,32 @@ operator's prepared download against the pinned originals. Review it in
 Studio without slicing or dispatching. No printer connectivity is required.
 Restore the coordinated pre-upgrade backup with its images for rollback.
 
+### OpenSCAD customization upgrade (0027)
+
+This requires the coordinated schema-upgrade procedure. Complete or cancel
+outstanding legacy library migrations and adoptions before upgrading, including
+verified copies awaiting activation. Adding `projects.scad` changes the project
+inventory fingerprint, so regenerate any pending dry runs afterward. Rehearse migration
+0027 on an isolated restore (ledger 27 to 28). Check that `projects.scad`
+and `print_requests.customization` start null, that existing selections and
+queue history are unchanged, and that a custom request still downloads its
+exact STL after restart and after disabling the generator. Preserve the
+managed `generated/` directory with all other library bytes. Generated
+request assets are deliberately outside the active catalog. Do not prune
+them based on retirement status. Roll back only with a coordinated backup.
+
+Only enable reviewed designs. Each job runs in a separate Node 24 process
+with a restricted filesystem, empty environment and an in-memory OpenSCAD
+WebAssembly filesystem. No host library is mounted in the renderer. The
+worker is not a separate OS network namespace; retain deployment egress and
+container resource limits. One render runs at a time with up to three waiting.
+The worker has a 20-second timeout, 128 MiB V8 old-space and 256 MiB WASM
+linear memory limits, not a total process RSS guarantee. Maximums are 512 KiB
+per entry script, 64 input files totaling 8 MiB and 250,000 output facets.
+The process-local preview cache holds up to 64 entries and 64 MiB of STL
+bytes for up to 30 minutes. Restarts and eviction require regeneration before
+submission. Run a single API replica for this workflow.
+
 ## Backup and restore verification
 
 The database and filesystem stores are separate recovery domains. Back up all:
